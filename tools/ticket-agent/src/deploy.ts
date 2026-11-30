@@ -71,6 +71,21 @@ export interface CommandResult {
   readonly code: number
   readonly stdout: string
   readonly stderr: string
+  /**
+   * 流式输出期间抓到的**失败行**（测试门禁用）。
+   *
+   * 为什么必须边读边抓（2026-11-30 真实教训）：`stdout` 只保留最后 64KB，
+   * 而 `node --test` 跑 460 个用例的 TAP 输出远超这个量 —— 失败行 `not ok 43`
+   * 落在中段，等命令结束后再从 `stdout` 里找，它早就被截掉了。
+   * 当时的表现是门禁红了两轮却只说得出「退出码 1」，谁也看不出是哪条用例，
+   * 只能靠人在服务器上手工重跑才定位到 `audit-columns-coverage`。
+   *
+   * 所以这里在**每一行到达时**就判一次，命中的存进这个数组。
+   * 它和 `stdout` 的截断策略解耦：内存里最多留 `failureLimit` 条，不会被刷爆。
+   */
+  readonly failureLines?: readonly string[]
+  /** 命中的失败行总数（`failureLines` 可能只留了前几条）。 */
+  readonly failureCount?: number
 }
 
 export type CommandRunner = (input: CommandInput) => Promise<CommandResult>
@@ -202,12 +217,15 @@ export function createCommandRunner(options: { tag?: string; baseEnv?: NodeJS.Pr
       let stderr = ''
       let buffer = ''
       let timedOut = false
+      // 失败行在流式阶段就抓走：`stdout` 会被截断，这些不能跟着被截。
+      const failureLines: string[] = []
+      let failureCount = 0
 
       const finish = (code: number): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        resolve({ code, stdout, stderr })
+        resolve({ code, stdout, stderr, failureLines, failureCount })
       }
 
       const child = spawn(input.command, [...input.args], {
@@ -254,6 +272,11 @@ export function createCommandRunner(options: { tag?: string; baseEnv?: NodeJS.Pr
         while (newline >= 0) {
           const line = buffer.slice(0, newline)
           buffer = buffer.slice(newline + 1)
+          // 边读边判：这一行是不是失败行？只留前若干条，避免长输出把内存吃满。
+          if (isFailureLine(line)) {
+            failureCount += 1
+            if (failureLines.length < FAILURE_LINE_LIMIT) failureLines.push(line.trim().slice(0, 400))
+          }
           try {
             input.onLine?.(line)
           } catch {
@@ -288,6 +311,27 @@ export function createCommandRunner(options: { tag?: string; baseEnv?: NodeJS.Pr
 function methodLabel(ms: number): string {
   const minutes = Math.round(ms / 60000)
   return `${minutes} 分钟`
+}
+
+/** 最多留几条失败行。够看清是哪几条用例红了，又不会被一个全红套件刷爆内存。 */
+export const FAILURE_LINE_LIMIT = 12
+
+/**
+ * 判断一行是不是「测试失败」的标志行。
+ *
+ * 认这几种（覆盖仓库里三套测试框架）：
+ *   - `node --test`（TAP）：`not ok 43 - 用例名`、`  not ok 1 - ...`
+ *   - vitest：` FAIL  path > suite > case`、`× 用例名`
+ *   - tsc：`src/x.ts(3,1): error TS2322`
+ *
+ * 抽成独立纯函数是为了能直接单测：这条判断错了，门禁就又会「红了但说不出哪里红」。
+ */
+export function isFailureLine(line: string): boolean {
+  const text = line.replace(/\u001b\[[0-9;]*m/g, '')
+  if (/^\s*not ok \d+/.test(text)) return true
+  if (/^\s*(FAIL|×|✗)\s/.test(text)) return true
+  if (/^\s*\S*\.(ts|tsx|mjs|cjs|js)\(\d+,\d+\):\s*error TS\d+/.test(text)) return true
+  return false
 }
 
 function readTrim(path: string): string | null {
@@ -818,16 +862,43 @@ export async function runDeploy(input: DeployInput): Promise<DeployResult> {
         if (result.code !== 0) {
           // 测试输出可能几千行，失败时必须落盘：只回 8 行根本看不出哪条红了。
           const logPath = join(config.workDir, 'test-gate.log')
+          // 落盘的正文也被截断过（runner 只留最后 64KB），所以把流式抓到的失败行**另起一段**写在最前面，
+          // 否则「完整日志」里同样找不到那条 not ok —— 2026-11-30 就是在这里白查了两轮。
+          const streamedEarly = result.failureLines ?? []
+          const summaryHead =
+            streamedEarly.length === 0
+              ? '（本步没有抓到失败行标志，可能是超时/被打断）'
+              : streamedEarly.map((line) => `- ${line}`).join('\n')
           try {
-            writeFileSync(logPath, gateLog.join('\n\n'), 'utf8')
+            writeFileSync(
+              logPath,
+              `===== 失败用例（流式抓取，未受截断影响）=====\n${summaryHead}\n\n${gateLog.join('\n\n')}`,
+              'utf8',
+            )
           } catch {
             // 落盘失败不改变失败结论
           }
           throw new DeployFailure(
             'test',
             (() => {
-              const failures = pickGateFailures(`${result.stdout}\n${result.stderr}`)
-              const head = failures.length === 0 ? '' : `\n失败的具体用例：\n- ${failures.join('\n- ')}`
+              /**
+               * 失败用例优先用**流式抓到的**（`result.failureLines`）。
+               *
+               * 2026-11-30 的教训：从 `result.stdout` 里事后捞是不可靠的 ——
+               * stdout 只保留最后 64KB，而 460 个用例的 TAP 输出远超它，
+               * `not ok 43` 在中段早被截掉，于是连续两轮门禁只知道「退出码 1」。
+               * 现在 `createCommandRunner` 边读边判，这里直接拿来用。
+               */
+              const streamed = result.failureLines ?? []
+              const resumed = streamed.length > 0 ? [] : pickGateFailures(`${result.stdout}\n${result.stderr}`)
+              const failures = streamed.length > 0 ? streamed : resumed
+              const more = (result.failureCount ?? 0) > failures.length
+                ? `\n（共 ${result.failureCount} 条失败，只列前 ${failures.length} 条；完整日志见下）`
+                : ''
+              const head =
+                failures.length === 0
+                  ? '\n（没抓到失败行标志；这类失败多半是超时或进程被打断，看下面的输出尾部）'
+                  : `\n失败的具体用例：\n- ${failures.join('\n- ')}${more}`
               return `测试门禁失败：${label}（退出码 ${result.code}）${head}\n输出尾部：${tail(result, 20)}\n完整日志：${logPath}`
             })(),
           )

@@ -6,7 +6,9 @@ import test from 'node:test'
 
 import {
   countMigrationDirs,
+  createCommandRunner,
   defaultDeployTimeouts,
+  isFailureLine,
   pickGateFailures,
   runDeploy,
   shortVersion,
@@ -465,6 +467,71 @@ test('pickGateFailures：也认 node:test 的 not ok 与 tsc 的 error TS', () =
 test('pickGateFailures：全绿输出返回空（不能凭空造出失败）', () => {
   const output = [' ✓ test/a.test.ts (3 tests) 100ms', ' Test Files  89 passed (89)'].join('\n')
   assert.deepEqual(pickGateFailures(output), [])
+})
+
+// ── 门禁失败必须说得清是哪条（2026-11-30 T-0035 的教训）──────────────────
+// 真实事故：Web lib 门禁红了两轮，日志里只说得出「退出码 1」，没人知道是哪条用例。
+// 根因是 createCommandRunner 只保留最后 64KB stdout，而 460 个用例的 TAP 输出远超它，
+// 失败行 `not ok 43` 落在中段，事后从缓冲区里捞根本捞不到。
+// 修法：边读边判（isFailureLine），失败行单独存进 result.failureLines。
+
+test('isFailureLine：认得 node --test 的 not ok（含缩进）', () => {
+  assert.equal(isFailureLine('not ok 43 - 渲染表格的文件要么接了两列'), true)
+  assert.equal(isFailureLine('  not ok 1 - 嵌套子测试'), true)
+  assert.equal(isFailureLine('ok 44 - 通过的不算'), false)
+})
+
+test('isFailureLine：认得 vitest 的 FAIL / × 与 tsc 的 error TS', () => {
+  assert.equal(isFailureLine(' FAIL  test/testid-pages.test.ts > 没有未登记的页面'), true)
+  assert.equal(isFailureLine('× 没有未登记的页面 95ms'), true)
+  assert.equal(isFailureLine(' ✗ 另一个失败'), true)
+  assert.equal(isFailureLine('src/a.ts(3,1): error TS2322: Type string is not assignable'), true)
+  assert.equal(isFailureLine('apps/web/lib/x.mjs(12,5): error TS7006: implicit any'), true)
+})
+
+test('isFailureLine：通过行、日志行、空行都不算失败', () => {
+  for (const line of [
+    'ok 1 - 通过',
+    ' ✓ test/a.test.ts (3 tests) 100ms',
+    'Test Files  89 passed (89)',
+    '# tests 460',
+    'duration_ms: 0.29',
+    '',
+    '   ---',
+  ]) {
+    assert.equal(isFailureLine(line), false, `不该把这一行当成失败：${JSON.stringify(line)}`)
+  }
+})
+
+test('isFailureLine：ANSI 颜色码不影响判断', () => {
+  assert.equal(isFailureLine('\u001b[31mnot ok 7 - 带颜色的失败\u001b[39m'), true)
+  assert.equal(isFailureLine('\u001b[42m ✓ 带颜色的通过\u001b[49m'), false)
+})
+
+test('createCommandRunner：失败行在流式阶段被抓住，即使它远在 64KB 截断点之前', async () => {
+  // 造一个输出极长的假命令：失败行在第 100 行，后面再灌 2MB 的通过行。
+  // 修复前：stdout 只留最后 64KB，失败行必然被丢掉 → 门禁只会说「退出码 1」。
+  const script = [
+    'let i = 0',
+    'for (; i < 100; i += 1) process.stdout.write(`ok ${i} - 通过\\n`)',
+    'process.stdout.write("not ok 100 - 这条必须被抓住\\n")',
+    'for (; i < 40000; i += 1) process.stdout.write(`ok ${i} - 通过\\n`)',
+    'process.exit(1)',
+  ].join('\n')
+  const result = await createCommandRunner({ tag: 'test-gate-failures' })({
+    command: process.execPath,
+    args: ['-e', script],
+    cwd: tmpdir(),
+    timeoutMs: 30_000,
+  })
+
+  assert.equal(result.code, 1)
+  assert.ok(result.stdout.length <= 64 * 1024, 'stdout 仍然被截断（这是内存策略，不变）')
+  assert.ok(
+    (result.failureLines ?? []).some((line) => line.includes('not ok 100')),
+    `失败行必须在截断前被捕获，实际捕获：${JSON.stringify(result.failureLines)}`,
+  )
+  assert.equal(result.failureCount, 1, '只该有 1 条失败')
 })
 
 test('skipTests 时不跑测试门禁', async () => {
