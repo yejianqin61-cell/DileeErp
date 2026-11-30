@@ -39,7 +39,18 @@ function transferFact(quantity, sourceType, route) {
 function transactionFor({ facts = [], materials = [MATERIAL], todayRows = [], existing = null } = {}) {
   const writes = { events: [], facts: [] };
   const tx = {
-    $queryRawUnsafe: async () => [],
+    // 真实 Prisma 对 `SELECT pg_advisory_xact_lock(...)` 就是这种失败：该函数返回 void，
+    // $queryRaw* 要反序列化结果列，做不到就抛这个错（2026-11-30 线上因此每次调拨都 500）。
+    // 只让 advisory lock 这一句抛 —— 其余 $queryRaw（例如 `SELECT ... FOR UPDATE`）正常返回，
+    // 否则会误伤真正的行锁查询，掩盖这条测试要抓的东西。
+    $queryRawUnsafe: async (sql) => {
+      if (String(sql).includes("pg_advisory_xact_lock")) {
+        throw new Error("Failed to deserialize column of type 'void'. If you're using $queryRaw and this column is explicitly marked as `Unsupported`");
+      }
+      return [];
+    },
+    // $executeRaw* 只取影响行数、不反序列化列 —— advisory lock 的正确调用方式。
+    $executeRawUnsafe: async () => 1,
     auditEvent: {
       findFirst: async () => existing,
       findMany: async () => todayRows,

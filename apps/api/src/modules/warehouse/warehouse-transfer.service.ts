@@ -192,8 +192,19 @@ export class WarehouseTransferService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       const prefix = dailyCodePrefix(WAREHOUSE_TRANSFER_CODE_CATEGORY);
-      // 单号按天递增：先锁住当天的编号段，避免两个并发事务拿到同一个 DB-...-0001。
-      await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, `warehouse_transfer:${prefix}`);
+      /**
+       * 单号按天递增：先锁住当天的编号段，避免两个并发事务拿到同一个 DB-...-0001。
+       *
+       * **必须用 `$executeRawUnsafe`，不能用 `$queryRawUnsafe`**（2026-11-30 线上故障）：
+       * `pg_advisory_xact_lock()` 的返回类型是 `void`，而 `$queryRaw*` 会把结果集里的每一列
+       * 反序列化成 JS 值 —— 它做不到 `void`，直接抛
+       * `Failed to deserialize column of type 'void'`，于是**每一次跨仓调拨都 500**。
+       * `$executeRaw*` 只取影响行数、不反序列化列，这个用法才是对的。
+       *
+       * 同一仓库里 `raw-material-movements.service.ts:259` 早就踩过并记下了同一条教训，
+       * 这里没照抄，所以又踩了一次。
+       */
+      await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, `warehouse_transfer:${prefix}`);
       if (idempotencyKey) {
         const existing = await tx.auditEvent.findFirst({
           where: {
