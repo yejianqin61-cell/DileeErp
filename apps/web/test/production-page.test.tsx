@@ -905,3 +905,14 @@ describe("生产单列表页：BOM 表搜索（2026-11-11）", () => {
     expect(screen.queryByTestId("production-bom-count")).toBeNull();
   });
 });
+
+describe("生产页头入口：未关联订单的生产计量（T-0035）", () => {
+  it("页头渲染「新建生产计量」链接，指向 /production/measurements", async () => {
+    stubProduction();
+    await openProduction();
+
+    const entry = screen.getByTestId("production-measurement-entry");
+    expect(entry).toHaveTextContent("新建生产计量");
+    expect(entry).toHaveAttribute("href", "/production/measurements");
+  });
+});
