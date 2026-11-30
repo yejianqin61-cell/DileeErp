@@ -317,7 +317,9 @@ export class EmployeeDailyReportsService {
   private async refreshDraftPayrollLedgers(client: Prisma.TransactionClient, employeeId: string, reportDate: Date, user: CurrentUser) {
     const ledgers = await client.payrollLedger.findMany({ where: { employeeId, periodStart: { lte: reportDate }, periodEnd: { gte: reportDate }, status: "draft", deletedAt: null }, select: { id: true, periodStart: true, periodEnd: true } });
     for (const ledger of ledgers) {
-      const sources = await client.productionPayrollSource.findMany({ where: { employeeId, periodStart: { gte: ledger.periodStart }, periodEnd: { lte: ledger.periodEnd }, deletedAt: null }, orderBy: [{ periodStart: "asc" }, { orderNo: "asc" }, { wageMode: "asc" }] });
+      // 只汇总挂在生产单上的来源行（本表由员工日报派生）。`production_order_id IS NULL` 的行是
+      // T-0035 的“未关联订单生产计量”，计薪规则尚未确认，不能让一次日报改动把它们悄悄算进工资。
+      const sources = await client.productionPayrollSource.findMany({ where: { employeeId, productionOrderId: { not: null }, periodStart: { gte: ledger.periodStart }, periodEnd: { lte: ledger.periodEnd }, deletedAt: null }, orderBy: [{ periodStart: "asc" }, { orderNo: "asc" }, { wageMode: "asc" }] });
       const production = sources.reduce((sum, source) => sum.plus(source.amount), new Prisma.Decimal(0));
       this.assertStorable(production, "PAYROLL_LEDGER_AMOUNT_OUT_OF_RANGE", "该工资台账生产来源合计超出可存储范围");
       const sourceSnapshot = sources.map((source) => ({ id: source.id, order_no: source.orderNo, wage_mode: source.wageMode, quantity: source.quantity.toString(), duration_minutes: source.durationMinutes.toString(), duration_hours: this.toHoursText(source.durationMinutes), amount: source.amount.toString() })) as Prisma.InputJsonValue;

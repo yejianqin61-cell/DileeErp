@@ -252,7 +252,10 @@ export default function ProductionPage() {
   // 数据到达后 dialog.fields 不会重建，会留下**永久为空**的「执行地点」下拉
   // （见 docs/test/results/2026-09-13-e2e-rewrite-and-platform-unit-expansion.md §7.3）。
   return <div className="page-root" data-testid="page-production">
-    <PageHeader title="生产"><Button onClick={() => void openProductionOrder()} disabled={loading} data-testid="production-create-order">新建生产单</Button></PageHeader>
+    <PageHeader title="生产">
+      <Button asChild variant="secondary"><Link href="/production/measurements" data-testid="production-measurement-entry">新建生产计量</Link></Button>
+      <Button onClick={() => void openProductionOrder()} disabled={loading} data-testid="production-create-order">新建生产单</Button>
+    </PageHeader>
     {/* 关窗时把对话框那份候选一起清掉（2026-11-11 缺陷 A）：下次打开由 openProductionOrder()
         重新拉最新候选，留着上一次的搜索结果只会让人以为「候选变少了」。 */}
     <ActionDialog open={Boolean(dialog)} onOpenChange={(open) => { if (!open) { setDialog(null); setDialogCandidates(null); } }} title={dialog?.title ?? "操作"} fields={dialog?.fields ?? []} onSubmit={(values) => { dialog?.submit(values); setDialog(null); }} />

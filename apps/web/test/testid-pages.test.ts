@@ -48,6 +48,8 @@ const EXPECTED: Record<string, string> = {
   "procurement/incoming-qc/page.tsx": "page-procurement-incoming-qc",
   "procurement/inbounds/page.tsx": "page-procurement-inbounds",
   "production/page.tsx": "page-production",
+  // 未关联订单的生产计量登记（T-0035）：入口在生产页头，列表与新建在本页。
+  "production/measurements/page.tsx": "page-production-measurements",
   "production/locations/page.tsx": "page-production-locations",
   "production/operations/page.tsx": "page-production-operations",
   "production/units/page.tsx": "page-production-units",
