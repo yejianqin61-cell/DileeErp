@@ -6,12 +6,13 @@ import { PageHeader } from "../../../components/layout/app-shell";
 import { ActionDialog, type ActionField } from "../../../components/ui/action-dialog";
 import { Button } from "../../../components/ui/button";
 import { DataTable } from "../../../components/data/data-table";
+import { auditColumns, type AuditRow } from "../../../components/data/audit-columns";
 import { EmptyState, ErrorState, LoadingState } from "../../../components/feedback/states";
 import { ApiClientError, apiGet, apiPost } from "../../../lib/api-client";
 import { notifySuccess } from "../../../components/ui/toaster";
 
 type Employee = { id: string; employeeNo: string; name: string; employmentStatus: string };
-type Measurement = {
+type Measurement = AuditRow & {
   id: string;
   employee_id: string;
   employee_no: string;
@@ -109,6 +110,9 @@ export default function ProductionMeasurementsPage() {
     { accessorKey: "unit_price", header: "单价" },
     { accessorKey: "amount", header: "金额" },
     { accessorKey: "remark", header: "备注" },
+    // 全站统一的操作人两列（创建人 / 最后修改人，见 components/data/audit-columns.tsx）：
+    // 这张表登记的是工人计量数据，出了差错要能追到是谁录的、谁改的。
+    ...auditColumns<Measurement>(),
   ];
 
   return <div className="page-root" data-testid="page-production-measurements">
