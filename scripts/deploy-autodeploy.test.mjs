@@ -638,3 +638,35 @@ test("ecosystem：带 DIL_CURRENT 时 cwd 走软链、附件在 release 之外�
   assert.equal(legacy.env.ATTACHMENT_STORAGE_PATH, undefined);
   assert.equal(legacy.cwd, dirname(file));
 });
+
+test("门禁汇总任务：总是运行、依赖全部快速任务、逐个要求 success", () => {
+  const workflow = read(".github/workflows/test.yml").replaceAll("\r\n", "\n");
+  const jobs = [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^  ([a-z][\w-]*):$/gm)].map((m) => m[1]);
+  const gate = workflow.slice(workflow.indexOf("\n  gate:\n"), workflow.indexOf("\n  chain:\n"));
+  assert.ok(gate.includes(`name: ${impactMap().gate.check}`), "汇总任务名必须等于 gate.check");
+  assert.match(gate, /^    if: always\(\)$/m, "缺 always()：上游失败时汇总任务会被跳过");
+  assert.match(gate, /\[ "\$result" = "success" \] \|\| exit 1/, "必须逐个要求 success（skipped/cancelled 也不放行）");
+  const needs = /needs: \[([^\]]+)\]/.exec(gate)[1].split(",").map((s) => s.trim());
+  const fastJobs = jobs.filter((job) => job !== "gate" && job !== "chain");
+  assert.deepEqual([...needs].sort(), [...fastJobs].sort(), "新增的快速任务必须进 gate.needs，否则它失败也能部署");
+});
+
+test("拆分后的门禁覆盖 test:unit 的每一项", () => {
+  const scripts = JSON.parse(read("package.json")).scripts;
+  const workflow = read(".github/workflows/test.yml");
+  for (const [, name] of scripts["test:unit"].matchAll(/npm run (\S+)/g)) {
+    if (name === "test:unit:web") continue;
+    assert.ok(workflow.includes(`npm run ${name}`), `test:unit 里的 ${name} 没有出现在 workflow 里`);
+  }
+  // web 单测在 CI 里拆成 lib 与分片的组件测试；web 的 test:unit 若新增子项，这里要跟着改。
+  const web = JSON.parse(read("apps/web/package.json")).scripts["test:unit"];
+  assert.equal(web, "npm run test:lib && npm run test:components");
+  assert.match(workflow, /npm run test:lib --workspace=@dilee\/web/);
+  assert.match(workflow, /npm run test:components --workspace=@dilee\/web -- --shard=/);
+});
+
+test("定时器每分钟一轮", () => {
+  const timer = read(timerRel);
+  assert.match(timer, /^OnUnitActiveSec=1min$/m);
+  assert.match(timer, /^AccuracySec=/m, "默认精度是 1 分钟，不设的话间隔会翻倍");
+});

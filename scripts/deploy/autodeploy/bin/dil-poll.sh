@@ -112,7 +112,7 @@ fail_round() {
 }
 
 # ---------------------------------------------------------------- 1 取锁
-# flock -n：上一轮还在跑时这一轮立刻放弃，而不是排队 —— 定时器每 5 分钟一次，
+# flock -n：上一轮还在跑时这一轮立刻放弃，而不是排队 —— 定时器每分钟一次，
 # 排队会让「构建慢」滚成「一堆等待的轮次在某个时刻同时醒来」。
 exec 200>"$LOCK_FILE"
 # 定时轮次拿不到锁立刻放弃；手工/机器人触发可用 DIL_LOCK_WAIT 排队等上一轮结束。
@@ -134,7 +134,6 @@ ONLY_SERVICES="${DIL_ONLY_SERVICES:-}"
 ADVANCE_LAST_PROCESSED=1
 state_set mode "$MODE"
 state_set last_checked_at "$(iso_now)"
-log "mode=$MODE last_processed=${LAST_PROCESSED:-(none)} last_deployed=${LAST_DEPLOYED:-(none)}"
 if [ -n "$PENDING_TX" ] && [ "$PENDING_TX" != "null" ]; then
   # 进程被杀在切换中途会留下它；不自动「修复」，但要让人在日志里一眼看到。
   log "WARN: 上一轮留下未完成事务：$PENDING_TX（本轮按现状继续，结论会覆盖它）"
@@ -150,19 +149,19 @@ if [ -n "$FORCE_SHA" ]; then
   # 手工指定：仍要求这个提交在镜像里（fetch 已跑过），否则后面 git archive 会以难懂的方式失败。
   mirror_git cat-file -e "${FORCE_SHA}^{commit}" 2>/dev/null || die 3 "镜像里没有提交 $FORCE_SHA"
   OBSERVED="$FORCE_SHA"
-  log "observed=$OBSERVED（手工指定）"
 else
   OBSERVED="$(mirror_git rev-parse refs/heads/main)"
   [ -n "$OBSERVED" ] || die 3 "读不到 refs/heads/main"
-  log "observed=$OBSERVED"
 fi
 state_set observed_commit "$OBSERVED"
 
 # ---------------------------------------------------------------- 5 无变化
+# 定时器每分钟一轮：没有新提交时不写日志（存活看状态里的 last_checked_at），否则日志全是空转。
 if [ "$OBSERVED" = "$LAST_PROCESSED" ]; then
-  log "unchanged：main 仍是 $OBSERVED，本轮无事可做"
   exit 0
 fi
+log "mode=$MODE last_processed=${LAST_PROCESSED:-(none)} last_deployed=${LAST_DEPLOYED:-(none)}"
+log "observed=$OBSERVED${FORCE_SHA:+（手工指定）}"
 
 # ---------------------------------------------------------------- 6 失败退避
 #    手工/机器人触发（带 DIL_GATE_WAIT）是有人要求现在重试，不受退避限制。
@@ -299,12 +298,14 @@ fi
 # 放在构建之前：门禁没过的提交不值得花十几分钟构建。observe 不上线，所以不查。
 # DIL_GATE_WAIT>0（手工/机器人触发）时原地等 CI 跑完；定时轮次不等，下一轮再问。
 check_gate() {
-  local waited=0 rc interval="${DIL_GATE_INTERVAL:-60}"
+  local waited=0 rc out interval="${DIL_GATE_INTERVAL:-60}"
   while :; do
     set +e
-    node "$ENGINE_DIR/lib/gate.mjs" "$OBSERVED"
+    out="$(node "$ENGINE_DIR/lib/gate.mjs" "$OBSERVED" 2>&1)"
     rc=$?
     set -e
+    # 查询结果写进引擎日志：卡在 pending 时要能看到当时 GitHub 返回了什么。
+    log "$out"
     case "$rc" in
       0) log "gate：CI 门禁通过"; return 0 ;;
       10) ;;
@@ -435,6 +436,11 @@ build_release() {
   # 否则这一代 release 将来被选中（或回滚进来）时是没有 client 的，等于埋一颗定时炸弹。
   if [ "$FRESH_INSTALL" = 1 ] && ! service_selected api; then
     ( cd "$RELEASE_DIR" && "$(prisma_cli "$RELEASE_DIR")" generate --schema apps/api/prisma/schema.prisma ) || return 1
+  fi
+
+  # Next 的构建缓存运行时用不到，每个版本留一份要多占几百 MB（实测 515M）。
+  if [ -d "${RELEASE_DIR:?}/apps/web/.next/cache" ]; then
+    find "${RELEASE_DIR:?}/apps/web/.next/cache" -depth -delete || warn "删除构建缓存失败"
   fi
 
   printf '%s\n' "$SELECTED" >"$RELEASE_DIR/.dil-complete"
