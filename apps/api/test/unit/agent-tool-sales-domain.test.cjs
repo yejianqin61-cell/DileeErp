@@ -6,13 +6,16 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { getSalesOrder, getCustomer, getBom, getSalesReturns } = require("../../dist/modules/business-query-agent/tools/sales-query-tools.js");
 
-const ROOT = { id: "root-1", orderNo: "SO-TEST-001", quantity: { toString: () => "100" }, unit: "把", status: "confirmed", updatedAt: new Date() };
+// 时间必须固定：投影里带日期，用当前时间时毫秒位可能恰好拼出 "138"/"900"/"9.9"，禁词断言随机变红。
+const FIXED_AT = new Date("2026-10-10T00:00:00.000Z");
+
+const ROOT = { id: "root-1", orderNo: "SO-TEST-001", quantity: { toString: () => "100" }, unit: "把", status: "confirmed", updatedAt: FIXED_AT };
 
 function fakeClient(config = {}) {
   return {
     salesOrder: { findFirst: async () => config.order ?? null },
     customer: { findFirst: async () => config.customer ?? null },
-    bom: { findMany: async () => config.boms ?? [{ id: "b1", version: 3, status: "approved", createdAt: new Date() }] },
+    bom: { findMany: async () => config.boms ?? [{ id: "b1", version: 3, status: "approved", createdAt: FIXED_AT }] },
     bomItem: { findMany: async () => config.bomItems ?? [{ bomId: "b1", sequence: 1, materialName: "伞骨", model: "G-1", specificationModel: "6mm", color: null, requiredQuantity: { toString: () => "300" }, unit: "支", approvedUsage: { toString: () => "310" }, extensionData: { reference_unit_price: "1.2", reference_currency: "CNY" }, materialSnapshot: { reference_unit_price: "1.2" } }] },
     customerReturn: { findMany: async () => config.returns ?? [{ returnNo: "CR-1", quantity: { toString: () => "8" }, returnDate: new Date("2026-10-10"), destination: "finished_goods", status: "posted", reason: "客户吵架了不要了", remark: "内部备注", attachment: [{ name: "x.png" }], idempotencyKey: "k1" }] },
   };
@@ -20,7 +23,7 @@ function fakeClient(config = {}) {
 
 test("get_sales_order：白名单投影，单价/金额/币种/结算/客户快照全部不出", async () => {
   const client = fakeClient({
-    order: { orderNo: ROOT.orderNo, itemNo: "ITEM-1", reorderFromOrderNo: null, customerPoNo: "PO-X", externalContractNo: "CT-1", orderDate: new Date(), productName: "折叠伞", productSpec: "21寸", quantity: { toString: () => "100" }, unit: "把", deliveryDate: new Date(), currency: "USD", unitPrice: { toString: () => "9.9" }, totalAmount: { toString: () => "990" }, taxRate: { toString: () => "0.13" }, settlementUnitPrice: { toString: () => "9.8" }, receivableAmount: { toString: () => "900" }, localCurrencyAmount: { toString: () => "7000" }, status: "confirmed", currentVersion: 3, factory: "本厂", completionRemark: "交期紧", attentionNote: "注意唛头", customerSnapshot: { name: "客户甲", phone: "138" }, extensionData: { secret: 1 }, createdAt: new Date(), updatedAt: new Date() },
+    order: { orderNo: ROOT.orderNo, itemNo: "ITEM-1", reorderFromOrderNo: null, customerPoNo: "PO-X", externalContractNo: "CT-1", orderDate: FIXED_AT, productName: "折叠伞", productSpec: "21寸", quantity: { toString: () => "100" }, unit: "把", deliveryDate: FIXED_AT, currency: "USD", unitPrice: { toString: () => "9.9" }, totalAmount: { toString: () => "990" }, taxRate: { toString: () => "0.13" }, settlementUnitPrice: { toString: () => "9.8" }, receivableAmount: { toString: () => "900" }, localCurrencyAmount: { toString: () => "7000" }, status: "confirmed", currentVersion: 3, factory: "本厂", completionRemark: "交期紧", attentionNote: "注意唛头", customerSnapshot: { name: "客户甲", phone: "138" }, extensionData: { secret: 1 }, createdAt: FIXED_AT, updatedAt: FIXED_AT },
   });
   const result = await getSalesOrder(client, ROOT);
   const json = JSON.stringify(result.data);
