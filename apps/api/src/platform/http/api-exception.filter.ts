@@ -24,6 +24,24 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
     const payload = isUniqueViolation ? this.uniquePayload(exception) : exception instanceof HttpException ? exception.getResponse() : undefined;
     const normalized = this.normalizePayload(payload, status);
+    /**
+     * 4xx 也要留痕（2026-12-01 用户报「有库存，无法领料」的教训）。
+     *
+     * 以前只有 5xx 记日志。可 4xx 才是**用户真正撞上的那些拒绝**（库存不足、状态不对、
+     * 权限不够、参数被业务规则否掉），它们只回给前端一句 toast，服务端一个字都不留。
+     * 于是排查时只知道「用户点了保存、得到 422」，不知道是哪个 code、哪个物料、差多少 ——
+     * 只能靠人工连生产库重算一遍，这次就这么花了几十分钟。
+     *
+     * 打 point：warn 级、单行、只带 code 与首行 message + request_id。
+     * 不打印 details（可能很大）与堆栈（4xx 是预期内的业务拒绝，不是故障）。
+     * 401/404 也记：它们能暴露「会话过期」与「前端调了不存在/被删的路由」两类常见问题。
+     */
+    if (status >= 400 && status < HttpStatus.INTERNAL_SERVER_ERROR) {
+      const message = typeof normalized.message === "string" ? normalized.message.split("\n")[0].slice(0, 200) : "";
+      this.logger.warn(
+        `${status} ${request.method} ${request.url} code=${normalized.code} request_id=${request.header("x-request-id") ?? "-"} ${message}`,
+      );
+    }
     response.status(status).json({
       error: normalized,
       meta: { path: request.url, request_id: request.header("x-request-id") },

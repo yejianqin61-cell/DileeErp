@@ -210,7 +210,7 @@ export class RawMaterialMovementsService {
     if (movement.status !== "draft") throw new UnprocessableEntityException({ code: "INVALID_MATERIAL_MOVEMENT_STATE", message: `只有草稿单据可以提交仓库（当前：${movement.status}）`, details: [] });
     const order = await this.requireInHouseOrder(movement.productionOrderId);
     const preview = await this.previewLines(order, this.linesWithCrossOrderSource(movement), this.prisma, id);
-    if (preview.lines.some((line) => line.available_after.isNegative())) throw new UnprocessableEntityException({ code: "INSUFFICIENT_INVENTORY", message: "提交后原料库存不足，请先补货或减少领用数量", details: preview.lines.filter((line) => line.available_after.isNegative()).map((line) => ({ material_id: line.material_id, available_quantity: line.available_before.toString() })) });
+    if (preview.lines.some((line) => line.available_after.isNegative())) throw this.insufficientInventory(preview, "提交后");
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM raw_material_movements WHERE id = ${id}::uuid FOR UPDATE`;
       const current = await tx.rawMaterialMovement.findFirst({ where: { id, deletedAt: null }, select: { status: true } });
@@ -244,7 +244,7 @@ export class RawMaterialMovementsService {
     const order = await this.requireInHouseOrder(movement.productionOrderId);
     const preview = await this.previewLines(order, this.linesWithCrossOrderSource(movement), this.prisma, id);
     // 超领/非 BOM 物料不再阻塞过账（业务确认该门禁没有必要）；风险仍在事务内照常记录，仅作审计留痕。
-    if (preview.lines.some((line) => line.available_after.isNegative())) throw new UnprocessableEntityException({ code: "INSUFFICIENT_INVENTORY", message: `${label}会造成原料库存不足`, details: preview.lines.filter((line) => line.available_after.isNegative()).map((line) => ({ material_id: line.material_id, available_quantity: line.available_before.toString() })) });
+    if (preview.lines.some((line) => line.available_after.isNegative())) throw this.insufficientInventory(preview, label);
 
     try {
       const posted = await this.prisma.$transaction(async (tx) => {
@@ -262,7 +262,7 @@ export class RawMaterialMovementsService {
         // 用 linesWithCrossOrderSource 还原 unit_id / 来源生产单：跨订单行按来源库存单位记账，
         // 不能用默认单位复核余额，否则张/个混账时会误判库存不足。
         const lockedPreview = await this.previewLines(lockedOrder, this.linesWithCrossOrderSource(current), tx, id);
-        if (lockedPreview.lines.some((line) => line.available_after.isNegative())) throw new UnprocessableEntityException({ code: "INSUFFICIENT_INVENTORY", message: `${label}会造成原料库存不足`, details: [] });
+        if (lockedPreview.lines.some((line) => line.available_after.isNegative())) throw this.insufficientInventory(lockedPreview, label);
         // 风险 line_id 必须指向数据库真实明细行（preview 行 id 为 undefined）。
         // 优先按 material_id + unit_id + supplier_id 精确关联；预览行没带 unit_id 的旧路径
         // 回退到 material_id + supplier_id，避免风险行变成“无归属”。
@@ -576,6 +576,42 @@ export class RawMaterialMovementsService {
       if (quantity.isPositive()) borrowed = borrowed.plus(quantity);
     }
     return borrowed;
+  }
+
+  /**
+   * 库存不足的 422（2026-12-01 用户报「有库存，无法领料」）。
+   *
+   * 旧文案只有一句「提交后原料库存不足，请先补货或减少领用数量」，details 里只有
+   * `material_id` 和一个没有标注含义的数字。结果是：用户看不懂为什么（他明明看到有料），
+   * 维护者也得手工查库重算才知道「可领多少、本次要多少、差多少」——这次排查就这样花了几十分钟。
+   *
+   * 现在把三个数字、物料名与单位一次说清，用户当场就知道该改数量还是先补货。
+   * 注意用 `material_name` 而不是 UUID：群里/界面里没人认得 UUID。
+   */
+  private insufficientInventory(
+    preview: { lines: Array<{ material_id: string; material_name: string; unit: string | null; quantity: string; available_before: Prisma.Decimal; available_after: Prisma.Decimal }> },
+    label = "",
+  ) {
+    const bad = preview.lines.filter((line) => line.available_after.isNegative());
+    const first = bad[0];
+    const unit = first.unit ?? "";
+    const material = first.material_name || first.material_id;
+    const available = first.available_before.toString();
+    const requested = first.quantity;
+    const shortfall = first.available_after.negated().toString();
+    const more = bad.length > 1 ? `；另有 ${bad.length - 1} 个物料同样不足` : "";
+    return new UnprocessableEntityException({
+      code: "INSUFFICIENT_INVENTORY",
+      message: `${label}原料库存不足：${material} 当前可领 ${available}${unit}、本次需领 ${requested}${unit}、还差 ${shortfall}${unit}${more}。请先补货，或把数量改到可领范围内`,
+      details: bad.map((line) => ({
+        material_id: line.material_id,
+        material_name: line.material_name,
+        unit: line.unit,
+        available_quantity: line.available_before.toString(),
+        requested_quantity: line.quantity,
+        shortfall_quantity: line.available_after.negated().toString(),
+      })),
+    });
   }
 
   /** 来源订单该物料「已入库 − 来源单已领用 − 已被其他订单预占/借走」的剩余量。库存本身仍是物料级结存。 */
