@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "repository": "yejianqin61-cell/DileeErp",
+  "branch": "main",
+  "gate": { "check": "Fast gate (typecheck + unit, no database)" },
+  "services": {
+    "api": {
+      "pm2": "dilee-api",
+      "watch": ["apps/api/**", "scripts/pm2-api-start.sh", "tsconfig.base.json"],
+      "health": { "url": "http://127.0.0.1:3001/api/v1/health", "buildField": "data.build" }
+    },
+    "web": {
+      "pm2": "dilee-web",
+      "watch": ["apps/web/**", "scripts/pm2-web-start.sh", "tsconfig.base.json"],
+      "health": { "url": "http://127.0.0.1:3000/version.json", "buildField": "sha" }
+    }
+  },
+  "all": ["package.json", "package-lock.json", "ecosystem.config.cjs", "scripts/deploy/**"],
+  "ignore": [
+    "docs/**",
+    "tests/**",
+    "example/**",
+    "ERP_Map/**",
+    ".github/**",
+    "**/*.md",
+    "tools/ticket-agent/**",
+    "scripts/agent/**",
+    "playwright.config.mjs"
+  ],
+  "deny": [".env", "**/*.pem", "**/*.key"]
+}

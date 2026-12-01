@@ -169,15 +169,8 @@ type DeployTrigger =
 const DEPLOY_PHASE_LABELS: Record<DeployPhase, string> = {
   preflight: '预检',
   push: '推送 GitHub',
-  pack: '打包',
-  build: '构建',
-  test: '测试门禁',
-  migrate: '迁移检查',
-  switch: '切换',
-  verify: '核验',
-  edge: '边缘探针',
+  engine: '自动部署引擎',
   done: '完成',
-  rollback: '回滚',
   'rolled-back': '已回滚',
   failed: '失败',
 }
@@ -1170,7 +1163,6 @@ export class Coordinator {
         rolledBack: false,
         release: '(unknown)',
         previousVersion: '(unknown)',
-        backupDir: null,
         phase: 'failed',
         failure: `部署器异常：${reason}`,
         warning: null,
@@ -1195,9 +1187,9 @@ export class Coordinator {
 
   private deployStartText(gated: readonly StoredTicket[]): string {
     return [
-      '开始部署：推送 GitHub → 构建 → 测试门禁 → 迁移检查 → 切换 → 核验，失败自动回滚。',
+      '开始部署：推送 GitHub → 等 CI 门禁 → 构建 → 迁移 → 切换 → 核验，失败自动回滚。',
       `涉及工单：${gated.map((ticket) => ticket.no).join('、')}。`,
-      '预计 20–35 分钟（这台机器 2 核），完成后我回一条结果。',
+      '预计 20–60 分钟（含等待 CI 门禁），完成后我回一条结果。',
     ].join('\n')
   }
 
@@ -1208,7 +1200,6 @@ export class Coordinator {
         `**用时**：${formatDuration(result.durationMs)}`,
         `**GitHub**：${result.pushed ? '已推送' : '未推送（配置关闭）'}`,
       ]
-      if (result.backupDir !== null) lines.push(`**备份**：${result.backupDir}`)
       if (result.warning !== null) lines.push(`**注意**：${result.warning}`)
       return {
         title: `已上线｜${ticket.no}`,
@@ -1240,9 +1231,7 @@ export class Coordinator {
     if (result.ok) {
       const lines = [
         `${tickets} 已上线：${result.release.slice(0, 8)}（上一版 ${result.previousVersion.slice(0, 8)}）`,
-        `用时 ${formatDuration(result.durationMs)}；GitHub ${result.pushed ? '已推送' : '未推送'}` +
-          (result.backupDir === null ? '' : `；备份 ${result.backupDir}`) +
-          '。',
+        `用时 ${formatDuration(result.durationMs)}；GitHub ${result.pushed ? '已推送' : '未推送'}。`,
       ]
       if (result.warning !== null) lines.push(`注意：${result.warning}`)
       return lines.join('\n')
