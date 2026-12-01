@@ -77,7 +77,7 @@ async function main() {
   const missingRoles = [...new Set(SEED_ACCOUNTS.map(([, , key]) => key))].filter((key) => !roleByKey.has(key));
   if (missingRoles.length) {
     // 角色由迁移创建；缺了说明迁移没跑，这时候建出来的账号会没有角色（落到"其他"兜底范围）。
-    throw new Error(`角色不存在：${missingRoles.join("、")}。请先执行迁移（npm run deploy 会跑）。`);
+    throw new Error(`角色不存在：${missingRoles.join("、")}。请先执行迁移（部署引擎会自动执行）。`);
   }
 
   // 记账人：优先用已有的老板，其次任何活跃账号；都没有就用全零 UUID（roles.created_by 的先例）。

@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   const coordinator = new Coordinator({
     store,
     transport,
-    dshBin: process.env.DSH_BIN?.trim() || '/opt/dilee/app/node_modules/@deepseek-ai/dsh/lib/bin.js',
+    dshBin: process.env.DSH_BIN?.trim() || '/opt/dilee/current/api/node_modules/@deepseek-ai/dsh/lib/bin.js',
     nodePath: process.env.DSH_NODE?.trim() || '/opt/node24/bin/node',
     repoPath,
     timeoutMs: 45 * 60 * 1000,

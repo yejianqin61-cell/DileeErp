@@ -20,7 +20,7 @@ import { TicketStore } from '../src/ticket-store.ts'
 
 const REPO = process.env.DSH_REPO ?? '/opt/dilee/agent/repo'
 const TICKETS = process.env.TICKETS_DIR ?? '/opt/dilee/agent/tickets'
-const DSH_BIN = process.env.DSH_BIN ?? '/opt/dilee/app/node_modules/@deepseek-ai/dsh/lib/bin.js'
+const DSH_BIN = process.env.DSH_BIN ?? '/opt/dilee/current/api/node_modules/@deepseek-ai/dsh/lib/bin.js'
 const NODE = process.env.DSH_NODE ?? '/opt/node24/bin/node'
 const TIMEOUT_MS = Number(process.env.HARNESS_TIMEOUT_MS ?? 15 * 60 * 1000)
 const CHAT = 'oc_e2e_append'
