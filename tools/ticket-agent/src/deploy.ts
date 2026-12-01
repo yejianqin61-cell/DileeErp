@@ -137,6 +137,13 @@ export interface DeployConfig {
    * 部署上去的就是半成品 —— 宁可拒绝。
    */
   mainBranch?: string
+  /**
+   * 敏感路径探针的 base URL，默认本机 API 端口。
+   *
+   * 为什么是可选且默认 127.0.0.1：部署机就是 API 所在机，打本机最稳，
+   * 也不依赖 DNS/证书；测试里再覆盖成假地址。可选是为了不改动现有调用方。
+   */
+  probeBaseUrl?: string
   timeouts: DeployTimeouts
   /** 子进程 PATH 覆盖，测试用。 */
   path?: string
@@ -332,6 +339,84 @@ export function isFailureLine(line: string): boolean {
   if (/^\s*(FAIL|×|✗)\s/.test(text)) return true
   if (/^\s*\S*\.(ts|tsx|mjs|cjs|js)\(\d+,\d+\):\s*error TS\d+/.test(text)) return true
   return false
+}
+
+/**
+ * 部署门禁要探测的敏感路径（2026-11-30：线上日志里真的出现过这些扫描）。
+ *
+ * 为什么部署时还要再探一遍：现在它们全是 404，但这个「安全」靠的是
+ * 「Nest 里没有这条路由」这一个前提。前提一旦被别的配置打破
+ * （nginx 把 /api/ 当静态目录、某个中间件把 `/.env` 当文件吐出来），
+ * 泄露就发生在切换那一刻，而日志里的历史 404 只会给人事后错觉。
+ * 所以宁可这次不上线，也不上会把 .env 吐出去的那一版。
+ */
+export const SENSITIVE_PROBE_PATHS = [
+  '/api/.env', '/api/.git/config', '/api/mcp', '/api/datasources',
+  '/api/postman.json', '/api/v1/targets', '/api/v1/status/flags',
+  '/api/requestlogs', '/api/frontend/settings', '/api/v1/status/config',
+  '/api/v1/canal/config/1/1', '/api/v1/version',
+] as const
+
+/** 一条探测结果。`status === null` 表示没探到（连不上/超时/输出不是状态码）。 */
+export interface ProbeOutcome {
+  readonly path: string
+  readonly status: number | null
+}
+
+/**
+ * 探针默认打本机 API 端口。
+ *
+ * 为什么不打生产公网域名：部署机就是 API 所在机，127.0.0.1 不依赖 DNS、
+ * 证书、机房防火墙，探到的就是「即将被切上去的那个进程/这层 nginx」，
+ * 少一个会偶发失败的外界变量。
+ */
+export const DEFAULT_PROBE_BASE_URL = 'http://127.0.0.1:3001'
+
+/** 单个探针的子进程超时。curl 自己 `--max-time 5`，这里只给进程退出留余量。 */
+export const PROBE_TIMEOUT_MS = 20_000
+
+/**
+ * 从 `curl -w '%{http_code}'` 的输出里读状态码。
+ *
+ * 为什么不用 `Number(stdout)`：`Number('')` 是 0、`Number('abc')` 是 NaN，
+ * 前者会把「根本没输出」伪装成一个合法状态码，于是连接失败被说成
+ * 「状态 0，安全」—— 这正是「拿没探到当好结果」的谎报。只认三位数字，
+ * 且必须落在 HTTP 状态码的合法区间（curl 连不上时打印的 `000` 因此记 null）。
+ */
+export function parseProbeStatus(stdout: string): number | null {
+  const text = stdout.trim()
+  if (!/^\d{3}$/.test(text)) return null
+  const code = Number(text)
+  return code >= 100 && code <= 599 ? code : null
+}
+
+/**
+ * 把探测结果翻译成问题列表；空数组 = 全部安全。
+ *
+ * 判定规则（每条都对应一种「会不会漏/会不会误挡」）：
+ * - 200：唯一能确定「这个路径取得到了内容」的状态。扫描器要的就是它，必须挡。
+ * - 401/403：要认证才给看，文件内容没出去，安全。挡在这里会让「给 API 补鉴权」也上不了线。
+ * - 404：没有这条路由（当前线上就是它），安全。
+ * - 3xx：重定向本身不返回文件内容，安全（curl 没跟跳转，跳过去之后的页面另有路由管）。
+ * - 5xx：服务端自己出错，没有正常返回内容，安全。
+ * - null（连接失败/超时/读不到状态码）：**不算问题**。部署时目标服务可能还没起来，
+ *   拿它挡住上线等于把「没探到」当成「泄露了」；但也不能装成成功 ——
+ *   调用方要用 `undetectedProbes()` 把它如实记为「未探测」。
+ */
+export function auditProbes(outcomes: readonly ProbeOutcome[]): string[] {
+  return outcomes
+    .filter((outcome) => outcome.status === 200)
+    .map((outcome) => `敏感路径可访问：${outcome.path} 返回 200`)
+}
+
+/**
+ * 没探到的路径（`status === null`），用于日志与警告里如实交代。
+ *
+ * 单独一个函数而不是塞进 auditProbes：问题列表必须保持「非空 = 挡住上线」的语义，
+ * 把「未探测」混进去会让调用方在部署机没起来时也拒绝上线。
+ */
+export function undetectedProbes(outcomes: readonly ProbeOutcome[]): string[] {
+  return outcomes.filter((outcome) => outcome.status === null).map((outcome) => outcome.path)
 }
 
 function readTrim(path: string): string | null {
@@ -932,7 +1017,70 @@ export async function runDeploy(input: DeployInput): Promise<DeployResult> {
       throw new DeployFailure('migrate', '迁移脚本未输出 MIGRATE_OK')
     }
 
-    // ───────────────────────── 7. 切换 ─────────────────────────
+    // ───────────────────────── 7. 敏感路径探测 ─────────────────────────
+    // 为什么放在切换之前（测试门禁之后）：此刻候选版本已过全部门禁、线上旧版还在跑，
+    // 探测的是**当前正在服务的这一层**（部署机就是 API 所在机，127.0.0.1 走的是
+    // nginx → 现役 API 这条真实链路）。只要 /api/.env 这类路径已经能取到内容，
+    // 就说明这一层配置本身是漏的 —— 切上去只是把同样的漏点换个版本，不该上线。
+    //
+    // phase 复用 'verify' 而不新增 'probe'：coordinator.ts 里
+    // `DEPLOY_PHASE_LABELS` 是 `Record<DeployPhase, string>`，往联合类型里加成员会让
+    // 那个文件类型报错，而本次改动不允许碰它。'verify'（核验）语义也贴切：
+    // 核验「敏感路径取不到内容」。失败时 switched 仍是 false，不会触发回滚。
+    emit('verify', '敏感路径探测（.env/.git/mcp 等不得返回 200）')
+    const probeBaseUrl = (config.probeBaseUrl ?? DEFAULT_PROBE_BASE_URL).replace(/\/+$/, '')
+    const outcomes: ProbeOutcome[] = []
+    for (const probePath of SENSITIVE_PROBE_PATHS) {
+      // 走注入的 runner 调 curl（不用 fetch）：部署机上 curl 一定在，
+      // 退出码/超时语义确定，测试里也能直接伪造，不必真的开端口。
+      const result = await probe(
+        'curl',
+        ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '5', `${probeBaseUrl}${probePath}`],
+        PROBE_TIMEOUT_MS,
+      )
+      // 退出码非 0（连不上/超时/curl 不存在）时 stdout 可能是空串或 `000`：
+      // 一律记 null = 未探测。绝不能拿 0 之类当合法状态码混进判定 ——
+      // 那会把「什么都没探到」伪装成「探测通过了」。
+      const status = result.code === 0 ? parseProbeStatus(result.stdout) : null
+      outcomes.push({ path: probePath, status })
+    }
+    const accessible = auditProbes(outcomes)
+    const undetected = undetectedProbes(outcomes)
+    if (accessible.length > 0) {
+      throw new DeployFailure(
+        'verify',
+        `敏感路径探测拦下本次部署（这些路径能取到内容，宁可不上线）：${accessible.join('；')}。` +
+          '请检查 nginx 是否把 /api/ 当静态目录放行、以及 API 是否新增了对应路由。',
+      )
+    }
+    /**
+     * 一条都没探到 → 探测本身失效，拒绝上线（2026-12-01 补）。
+     *
+     * `status === null` 单条不算问题，是为了容纳「部署时目标服务可能刚好没起来」，
+     * 但**全部为 null** 不是那种临时情况，而是探测整体坏了：base URL 端口改错、
+     * 部署机没装 curl、或 127.0.0.1 上没有监听。此时门禁会一路绿着通过 ——
+     * 而它其实什么都没看。**一个失明的守卫比没有守卫更危险**：它给出的是虚假保证。
+     *
+     * 所以这里把「全空」升级为失败：宁可拒绝一次部署，也不要在不确认的情况下上线。
+     * 单条或少数几条未探测仍然只记日志 —— 不拿偶发网络抖动挡上线。
+     */
+    if (undetected.length === outcomes.length) {
+      throw new DeployFailure(
+        'verify',
+        `敏感路径探测全部未探测到（${outcomes.length} 条均无状态码），探测本身可能已失效：` +
+          `请确认 ${probeBaseUrl} 有 API 在监听、部署机有 curl。拒绝在「没确认」的情况下上线。`,
+      )
+    }
+    if (undetected.length > 0) {
+      // 部分未探测必须留痕：没探到 ≠ 安全。否则哪天探测局部失效，
+      // 门禁会一直绿着而没人知道它其实有一段没看。
+      log(`[deploy] 敏感路径未探测（连不上/超时，不算失败）：${undetected.join(', ')}`)
+    }
+    log(
+      `[deploy] 敏感路径探测通过：${outcomes.length - undetected.length}/${outcomes.length} 个路径确认不返回内容`,
+    )
+
+    // ───────────────────────── 8. 切换 ─────────────────────────
     emit('switch', '切换目录并重启 PM2')
     const errlogBaseline = await readErrlogLines()
     const switchResult = await runner({
@@ -959,7 +1107,7 @@ export async function runDeploy(input: DeployInput): Promise<DeployResult> {
     }
     emit('switch', `已切换 ${shortVersion(state.previousVersion)} → ${shortVersion(state.release)}`)
 
-    // ───────────────────────── 8. 核验 ─────────────────────────
+    // ───────────────────────── 9. 核验 ─────────────────────────
     emit('verify', '部署后核验（版本/健康/页面）')
     const verify = await must('verify', 'bash', [join(config.workDir, 'remote-verify.sh')], {
       env: { EXPECTED_MIGRATIONS: String(appliedMigrations) },

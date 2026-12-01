@@ -5,18 +5,22 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+  auditProbes,
   countMigrationDirs,
   createCommandRunner,
   defaultDeployTimeouts,
   isFailureLine,
+  parseProbeStatus,
   pickGateFailures,
   runDeploy,
   shortVersion,
+  undetectedProbes,
   type CommandInput,
   type CommandResult,
   type CommandRunner,
   type DeployConfig,
   type DeployResult,
+  type ProbeOutcome,
 } from '../src/deploy.ts'
 
 const HEAD = 'a'.repeat(40)
@@ -59,6 +63,10 @@ interface FakeOptions {
   requirePush?: boolean
   skipTests?: boolean
   reuseStaging?: boolean
+  /** 敏感路径探针：路径 → 状态码；返回 null 表示 curl 连不上（退出码 7）。默认全部 404。 */
+  probeStatus?: (path: string) => number | null
+  /** 覆盖探针 base URL，默认本机 API 端口。 */
+  probeBaseUrl?: string
 }
 
 interface Harness {
@@ -210,6 +218,15 @@ function setup(options: FakeOptions = {}): Harness {
       writeLive(options.prev ?? PREV)
       return { code: options.rollbackCode ?? 0, stdout: 'ROLLBACK_OK release=b\n', stderr: '' }
     }
+    if (input.command === 'curl') {
+      // 敏感路径探针：默认一律 404（现状：这些路径本来就没有路由）。
+      // 返回 null 的路径模拟 curl 连不上：退出码 7、stdout 是 curl 的 `000`。
+      const url = args[args.length - 1] ?? ''
+      const path = url.replace(/^https?:\/\/[^/]+/, '')
+      const status = (options.probeStatus ?? (() => 404))(path)
+      if (status === null) return { code: 7, stdout: '000', stderr: 'curl: (7) Failed to connect' }
+      return ok(String(status))
+    }
     return ok('')
   }
 
@@ -228,6 +245,7 @@ function setup(options: FakeOptions = {}): Harness {
     skipTests: options.skipTests ?? false,
     reuseStaging: options.reuseStaging === true ? reuseDir : null,
     minFreeGb: 1,
+    probeBaseUrl: options.probeBaseUrl ?? 'http://127.0.0.1:3001',
     timeouts: defaultDeployTimeouts(),
     now: () => new Date('2026-11-16T06:00:00.000Z'),
     log: () => {},
@@ -664,5 +682,131 @@ test('辅助函数：迁移目录计数与短版本号', () => {
     assert.equal(shortVersion(null), '(unknown)')
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// ── 敏感路径探测（2026-11-30 线上日志里的扫描）──────────────────────────────
+// 这些路径现在都 404，但那个「安全」只靠「Nest 没这条路由」撑着。
+// nginx 或静态目录配错时 /.env 就会被当文件吐出来 —— 所以部署门禁要真探一遍，
+// 宁可不上线，也不上会把 .env 吐出去的那一版。
+
+const probe = (path: string, status: number | null): ProbeOutcome => ({ path, status })
+
+test('auditProbes：空数组 = 全部安全（没探任何路径不该报问题）', () => {
+  assert.deepEqual(auditProbes([]), [])
+})
+
+test('auditProbes：200 是问题，文案要带路径和状态码', () => {
+  const problems = auditProbes([probe('/api/.env', 200), probe('/api/mcp', 404)])
+  assert.equal(problems.length, 1)
+  assert.match(problems[0] ?? '', /敏感路径可访问/)
+  assert.match(problems[0] ?? '', /\/api\/\.env/)
+  assert.match(problems[0] ?? '', /200/)
+})
+
+test('auditProbes：404 / 401 / 403 / 3xx / 5xx 都安全（这些不返回文件内容）', () => {
+  for (const status of [404, 401, 403, 301, 302, 500, 502, 503]) {
+    assert.deepEqual(auditProbes([probe('/api/.env', status)]), [], `状态 ${status} 不该算问题`)
+  }
+})
+
+test('auditProbes：null（连不上/超时）不算问题，但要能用 undetectedProbes 报「未探测」', () => {
+  // 部署时目标服务可能还没起来：拿这个挡住上线等于把「没探到」当成「泄露了」。
+  assert.deepEqual(auditProbes([probe('/api/.env', null)]), [])
+  // 但也不能装成成功：未探测的路径必须能被如实列出来。
+  assert.deepEqual(undetectedProbes([probe('/api/.env', null), probe('/api/mcp', 404)]), ['/api/.env'])
+})
+
+test('auditProbes：多条 200 全部列出，不能只报第一条', () => {
+  const problems = auditProbes([
+    probe('/api/.env', 200),
+    probe('/api/.git/config', 200),
+    probe('/api/v1/version', 200),
+    probe('/api/mcp', 404),
+  ])
+  assert.equal(problems.length, 3)
+  assert.ok(problems.some((line) => line.includes('/api/.env')))
+  assert.ok(problems.some((line) => line.includes('/api/.git/config')))
+  assert.ok(problems.some((line) => line.includes('/api/v1/version')))
+  assert.ok(!problems.some((line) => line.includes('/api/mcp')))
+})
+
+test('parseProbeStatus：只认三位合法状态码，空串/000/非数字都记未探测', () => {
+  assert.equal(parseProbeStatus('200'), 200)
+  assert.equal(parseProbeStatus(' 404\n'), 404)
+  // curl 连不上时打印 000，空输出也可能出现：这些必须变成 null，
+  // 否则「没探到」会被伪装成「探测通过了」。
+  assert.equal(parseProbeStatus('000'), null)
+  assert.equal(parseProbeStatus(''), null)
+  assert.equal(parseProbeStatus('abc'), null)
+  assert.equal(parseProbeStatus('20'), null)
+  assert.equal(parseProbeStatus('2000'), null)
+})
+
+test('敏感路径探测发现 200：拒绝切换并列出所有可访问路径', async () => {
+  const harness = setup({
+    probeStatus: (path) => (path === '/api/.env' || path === '/api/v1/targets' ? 200 : 404),
+  })
+  try {
+    const result = await run(harness)
+    assert.equal(result.ok, false)
+    // 失败发生在切换之前：线上还是旧版本，不需要也不应该回滚。
+    assert.equal(result.rolledBack, false)
+    assert.equal(result.phase, 'verify')
+    assert.match(result.failure ?? '', /敏感路径探测/)
+    assert.match(result.failure ?? '', /\/api\/\.env/)
+    assert.match(result.failure ?? '', /\/api\/v1\/targets/)
+    assert.equal(called(harness, 'remote-switch.sh'), false)
+    assert.equal(called(harness, 'remote-rollback.sh'), false)
+    assert.equal(readFileSync(harness.releaseFile, 'utf8').trim(), PREV)
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('敏感路径探测：12 条路径都真探、打的是本机端口、只取状态码', async () => {
+  const harness = setup()
+  try {
+    const result = await run(harness)
+    assert.equal(result.ok, true, result.failure ?? '')
+    const curls = harness.calls.filter((call) => call.command === 'curl')
+    assert.equal(curls.length, 12)
+    for (const call of curls) {
+      assert.deepEqual(call.args.slice(0, 6), ['-s', '-o', '/dev/null', '-w', '%{http_code}', '--max-time'])
+      assert.equal(call.args[6], '5')
+      assert.ok(String(call.args[7]).startsWith('http://127.0.0.1:3001/api/'))
+    }
+    assert.ok(called(harness, 'remote-switch.sh'))
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('敏感路径全部探不到（连不上）：拒绝上线 —— 失明的守卫比没有守卫更危险', async () => {
+  const harness = setup({ probeStatus: () => null })
+  try {
+    const result = await run(harness)
+    // 单条探不到可以容忍（服务偶发抖动），但**全部**探不到意味着探测本身坏了：
+    // base URL 端口写错、部署机没 curl、127.0.0.1 上没有监听。
+    // 此时若放行，门禁会一路绿着却什么都没看 —— 给出的是虚假保证，必须拒绝。
+    assert.equal(result.ok, false, '全部未探测必须拦下，不能拿「没探到」当「安全」')
+    assert.equal(result.phase, 'verify')
+    assert.match(result.failure ?? '', /全部未探测到/)
+    assert.equal(called(harness, 'remote-switch.sh'), false, '被拦下时绝不能切换')
+  } finally {
+    harness.cleanup()
+  }
+})
+
+test('敏感路径部分探不到：只记日志，仍照常上线（不拿偶发抖动挡部署）', async () => {
+  // 第一条连不上、其余正常 404：这是「目标服务刚好抖了一下」，不该拦。
+  let seen = 0
+  const harness = setup({ probeStatus: () => (seen++ === 0 ? null : 404) })
+  try {
+    const result = await run(harness)
+    assert.equal(result.ok, true, result.failure ?? '')
+    assert.ok(called(harness, 'remote-switch.sh'))
+  } finally {
+    harness.cleanup()
   }
 })
