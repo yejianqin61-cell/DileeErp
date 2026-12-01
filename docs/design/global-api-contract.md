@@ -16,7 +16,7 @@
 - JSON 字段使用 `snake_case`；实体主键为 UUID 字符串 `id`，关联键为 `{entity}_id`；可读业务编号与 `id` 分离。
 - 所有订单相关请求与响应使用 `order_no`；跨模块来源引用统一包含 `source_type`、`source_id`、`source_version`（有版本时）和 `order_no`（适用时）。
 - 日期时间以 ISO 8601 字符串传输；金额、单价、数量以十进制字符串传输，禁止 JSON 浮点数作为业务计算输入。
-- 列表查询使用 `page`、`page_size`、`sort`、`search`；`page` 从 1 起，`page_size` 范围为 1-200。
+- 列表查询使用 `page`、`page_size`、`sort`、`search`；`page` 从 1 起，`page_size` 范围为 1-1000。
 - 客户端不得提交 `id`、审计字段、软删除字段或状态机内部记录；服务端从当前登录用户写入审计字段。
 
 ## 成功响应

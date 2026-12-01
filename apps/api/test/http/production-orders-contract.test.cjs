@@ -122,9 +122,9 @@ test("production_orders.list_query_contract_filters_by_order_no_and_silently_ign
   const bogus = await asAdmin((client) => client.get(`${ORDERS}?bogus=1`));
   expectSuccessEnvelope(bogus, { context: "?bogus=1（原始类型 query → 静默忽略）" });
 
-  // 该端点没有分页，因此 page_size 的 1..200 边界在这里**不适用**：page_size=201 依旧 200。
-  const oversized = await asAdmin((client) => client.get(`${ORDERS}?page_size=201`));
-  const oversizedBody = expectSuccessEnvelope(oversized, { context: "?page_size=201（本端点无分页）" });
+  // 该端点没有分页，因此 page_size 的 1..1000 边界在这里**不适用**：page_size=1001 依旧 200。
+  const oversized = await asAdmin((client) => client.get(`${ORDERS}?page_size=1001`));
+  const oversizedBody = expectSuccessEnvelope(oversized, { context: "?page_size=1001（本端点无分页）" });
   assert.ok(Array.isArray(oversizedBody.data), "无分页端点应忽略 page_size 并返回完整裸数组");
 });
 

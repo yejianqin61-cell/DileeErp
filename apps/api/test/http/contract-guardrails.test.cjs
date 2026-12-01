@@ -178,8 +178,8 @@ test("contract.pagination_bounds_are_enforced", async () => {
   const session = await adminSession();
   const client = apiClient(baseUrl, { cookie: session.cookie });
 
-  expectSuccessEnvelope(await client.get("/api/v1/customers?page_size=200"), { paginated: true, status: 200 });
-  for (const query of ["page_size=201", "page_size=0", "page_size=abc", "page=0"]) {
+  expectSuccessEnvelope(await client.get("/api/v1/customers?page_size=1000"), { paginated: true, status: 200 });
+  for (const query of ["page_size=1001","page_size=0", "page_size=abc", "page=0"]) {
     const response = await client.get(`/api/v1/customers?${query}`);
     expectErrorEnvelope(response, { code: "VALIDATION_ERROR", status: 400 });
     assert.ok(response.body.error.details.length > 0, `?${query} 应给出可定位的字段级 details`);

@@ -171,9 +171,9 @@ test("purchase_orders.list_returns_bare_array_and_declares_no_pagination", async
   // KNOWN_CONTRACT_DEFECT（D9 同源，成因不同）：@Query("order_no") 的参数元类型是原始类型 String，
   // ValidationPipe 的 toValidate 对原始类型直接返回 false（whitelist/forbidNonWhitelisted 完全跳过），
   // 因此未知 query 参数被**静默忽略**而不是 400。同理分页边界校验在本端点根本不适用：
-  // page=0 / page_size=201 都不会 400 —— 这是「无分页 DTO」的现状，不是 pagination 缺陷。
-  const ignored = await client.get("/api/v1/purchase-orders?bogus=1&page=0&page_size=201");
-  const ignoredBody = expectSuccessEnvelope(ignored, { context: "GET /purchase-orders?bogus=1&page=0&page_size=201" });
+  // page=0 / page_size=1001 都不会 400 —— 这是「无分页 DTO」的现状，不是 pagination 缺陷。
+  const ignored = await client.get("/api/v1/purchase-orders?bogus=1&page=0&page_size=1001");
+  const ignoredBody = expectSuccessEnvelope(ignored, { context: "GET /purchase-orders?bogus=1&page=0&page_size=1001" });
   assert.ok(Array.isArray(ignoredBody.data), "未知 query 参数被静默忽略后仍应返回正常列表");
   assert.deepEqual(ignoredBody.meta, {}, "被忽略的分页参数不应产生 meta 分页字段");
 });

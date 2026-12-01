@@ -136,11 +136,11 @@ test("customers.list_pageBoundaryValues_mapToSkipAndTake", async () => {
   await service.list(1, 1);
   assert.equal(prisma.calls.findMany[0].skip, 0);
   assert.equal(prisma.calls.findMany[0].take, 1);
-  // PaginationQueryDto 已把 page 限制为 >=1、page_size 限制为 1..200（apps/api/src/platform/http/pagination-query.dto.ts），
+  // PaginationQueryDto 已把 page 限制为 >=1、page_size 限制为 1..1000（apps/api/src/platform/http/pagination-query.dto.ts），
   // 服务层不做二次校验：这里固定上边界映射，0 / 负数由 DTO 在进服务前拦掉。
-  await service.list(3, 200);
-  assert.equal(prisma.calls.findMany[1].skip, 400);
-  assert.equal(prisma.calls.findMany[1].take, 200);
+  await service.list(3, 1000);
+  assert.equal(prisma.calls.findMany[1].skip, 2000);
+  assert.equal(prisma.calls.findMany[1].take, 1000);
 });
 
 // ---------------------------------------------------------------- get
