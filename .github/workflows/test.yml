@@ -1,12 +1,11 @@
 name: Tests
 
 # 为什么需要这个 workflow：
-#   在此之前 .github/workflows/deploy.yml 是仓库里唯一的 workflow，而它只做
-#   typecheck + 两个 build，**没有任何测试步骤**，且只在 push main 触发。
-#   结果是全部 3,000+ 行的测试代码在 CI 中从未执行过。
+#   仓库里唯一跑测试的地方。fast 门禁同时是生产部署门禁：服务器只部署
+#   汇总任务 gate 通过的提交（scripts/deploy/autodeploy/impact-map.json 的 gate.check）。
 #
 # 三级门禁（详见 docs/test/01-test-master-plan.md §7.1）：
-#   fast  = 快速门禁，不依赖数据库，每次 push/PR 必跑
+#   fast  = 快速门禁，不依赖数据库，每次 push/PR 必跑（拆成并行任务，由 gate 汇总）
 #   chain = 链路门禁，带 PostgreSQL service，跑集成 / HTTP 契约 / E2E
 #
 # 环境阻断（脚本 exit 3）不会被吞掉：run-tests.mjs 在缺少变量时退出 3，
@@ -22,8 +21,8 @@ permissions:
   contents: read
 
 jobs:
-  fast:
-    name: Fast gate (typecheck + unit, no database)
+  typecheck:
+    name: Typecheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -34,15 +33,82 @@ jobs:
       - run: npm ci
       - run: npx prisma generate --schema apps/api/prisma/schema.prisma
       - run: npm run typecheck
-      # 后端 415 例 + 前端 lib 108 例 + 前端组件测试，一条命令全跑
-      - run: npm run test:unit
-      - run: npm run build --workspace=@dilee/api
+
+  api-tests:
+    name: API and deploy tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - run: npm run test:deploy
+      # 内含一次 API 构建
+      - run: npm run test:unit:api
+      - run: npm run test:agent-gap:unit
+
+  web-tests:
+    name: Web tests (shard ${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - if: matrix.shard == 1
+        run: npm run test:lib --workspace=@dilee/web
+      - run: npm run test:components --workspace=@dilee/web -- --shard=${{ matrix.shard }}/2
+
+  web-build:
+    name: Web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
       - run: npm run build --workspace=@dilee/web
+
+  # 汇总任务。名称是部署引擎认的门禁名，改名必须同步改 impact-map.json。
+  # 必须 always()：否则上游失败时本任务被跳过，而「跳过」不会被当成失败。
+  gate:
+    name: Fast gate (typecheck + unit, no database)
+    runs-on: ubuntu-latest
+    needs: [typecheck, api-tests, web-tests, web-build]
+    if: always()
+    steps:
+      - name: Require every fast job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done
 
   chain:
     name: Chain gate (PostgreSQL + API + Web)
     runs-on: ubuntu-latest
-    needs: fast
+    needs: gate
     services:
       postgres:
         image: postgres:16-alpine

@@ -14,6 +14,12 @@ export function judgeCheckRuns(runs, name) {
   return latest.conclusion === "success" ? "pass" : "fail";
 }
 
+/** 日志用：门禁卡在 pending 时能看出 GitHub 当时返回了什么。 */
+export function describeCheckRuns(runs) {
+  if (!runs?.length) return "无匹配检查";
+  return runs.map((run) => `#${run.id} ${run.status}/${run.conclusion ?? "-"} 完成于 ${run.completed_at ?? "-"}`).join("; ");
+}
+
 async function main(sha) {
   const mapPath = fileURLToPath(new URL("../impact-map.json", import.meta.url));
   const map = JSON.parse(readFileSync(mapPath, "utf8"));
@@ -30,11 +36,13 @@ async function main(sha) {
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
-      console.error(`gate: GitHub 返回 ${response.status}`);
+      const remaining = response.headers.get("x-ratelimit-remaining");
+      console.error(`gate: GitHub 返回 ${response.status}（匿名额度剩余 ${remaining ?? "?"}）`);
       return GATE_EXIT.pending;
     }
-    const verdict = judgeCheckRuns((await response.json()).check_runs, name);
-    console.log(`gate: ${name} -> ${verdict}`);
+    const runs = (await response.json()).check_runs;
+    const verdict = judgeCheckRuns(runs, name);
+    console.log(`gate: ${name} -> ${verdict}（查到：${describeCheckRuns(runs)}）`);
     return GATE_EXIT[verdict];
   } catch (error) {
     console.error(`gate: 查询失败 ${error.message}`);
