@@ -15,12 +15,15 @@
 # 用法：bash remote-nginx.sh            安装 + 核验
 #      bash remote-nginx.sh --verify-only  只核验，不改任何文件
 set -euo pipefail
-source "$(dirname "$0")/common.sh"
+
+log()  { printf '%s %s\n' "[$(date '+%F %T')]" "$*"; }
+fail() { printf '%s FAIL: %s\n' "[$(date '+%F %T')]" "$*" >&2; exit 1; }
+require_file() { [ -f "$1" ] || fail "缺少文件：$1"; }
 
 SITE=dilee
 AVAIL="/etc/nginx/sites-available/$SITE"
 ENABLED="/etc/nginx/sites-enabled/$SITE"
-CONF_SRC="${CONF_SRC:-$APP_DIR/scripts/deploy/nginx-dilee.conf}"
+CONF_SRC="${CONF_SRC:-$(dirname "$0")/nginx-dilee.conf}"
 EDGE_URL="${EDGE_URL:-http://127.0.0.1}"
 # 探针体积（字节）＝**产品承诺的单文件上限 10MB**（用户 2026-11-12 明确）。
 # 为什么不取个"够用就好"的小值（比如 2MB）：探针的作用是证明「承诺成立」，不是「比 1m 大」。

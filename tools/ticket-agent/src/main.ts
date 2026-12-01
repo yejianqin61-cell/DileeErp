@@ -61,7 +61,7 @@ interface Config {
 }
 
 const DEFAULTS = {
-  dshBin: '/opt/dilee/app/node_modules/@deepseek-ai/dsh/lib/bin.js',
+  dshBin: '/opt/dilee/current/api/node_modules/@deepseek-ai/dsh/lib/bin.js',
   nodePath: '/opt/node24/bin/node',
   repoPath: '/opt/dilee/agent/repo',
   rootDir: '/opt/dilee',

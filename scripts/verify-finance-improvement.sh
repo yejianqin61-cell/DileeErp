@@ -51,8 +51,4 @@ else
 fi
 
 echo
-echo "== 8. Release archive verification =="
-npm run release:verify
-
-echo
 echo "== Finance improvement verification finished =="

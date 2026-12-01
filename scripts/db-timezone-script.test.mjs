@@ -77,7 +77,7 @@ test("不得被迁移或部署流程自动执行（只能在生产上手工跑�
     // 迁移里也不该出现 ALTER DATABASE：非 compose 部署的应用账号可能不是库 owner，会让整次发布失败
     assert.equal(/ALTER DATABASE/i.test(sql), false, `迁移 ${name} 不得包含 ALTER DATABASE`);
   }
-  const automation = ["scripts/apply-migrations.ps1", "scripts/deploy-incremental.ps1", "package.json"]
+  const automation = ["scripts/apply-migrations.ps1", "scripts/deploy/autodeploy/bin/dil-poll.sh", "package.json"]
     .filter((rel) => existsSync(join(root, rel)))
     .map((rel) => [rel, readFileSync(join(root, rel), "utf8")]);
   for (const [rel, content] of automation) {

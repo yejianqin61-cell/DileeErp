@@ -2,13 +2,13 @@
 
 > **2026-12-01 修订（与下文冲突时以本节和代码为准）**
 >
-> - 生产只保留这一条管线。工单机器人只负责推送 `main` 并调用 `dilee-deployctl deploy`；旧的整包脚本在切换稳定后删除。
+> - 生产只保留这一条管线。工单机器人只负责推送 `main` 并调用 `dilee-deployctl deploy`；旧的整包脚本已删除。
 > - auto 模式只部署 GitHub 检查 `Fast gate` 通过的提交（`impact-map.json` 的 `gate.check`）。未出结论 → 本轮不部署；未通过 → 退出码 **7**。
 > - 顺序改为：构建 → 复查远端 → observe 止步 → cutover 自检 → 敏感路径探测 → 迁移 → 切换。observe **不碰生产库**。
 > - 迁移按生产库实际状态自动执行，执行前整库备份到 `db-snapshots/`（保留 5 份）。
 > - 构建、门禁、探测、迁移失败都记 `failed_commit` 与退避；回滚失败后停止自动重试。
 > - systemd 单轮上限 60 分钟。
-> - 服务器上的定时器已于 2026-12-01 停用，切换时由 `dil-install.sh --cutover` 重新启用。
+> - 生产已于 2026-12-01 18:02 cutover。
 
 > 本文是「把现有整包人工部署改成 main 分支自动监听 + 只重建/只重启改动服务」的**实现契约**。
 > 参考方案：`docs/deployment/通用Git分支监控与选择性自动部署方案.md`（外部通用文档，Docker Compose 口径）。

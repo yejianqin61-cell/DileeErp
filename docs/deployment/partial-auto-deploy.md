@@ -2,19 +2,18 @@
 
 > **2026-12-01 修订（与下文冲突时以本节和代码为准）**
 >
-> - 生产只保留这一条管线。工单机器人只负责推送 `main` 并调用 `dilee-deployctl deploy`；旧的整包脚本在切换稳定后删除。
+> - 生产只保留这一条管线。工单机器人只负责推送 `main` 并调用 `dilee-deployctl deploy`；旧的整包脚本已删除。
 > - auto 模式只部署 GitHub 检查 `Fast gate` 通过的提交（`impact-map.json` 的 `gate.check`）。未出结论 → 本轮不部署；未通过 → 退出码 **7**。
 > - 顺序改为：构建 → 复查远端 → observe 止步 → cutover 自检 → 敏感路径探测 → 迁移 → 切换。observe **不碰生产库**。
 > - 迁移按生产库实际状态自动执行，执行前整库备份到 `db-snapshots/`（保留 5 份）。
 > - 构建、门禁、探测、迁移失败都记 `failed_commit` 与退避；回滚失败后停止自动重试。
 > - systemd 单轮上限 60 分钟。
-> - 服务器上的定时器已于 2026-12-01 停用，切换时由 `dil-install.sh --cutover` 重新启用。
+> - 引擎自身改动需在服务器执行 `dil-install.sh --engine-only` 才生效。
 
 > 读者：半年后的自己 + 一个没有上下文的运维。
 > 需求与实现契约：[`partial-auto-deploy-contract-2026-11-30.md`](../design/partial-auto-deploy-contract-2026-11-30.md)（下称「契约」）。
-> **当前状态（2026-11-30）：生产机只装了 observe 模式，尚未 cutover。** 线上仍是旧布局 `/opt/dilee/app`，
-> 人工整包部署仍是主路径（见
-> [`server-incremental-deployment-standard.md`](../../.agent/deployment/server-incremental-deployment-standard.md)）。
+> **当前状态（2026-12-01）：生产已 cutover，auto 模式。** 旧的整包部署脚本已删除。
+> 下文提到的 `/opt/dilee/app` 与 cutover 步骤是切换时的记录。
 
 ## 0. 一句话
 
