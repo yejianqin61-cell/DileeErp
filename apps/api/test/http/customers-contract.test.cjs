@@ -179,13 +179,13 @@ test("customers.list_rejects_unknown_query_params_because_the_query_dto_is_a_cla
 test("customers.list_pagination_bounds_reject_400_with_field_level_details", async () => {
   const client = await adminClient();
 
-  // 上界合法值：200 通过（PaginationQueryDto @Max(200)，pagination-query.dto.ts:15）。
-  const upper = await client.get(`${CUSTOMERS}?page_size=200`);
-  const upperBody = expectSuccessEnvelope(upper, { context: "GET /customers?page_size=200", paginated: true });
-  assert.equal(upperBody.meta.page_size, 200);
+  // 上界合法值：1000 通过（PaginationQueryDto @Max(MAX_PAGE_SIZE)，pagination-query.dto.ts）。
+  const upper = await client.get(`${CUSTOMERS}?page_size=1000`);
+  const upperBody = expectSuccessEnvelope(upper, { context: "GET /customers?page_size=1000", paginated: true });
+  assert.equal(upperBody.meta.page_size, 1000);
 
   const invalid = [
-    ["page_size=201", "page_size"],
+    ["page_size=1001", "page_size"],
     ["page_size=0", "page_size"],
     ["page_size=abc", "page_size"],
     ["page_size=1.5", "page_size"],

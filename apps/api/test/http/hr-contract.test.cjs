@@ -204,8 +204,8 @@ test("hr.unknown_and_out_of_range_query_params_are_silently_ignored", async () =
 
   for (const path of LIST_ENDPOINTS) {
     expectSuccessEnvelope(await client.get(`${path}?bogus=1`), { context: `${path}?bogus=1`, status: 200 });
-    // 分页参数同理：HR 列表没有分页 DTO，201/0/abc 都不会被拒绝（对比 contract-guardrails 的 400）
-    expectSuccessEnvelope(await client.get(`${path}?page_size=201&page=0`), { context: `${path}?page_size=201&page=0`, status: 200 });
+    // 分页参数同理：HR 列表没有分页 DTO，1001/0/abc 都不会被拒绝（对比 contract-guardrails 的 400）
+    expectSuccessEnvelope(await client.get(`${path}?page_size=1001&page=0`), { context: `${path}?page_size=1001&page=0`, status: 200 });
   }
   // 未实现的过滤参数（status 未命中枚举）同样不报错
   expectSuccessEnvelope(await client.get(`${HR}/salary-payments?status=bogus`), { context: "salary-payments?status=bogus", status: 200 });

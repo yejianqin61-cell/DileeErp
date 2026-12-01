@@ -153,14 +153,14 @@ test("finished-goods-outbound.list_routes_return_success_envelope_with_bare_arra
 
 test("KNOWN_DEFECT I7/I9: pagination params are silently ignored instead of validated", async () => {
   // 期望（docs/design/global-api-contract.md:19,35）：
-  //   列表查询使用 page / page_size，page_size 范围 1-200，分页校验失败 → 400 VALIDATION_ERROR；
+  //   列表查询使用 page / page_size，page_size 范围 1-1000，分页校验失败 → 400 VALIDATION_ERROR；
   //   列表响应的 meta 应包含 page / page_size / total。
   // 实际：controller 用的是逐个参数提取 `@Query("order_no")`（controller:22,24,33），
-  //   没有任何 DTO 类，ValidationPipe 完全不介入 → page_size=201 / page=0 / 未知参数一律 **静默忽略并返回 200**，
+  //   没有任何 DTO 类，ValidationPipe 完全不介入 → page_size=1001/ page=0 / 未知参数一律 **静默忽略并返回 200**，
   //   meta 恒为 {}。已在 docs/test/00-recon-api-contract.md §6.4/§6.5（I7、I9）记录为已知不一致。
   // 若哪天这些端点接上 PaginationQueryDto，本用例会变红 —— 那是修复信号，请同步更新 recon 与文档。
   const client = await adminSession();
-  for (const query of ["page_size=201", "page_size=0", "page=0", "page_size=abc", "bogus=1"]) {
+  for (const query of ["page_size=1001","page_size=0", "page=0", "page_size=abc", "bogus=1"]) {
     const response = await client.get(`/api/v1/finished-goods/outbounds?${query}`);
     expectSuccessEnvelope(response, { context: `GET outbounds?${query}`, status: 200 });
     assert.equal("page" in response.body.meta, false, `?${query} 被静默忽略（当前行为）`);

@@ -12,9 +12,9 @@ test("sales_orders.pagination_query_is_transformed_before_prisma", async () => {
   const cookie = login.headers.get("set-cookie");
   assert.ok(cookie);
 
-  const response = await fetch(new URL("/api/v1/sales-orders?page_size=200", baseUrl), { headers: { cookie } });
+  const response = await fetch(new URL("/api/v1/sales-orders?page_size=1000", baseUrl), { headers: { cookie } });
   const body = await response.json();
   assert.equal(response.status, 200);
-  assert.equal(body.meta.page_size, 200);
+  assert.equal(body.meta.page_size, 1000);
   assert.ok(Array.isArray(body.data));
 });

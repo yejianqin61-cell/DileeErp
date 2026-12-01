@@ -439,7 +439,7 @@ test("finance.unknown_query_params_are_silently_ignored", async () => {
   // 字符串字面量参数（finance.controller.ts:67、75、83…），运行时 metatype 是 String，
   // ValidationPipe 直接跳过 —— 未知参数与非法分页参数都被静默忽略，而不是像 DTO 型端点那样 400。
   for (const path of LIST_ROUTES) {
-    const response = await agent.get(`${path}?bogus=1&page=0&page_size=201&sort=-created_at`);
+    const response = await agent.get(`${path}?bogus=1&page=0&page_size=1001&sort=-created_at`);
     const body = expectSuccessEnvelope(response, { context: `${path} (unknown query)`, status: 200 });
     assert.ok(Array.isArray(body.data), `${path} 仍应返回裸数组`);
   }

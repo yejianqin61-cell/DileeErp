@@ -153,7 +153,7 @@ test("sales_orders.list_query_dto_rejects_unknown_params_with_field_details", as
   const body = expectValidationError(response, { code: "VALIDATION_ERROR", context: "GET /?bogus=1" });
   assert.equal(body.error.details[0].field, "bogus");
   assert.equal(body.error.details[0].rule, "whitelistValidation");
-  // 分页边界（page_size 1..200 / page>=1）由 sales-orders-pagination-http.test.cjs 覆盖，此处不重复。
+  // 分页边界（page_size 1..1000 / page>=1）由 sales-orders-pagination-http.test.cjs 覆盖，此处不重复。
 });
 
 // ---------------------------------------------------------------------------
