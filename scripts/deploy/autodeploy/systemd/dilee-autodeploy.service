@@ -1,0 +1,32 @@
+[Unit]
+# 一轮「拉取 → 规划 → 出产物 → （auto 才切换）→ 核验」。
+# Type=oneshot：这一轮是一次有开始有结束的批处理，不是常驻服务；
+# 用 simple 会让 systemd 认为它「一直在跑」，而实际构建要 6 分钟、轮询每 5 分钟一次。
+# 并发由 dil-poll.sh 自己的 flock 兜住（timer 错过一轮时会立刻补跑一次）。
+Description=Dilee ERP selective auto-deploy (one round)
+Documentation=https://github.com/yejianqin61-cell/DileeErp
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 部署必须用 ubuntu：deploy key、pm2 daemon、docker 免密、/opt/dilee 的属主都在它名下。
+# 用 root 跑会生成 root 属主的 release 与 pm2 进程，之后 ubuntu 的 pm2 看不到它们。
+User=ubuntu
+Group=ubuntu
+# 构建内存上限与现网 pm2 dump 里的值一致（1740MB 物理内存，不给 2G 堆 next build 会 OOM）。
+Environment=NODE_OPTIONS=--max-old-space-size=2048
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/opt/dilee/deploy
+ExecStart=/opt/dilee/deploy/bin/dilee-autodeploy
+# 单轮上限：2 核机器上依赖变化时 npm ci 实测可超过半小时，20 分钟曾把正常构建杀掉（2026-12-01）。
+TimeoutStartSec=60min
+# 退出码 5（已回滚）/ 6（回滚失败）都不是 systemd 该重启的东西：
+# 真正的重试策略在引擎里（failed_commit + retry_after），让 systemd 再叠一层只会互相打架。
+Restart=no
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dilee-autodeploy
+
+[Install]
+WantedBy=multi-user.target

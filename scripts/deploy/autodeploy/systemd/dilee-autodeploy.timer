@@ -1,0 +1,18 @@
+[Unit]
+# 每 5 分钟问一次「main 有新提交吗」。用 OnUnitActiveSec 而不是 OnCalendar：
+# OnCalendar 的最小可用粒度与整点对齐（*:0/5 也会在整分对齐），
+# 而且机器重启后会把错过的触发挤压成「立刻连跑几次」，把构建串成一条长队。
+Description=Dilee ERP auto-deploy timer (poll main every 5 minutes)
+Documentation=https://github.com/yejianqin61-cell/DileeErp
+
+[Timer]
+# 开机后先等 3 分钟：让 nginx/pm2/postgres 都稳定下来，避免一开机就撞上构建。
+OnBootSec=3min
+# 上一轮结束 5 分钟后再来一轮（oneshot + OnUnitActiveSec 正是「跑完再计间隔」的语义）。
+OnUnitActiveSec=5min
+# 机器关机期间错过的触发，开机后补一次；不补的话「周末推的提交」要等到下次有人推才部署。
+Persistent=true
+Unit=dilee-autodeploy.service
+
+[Install]
+WantedBy=timers.target
