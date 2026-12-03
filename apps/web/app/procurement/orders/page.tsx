@@ -11,6 +11,11 @@
 // 留下的都是**凭证层**的事：打印信息（付款方式/交期条款/交货地址/交货日期/备注/回签）、
 // 导出、到货跟踪、关闭到货，以及**退回采购计划**（供应商做不了 / 价格谈崩了 / 下错了）。
 //
+// 2026-12-03（T-0037）：页头补回「新建采购订单」入口，但它**不是**绕过计划的直建旁路 ——
+// 点击后去 `/procurement/plans?create=1` 并自动打开新建计划弹窗。采购单仍然必须由计划
+// 「收束下单」产生（口径 11）：只要存在一条不经过计划的单，计划的计算就不再权威。
+// 入口放在采购单页是为了让采购员从这里就能发起，动作本身仍只有一个来源。
+//
 // ⚠️ 为什么「数量/单价/供应商」在这里**不能再改**（口径 7）：这张单已经发给供应商了，
 // 而采购计划是唯一的编辑点。两个模块都能改，同一批货就有两份数字，
 // 而「这张 BOM 还差什么没买」立刻失真。要改就「退回采购计划」——
@@ -257,7 +262,12 @@ export default function PurchaseOrdersPage() {
 
   return (
     <div className="page-root" data-testid="page-procurement-orders">
-      <PageHeader title="采购单" breadcrumb={["采购", "采购单"]} description="已经过供应商收束下单的采购单。要改数量/单价/供应商请去采购计划；这里只登记到货、关闭到货与打印信息。">
+      <PageHeader title="采购单" breadcrumb={["采购", "采购单"]} description="已经过供应商收束下单的采购单。新建采购订单会先进采购计划选 BOM、填供应商/单价，再收束下单到这里；要改数量/单价/供应商也去采购计划。">
+        {/* 入口放在采购单页，但落点仍是唯一的建单来源：采购计划（口径 11）。
+            参数 `create=1` 让计划页自动打开新建弹窗，少一次「再点新建」的来回。 */}
+        <Button variant="secondary" asChild data-testid="order-create">
+          <Link href="/procurement/plans?create=1" title="采购订单由采购计划的「收束下单」生成：先选 BOM 建计划，填好供应商/单价后即可下单">新建采购订单</Link>
+        </Button>
         <Button variant="secondary" onClick={() => void load()}>刷新</Button>
         <Button variant="secondary" disabled={exportBusy === "all"} onClick={() => void exportPurchaseOrders()}>{exportBusy === "all" ? "导出中..." : "导出当前筛选"}</Button>
       </PageHeader>

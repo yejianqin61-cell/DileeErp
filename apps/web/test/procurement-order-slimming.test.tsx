@@ -6,7 +6,8 @@
 // 整体搬去了 `/procurement/plans`。本文件钉住搬运之后**这一页还剩下什么**：
 //   1. 出去的东西**真的不在了**：新建采购单、草稿筛选 tab、编辑明细、下单；
 //   2. **退回采购计划**在：弹窗必填原因 → `POST /purchase-orders/:id/revert-to-plan`；
-//   3. 打印信息 / 导出 / 到货跟踪还在（那三样另有专测，见 procurement-order-print.test.tsx）。
+//   3. 打印信息 / 导出 / 到货跟踪还在（那三样另有专测，见 procurement-order-print.test.tsx）；
+//   4. 2026-12-03（T-0037）补回的「新建采购订单」只是去计划页的入口，不是绕过计划的直建旁路。
 //
 // 为什么"出去的东西不在了"值得单独钉：留着入口就是给死代码续命 —— 点下去必然 404/422，
 // 而用户会以为是系统坏了。
@@ -40,6 +41,20 @@ describe("采购单页：瘦身之后只剩凭证层的事", () => {
     expect(screen.queryByTestId("order-edit-PO-1")).toBeNull();
     expect(screen.queryByTestId("purchase-save-draft")).toBeNull();
     expect(screen.queryByTestId("purchase-save-order")).toBeNull();
+  });
+
+  it("新建采购订单入口在：去采购计划并自动打开新建（不是绕过计划的直建旁路）", async () => {
+    stubApi(() => apiOk([order()]));
+    render(<PurchaseOrdersPage />);
+    await screen.findByText("PO-1");
+
+    const entry = screen.getByTestId("order-create");
+    expect(entry.tagName).toBe("A");
+    expect(entry).toHaveAttribute("href", "/procurement/plans?create=1");
+    expect(entry).toHaveTextContent("新建采购订单");
+    // 旧的「直接建单 + 保存草稿 + 下单」工作区仍然不回到这一页
+    expect(screen.queryByTestId("purchase-save-order")).toBeNull();
+    expect(screen.queryByTestId("purchase-save-draft")).toBeNull();
   });
 
   it("退回采购计划：必填原因，提交到 revert-to-plan（供应商做不了的出口）", async () => {

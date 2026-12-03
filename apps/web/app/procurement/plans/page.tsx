@@ -149,8 +149,14 @@ export default function PurchasePlansPage() {
   const [blockedCandidates, setBlockedCandidates] = useState<BlockedCandidate[]>([]);
   const [materials, setMaterials] = useState<PlanMaterialRef[]>([]);
   const [units, setUnits] = useState<PlanUnitRef[]>([]);
+  /**
+   * `?create=1`（2026-12-03，T-0037）：采购单页的「新建采购订单」入口跳到这里时，
+   * 直接把新建弹窗打开，少一次「到了计划页还要再点新建」的来回。
+   * 只在挂载时取初值 —— 用户关掉弹窗后就该关着，不能被 URL 一直按着。
+   */
+  const fromPurchaseOrders = searchParams.get("create") === "1";
   const [openPlanId, setOpenPlanId] = useState(searchParams.get("plan_id") ?? "");
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(fromPurchaseOrders);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -335,6 +341,15 @@ export default function PurchasePlansPage() {
     return fields;
   }, [blockedCandidates]);
 
+  /**
+   * 从采购单页的「新建采购订单」跳来时，弹窗顶部先说清这一步是什么：
+   * 这里建的是**采购计划**，采购订单要等填好供应商/单价后「收束下单」才会产生。
+   * 不说这句，用户会以为点进来就该直接拿到一张 PO。
+   */
+  const entryHintFields: ActionField[] = fromPurchaseOrders
+    ? [{ name: "create_entry_hint", label: "采购订单由采购计划的「收束下单」生成：先选 BOM 建计划，填好供应商与单价后即可下单。", type: "info" }]
+    : [];
+
   return (
     <div className="page-root purchase-plan-list" data-testid="page-procurement-plans">
       <PageHeader title="采购计划" description="一个销售单的一份 BOM 对应一份计划：逐行填供应商、单价与预计到货，再按供应商收束下单到采购单（一行 = 一条物料，超长悬停看全文）。">
@@ -375,7 +390,7 @@ export default function PurchasePlansPage() {
           open
           title="新建采购计划"
           submitLabel="创建并打开"
-          fields={[candidateField, ...blockedReasonFields]}
+          fields={[...entryHintFields, candidateField, ...blockedReasonFields]}
           onOpenChange={(open) => { if (!open) setCreateOpen(false); }}
           onSubmit={async (values) => {
             try {

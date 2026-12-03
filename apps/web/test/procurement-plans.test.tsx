@@ -685,6 +685,18 @@ describe("采购计划列表：一行 = 一条明细（2026-10-13 展平）", ()
 
     expect(await screen.findByText(/PP-20260927-AAAA1111/)).toBeTruthy();
   });
+
+  it("从采购单页「新建采购订单」进来（?create=1）时直接打开新建弹窗，并说明订单由计划收束下单产生", async () => {
+    route.searchParams = new URLSearchParams({ create: "1" });
+    stubList([], [{ bomId: "bom-9", orderNo: "DL260009-1", bomVersion: 1, itemNo: "27621", customerName: "客户甲", deliveryDate: null, itemCount: 4 }]);
+    render(<PurchasePlansPage />);
+
+    const dialog = await screen.findByTestId("action-dialog");
+    expect(within(dialog).getByText("新建采购计划")).toBeTruthy();
+    expect(within(dialog).getByText(/采购订单由采购计划的「收束下单」生成/)).toBeTruthy();
+    // 候选已经加载出来：入口进来就可以直接选 BOM
+    expect(await screen.findByTestId("action-field-bom_id")).toBeTruthy();
+  });
 });
 
 /**
