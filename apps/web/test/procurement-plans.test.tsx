@@ -772,11 +772,35 @@ describe("采购计划列表：新建弹窗说清「为什么选不到这张 BOM
 });
 
 /**
+ * 删除计划（2026-12-07，T-0038）。
+ *
+ * 现场 DL260217：计划里只剩一行挂在「已到货关闭」的采购单上，退不回计划、又挡删除，
+ * 于是旧计划删不掉、按当前 BOM 重建也走不通。后端已收窄拦截口径；前端至少要把
+ * 「删除只删计划，不动采购单与到货记录」说清楚，别让用户以为删除会连凭证一起抹掉。
+ */
+describe("采购计划详情：删除计划的确认文案", () => {
+  it("确认框说清采购单/到货记录不受影响，确认后发 DELETE", async () => {
+    const calls = renderSheet();
+    await screen.findByRole("button", { name: "保存计划" });
+
+    await userEvent.click(screen.getByTestId("plan-delete"));
+    expect(await screen.findByText(/采购单、到货记录都不受影响/)).toBeTruthy();
+    expect(screen.getByText(/已到货的采购行会在删除计划时解除关联/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+  });
+});
+
+/**
  * 完成态计划的补料出路（2026-11-12）。
  *
  * 审计 §1.2 的死锁：一份计划只要有已下单行就**删不掉**（`remove()` 422），
  * 而 `bom_id` 上的部分唯一索引一直占着，于是 candidateReport() 永远不返回这张 BOM ——
- * 想"再建一份计划买下一批"是走不通的。唯一的出路是**在这份计划里加一行**。
+ * 想"再建一份计划买下一批"是走不通的。
+ *
+ * 2026-12-07（T-0038）：`remove()` 已收窄拦截口径（已到货/已取消的行不再挡删除），
+ * 「加一行」仍然是补料的常规出路，但不再是唯一出路；完成态 title 里两条都写。
  *
  * 那条出路必须写在这份计划自己身上，否则用户看到"已完成"只会以为它结束了。
  */

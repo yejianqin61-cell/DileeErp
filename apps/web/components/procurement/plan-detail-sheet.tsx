@@ -537,7 +537,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
     setBusy("delete");
     try {
       await apiRequest(`/purchase-plans/${planId}`, { method: "DELETE" });
-      notifySuccess("采购计划已删除");
+      notifySuccess("采购计划已删除（采购单与到货记录保留）");
       setConfirmDelete(false);
       onDeleted();
     } catch (cause) {
@@ -841,7 +841,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
           open
           title={`删除采购计划：${plan?.planNo ?? ""}`}
           submitLabel="确认删除"
-          fields={[{ name: "note", label: "删除的是这份计划本身（BOM 表、采购单都不受影响）。已经下过单的行还在，所以有已下单行时会被拒绝。", type: "info" }]}
+          fields={[{ name: "note", label: "删除的是这份计划本身（BOM 表、采购单、到货记录都不受影响）。还有「已下单但未到货」的行时，需要先在采购单页「退回采购计划」；已到货的采购行会在删除计划时解除关联，采购单与到货数据原样保留。", type: "info" }]}
           onOpenChange={(open) => { if (!open) setConfirmDelete(false); }}
           onSubmit={() => removePlan()}
         />
