@@ -216,9 +216,23 @@ function makeService({ boms = [], bomItems = [], plans = [], planItems = [], pur
       // 计划服务对**新建**的那一张按 `purchaseOrderId`（字符串）逐单读回明细，
       // 所以这一支也要把明细完整返回（含 `extensionData`），不能再只给 `{ id, amount }`。
       findMany: async ({ where }) => {
-        const pool = [...purchaseOrderItems, ...createdOrderItems, ...purchaseOrders.flatMap((row) => row.items ?? [])]
-          .filter((row) => row.deletedAt === null)
-          .filter((row, index, all) => all.findIndex((candidate) => candidate.id === row.id) === index);
+        const all = [...purchaseOrderItems, ...createdOrderItems, ...purchaseOrders.flatMap((row) => row.items ?? [])]
+          .filter((row, index, rows) => rows.findIndex((candidate) => candidate.id === row.id) === index);
+        // 删除计划时按计划行的 `purchase_order_item_id` 读回采购明细（含采购单状态与到货）。
+        // 这里**不能**先滤掉软删明细：删除计划正是要认出「链接指向已退回/已软删的旧明细」，
+        // 从而不再把它当成活约束（T-0038）。
+        if (where.id?.in) {
+          return all.filter((row) => where.id.in.includes(row.id)).map((row) => {
+            const order = row.purchaseOrder ?? purchaseOrders.find((candidate) => candidate.id === row.purchaseOrderId) ?? null;
+            return {
+              id: row.id,
+              deletedAt: row.deletedAt ?? null,
+              purchaseOrder: order ? { purchaseOrderNo: order.purchaseOrderNo, status: order.status ?? "ordered", deletedAt: order.deletedAt ?? null } : null,
+              receipts: row.receipts ?? receipts.filter((receipt) => receipt.purchaseOrderItemId === row.id && receipt.deletedAt === null),
+            };
+          });
+        }
+        const pool = all.filter((row) => row.deletedAt === null);
         if (where.purchaseOrderId && typeof where.purchaseOrderId === "string") {
           return pool.filter((row) => row.purchaseOrderId === where.purchaseOrderId).map((row) => ({ id: row.id, amount: row.amount ?? "0", extensionData: row.extensionData }));
         }
@@ -840,7 +854,7 @@ test("保存：BOM 外的行必须写原因（与采购单同一条规则，在�
   );
 });
 
-test("删除：有任何一行已下单 → 422；全部未下单 → 软删计划与全部行", async () => {
+test("删除：有「已下单但零到货」的在途行 → 422；全部未下单 → 软删计划与全部行", async () => {
   const withOrder = seededItems();
   const first = makeService({ plans: [thePlan], planItems: withOrder, bomItems: bomRows(), purchaseOrderItems: orderedPoItem });
   await assert.rejects(
@@ -857,6 +871,60 @@ test("删除：有任何一行已下单 → 422；全部未下单 → 软删计�
   assert.ok(second.plans[0].deletedAt, "计划是软删（还要留痕）");
   assert.ok(onlyFree.every((row) => row.deletedAt), "行一起软删");
   assert.deepEqual(await second.service.list(), [], "删掉的计划不再出现在列表里");
+});
+
+test("删除：已到货的采购行不再挡删除，只断开关联、不动采购明细（T-0038 / DL260217）", async () => {
+  // 现场：计划里只剩一行挂在 `arrived_complete` 的采购单上，已经有到货记录。
+  // 这一行退不回计划（退回要求零到货），如果继续一律拦删，计划就永远删不掉 —— 用户
+  // 改完 BOM 后无法按当前 BOM 重建计划再整单下单。
+  const items = seededItems();
+  const receivedPo = [{
+    id: "poi-1",
+    purchaseOrderId: "po-1",
+    purchaseOrder: { purchaseOrderNo: "PO-20261117-339FCB39", status: "arrived_complete" },
+    receipts: [{ id: "r-1", purchaseOrderItemId: "poi-1", deletedAt: null }],
+  }];
+  const s = makeService({ plans: [Object.assign({}, thePlan)], planItems: items, bomItems: bomRows(), boms: [bomFixture], purchaseOrderItems: receivedPo });
+
+  const result = await s.service.remove("plan-1", user);
+
+  assert.equal(result.deleted, true);
+  assert.equal(result.detachedLineCount, 1);
+  assert.ok(s.plans[0].deletedAt, "计划软删");
+  assert.ok(items.every((row) => row.deletedAt), "计划行一起软删");
+  assert.equal(items.find((row) => row.id === "i-ordered").purchaseOrderItemId, null, "只断开计划行与采购明细的关联");
+  assert.equal(receivedPo[0].deletedAt, undefined, "采购明细本身没有被软删（到货事实不动）");
+  const event = audit.events.filter((args) => args[0] === "purchase_plan.delete").at(-1);
+  assert.equal(event[4].detached_ordered_line_count, 1);
+  assert.deepEqual(event[4].detached_purchase_order_nos, ["PO-20261117-339FCB39"]);
+
+  // 删掉之后必须能按同一张 BOM 重建（部分唯一索引随 `deleted_at` 释放）。
+  const rebuilt = await s.service.create({ bom_id: "bom-1" }, user);
+  assert.notEqual(rebuilt.id, "plan-1");
+  assert.equal(rebuilt.lineCount, 2, "新计划从当前 BOM 带出全部明细");
+});
+
+test("删除：已取消的采购行 / 链接指向已软删明细时也不挡删除", async () => {
+  // 这两种「已下单」都已经不是活约束：
+  //   · 采购单被「退回采购计划」后是 cancelled；
+  //   · 计划行可能还指着退回时软删的旧明细。
+  const canceledItems = seededItems();
+  const canceled = makeService({
+    plans: [Object.assign({}, thePlan)],
+    planItems: canceledItems,
+    purchaseOrderItems: [{ id: "poi-1", purchaseOrderId: "po-1", purchaseOrder: { purchaseOrderNo: "PO-CANCELED", status: "cancelled" } }],
+  });
+  await canceled.service.remove("plan-1", user);
+  assert.ok(canceledItems.every((row) => row.deletedAt));
+
+  const staleItems = seededItems();
+  const stale = makeService({
+    plans: [Object.assign({}, thePlan)],
+    planItems: staleItems,
+    purchaseOrderItems: [{ id: "poi-1", purchaseOrderId: "po-1", purchaseOrder: { purchaseOrderNo: "PO-DELETED", status: "ordered" }, deletedAt: new Date("2026-12-07T05:07:19.476Z") }],
+  });
+  await stale.service.remove("plan-1", user);
+  assert.ok(staleItems.every((row) => row.deletedAt));
 });
 
 test("保存/删除：计划不存在 → 404", async () => {

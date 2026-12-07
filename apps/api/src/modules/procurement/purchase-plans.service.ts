@@ -800,27 +800,82 @@ export class PurchasePlansService {
   /**
    * 删除计划（软删）。
    *
-   * 只要**有任何一行下过单**就不许删：那意味着这张 BOM 上已经有发给供应商的采购单，
-   * 删掉计划等于把那条线的入口抹掉。要先「退回采购计划」把行收回来再删。
+   * 拦截口径（2026-12-07，T-0038）：**只拦「还在途、且没有任何到货事实」的已下单行**。
+   *
+   * 为什么不再一律拦所有已下单行：
+   *   · 在途行（`ordered` + 0 到货）本来就能、也应该先「退回采购计划」把行收回，
+   *     再删计划 —— 否则会留下一条没人认领的活采购单，重复采购没有出口。
+   *   · 已有到货事实的行（`arrived_complete` / `partially_arrived`，或明细上已有 receipt）
+   *     **退不回计划**（`revertPurchaseOrder()` 要求零到货），而它又是一条已经发生的采购事实。
+   *     如果继续一律拦删，现场就会进入死锁：计划删不掉、行退不回、BOM 又改过，
+   *     于是用户无法按当前 BOM 重建计划再整单下单（DL260217 就是这么被卡住的）。
+   *   · 对这类行，删除计划只**断开计划行与采购明细的关联**，采购单、到货、质检、入库、
+   *     应付一概不动；采购单自己仍带着 order_no / bom_id / 计划号留痕。
    *
    * BOM 被软删之后计划仍然独立存活（它是历史记录），所以这里不跟着 BOM 走。
    */
   async remove(id: string, user: CurrentUser) {
     const current = await this.loadForWrite(id);
     const ordered = current.items.filter((item) => item.purchaseOrderItemId);
-    if (ordered.length) {
+    /**
+     * 已下单行对应的采购明细（含采购单状态与是否已到货）。
+     *
+     * 不能只看 `purchaseOrderItemId` 非空：计划行的链接可能指向
+     *   · 已经「退回采购计划」而软删的旧明细（`deletedAt` 非空）；
+     *   · 已取消 / 已到货关闭的采购单。
+     * 这两种情况下那条「已下单」已经不再是活约束，不该继续挡删除。
+     */
+    const linkedIds = ordered.flatMap((item) => (item.purchaseOrderItemId ? [item.purchaseOrderItemId] : []));
+    const linked = linkedIds.length
+      ? await this.prisma.purchaseOrderItem.findMany({
+        where: { id: { in: linkedIds } },
+        select: {
+          id: true,
+          deletedAt: true,
+          purchaseOrder: { select: { purchaseOrderNo: true, status: true, deletedAt: true } },
+          receipts: { where: { deletedAt: null }, select: { id: true }, take: 1 },
+        },
+      })
+      : [];
+    const linkedById = new Map(linked.map((row) => [row.id, row]));
+    /** 真正挡删除的行：采购单还是「已下单」、未删、且这一行一笔到货都没有。 */
+    const openLines = ordered.filter((item) => {
+      const link = item.purchaseOrderItemId ? linkedById.get(item.purchaseOrderItemId) : null;
+      if (!link || link.deletedAt) return false;
+      const order = link.purchaseOrder;
+      if (!order || order.deletedAt) return false;
+      if (order.status !== "ordered") return false;
+      return link.receipts.length === 0;
+    });
+    if (openLines.length) {
       throw new UnprocessableEntityException({
         code: "PURCHASE_PLAN_HAS_ORDERED_LINES",
-        message: `这份计划有 ${ordered.length} 行已经下过单，不能删除；请先「退回采购计划」`,
-        details: ordered.map((item) => ({ plan_item_id: item.id, purchase_order_item_id: item.purchaseOrderItemId })),
+        message: `这份计划有 ${openLines.length} 行对应的采购单还没到货，不能直接删除；请先在采购单页「退回采购计划」把这些行收回来（已有到货的采购行不挡删除：删除计划只解除关联，不会动采购单与到货记录）`,
+        details: openLines.map((item) => ({
+          plan_item_id: item.id,
+          purchase_order_item_id: item.purchaseOrderItemId,
+          purchase_order_no: item.purchaseOrderItemId ? linkedById.get(item.purchaseOrderItemId)?.purchaseOrder?.purchaseOrderNo ?? null : null,
+        })),
       });
     }
+    const detachedOrderNos = [...new Set(ordered.flatMap((item) => {
+      const purchaseOrderNo = item.purchaseOrderItemId ? linkedById.get(item.purchaseOrderItemId)?.purchaseOrder?.purchaseOrderNo : null;
+      return purchaseOrderNo ? [purchaseOrderNo] : [];
+    }))];
     await this.prisma.$transaction(async (tx) => {
-      await tx.purchasePlanItem.updateMany({ where: { planId: id, deletedAt: null }, data: { ...this.audit.softDelete(user) } });
+      // 先把链接断开再软删：`purchase_order_item_id` 是唯一列，留着悬空引用没有好处；
+      // 断开只改计划行，采购明细本身一个字都不动。
+      await tx.purchasePlanItem.updateMany({ where: { planId: id, deletedAt: null }, data: { purchaseOrderItemId: null, ...this.audit.softDelete(user) } });
       await tx.purchasePlan.update({ where: { id }, data: { ...this.audit.softDelete(user) } });
     });
-    await this.audit.record("purchase_plan.delete", "purchase_plan", user.id, id, { plan_no: current.planNo, order_no: current.orderNo, item_count: current.items.length });
-    return { id, planNo: current.planNo, deleted: true };
+    await this.audit.record("purchase_plan.delete", "purchase_plan", user.id, id, {
+      plan_no: current.planNo,
+      order_no: current.orderNo,
+      item_count: current.items.length,
+      detached_ordered_line_count: ordered.length,
+      detached_purchase_order_nos: detachedOrderNos,
+    });
+    return { id, planNo: current.planNo, deleted: true, detachedLineCount: ordered.length };
   }
 
   /**
