@@ -96,7 +96,7 @@ export class TaskRemindersService {
   }
 
   private async collect(now: Date): Promise<TaskReminder[]> {
-    const [planItems, purchaseOrders, inspections, inboundNotices, movements, submissions, completed] = await Promise.all([
+    const [planItems, purchaseOrders, inspections, inboundNotices, finishedGoodsOutboundNotices, movements, submissions, completed] = await Promise.all([
       this.collectPlanItems(),
       this.prisma.purchaseOrder.findMany({
         where: { deletedAt: null, status: { in: ["ordered", "partially_arrived"] } },
@@ -147,6 +147,26 @@ export class TaskRemindersService {
           notifiedQuantity: true,
           createdAt: true,
           material: { select: { name: true } },
+          unit: { select: { name: true } },
+        },
+        orderBy: { notifiedAt: "asc" },
+        take: TASK_ROW_LIMIT,
+      }),
+      // 销售在销售单页「通知仓库出库」后，成品出库通知进入 pending：等仓库按通知建出库单。
+      // 只取 pending，与「原料入库通知待接收」同一口径：仓库建单/过账后状态前移，提醒自然消失，
+      // 不把「已建单待过账」「已部分出库」也算成同一条待办，避免一条提醒跨多个阶段反复出现。
+      this.prisma.finishedGoodsOutboundNotice.findMany({
+        where: { deletedAt: null, status: "pending" },
+        select: {
+          id: true,
+          noticeNo: true,
+          orderNo: true,
+          notifiedAt: true,
+          noticeQuantity: true,
+          productNameSnapshot: true,
+          unitNameSnapshot: true,
+          createdAt: true,
+          productionOrder: { select: { productionOrderNo: true } },
           unit: { select: { name: true } },
         },
         orderBy: { notifiedAt: "asc" },
@@ -253,6 +273,26 @@ export class TaskRemindersService {
         detail: `${row.orderNo} · ${row.material?.name ?? "未知物料"} × ${quantityText(row.notifiedQuantity)}${row.unit?.name ?? ""}`,
         href: `/warehouse?notice_id=${encodeURIComponent(row.id)}`,
         // 仓库接收通知没有承诺日期：按通知后 1 天内接收作为作业口径。
+        due_at: addDays(row.notifiedAt, 1),
+        created_at: row.createdAt,
+      });
+    }
+
+    for (const row of finishedGoodsOutboundNotices) {
+      const unit = row.unit?.name ?? row.unitNameSnapshot ?? "";
+      drafts.push({
+        source_type: "finished_goods_outbound_notice",
+        source_id: row.id,
+        task_type: "finished_goods_outbound",
+        title: "成品出库通知待仓库出库",
+        module: "warehouse",
+        document_no: row.noticeNo,
+        order_no: row.orderNo,
+        detail: `${row.orderNo} · ${row.productionOrder?.productionOrderNo ?? "未知生产单"} · ${row.productNameSnapshot ?? "未知成品"} × ${quantityText(row.noticeQuantity)}${unit}`,
+        // 仓库的实际操作在「成品仓储情况」页的「成品出库通知（销售发起）」表：
+        // 带 order_no 让页面只加载这一单，避免在全部单据里再翻一遍。
+        href: `/warehouse/finished-goods-storage?order_no=${encodeURIComponent(row.orderNo)}`,
+        // 通知没有承诺日期：按通知后 1 天内建出库单作为作业口径（与原料入库通知一致）。
         due_at: addDays(row.notifiedAt, 1),
         created_at: row.createdAt,
       });

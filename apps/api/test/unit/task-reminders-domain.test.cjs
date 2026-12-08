@@ -142,6 +142,8 @@ test("分模块计数：首页按表面权限裁剪时，只汇总用户能进�
 test("标记完成的来源类型与任务类型必须成对，拒绝两个枚举各自合法但配错的组合", () => {
   assert.equal(isTaskSourcePair("raw_material_movement", "outbound"), true);
   assert.equal(isTaskSourcePair("purchase_order", "arrival"), true);
+  assert.equal(isTaskSourcePair("finished_goods_outbound_notice", "finished_goods_outbound"), true);
+  assert.equal(isTaskSourcePair("finished_goods_outbound_notice", "outbound"), false);
   assert.equal(isTaskSourcePair("purchase_order", "outbound"), false);
   assert.equal(isTaskSourcePair("unknown_source", "arrival"), false);
 });
