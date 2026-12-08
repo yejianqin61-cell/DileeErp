@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from "@nestjs/common";
-import { IsArray, IsBoolean, IsDateString, IsOptional, IsObject, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsOptional, IsObject, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
 import { Type } from "class-transformer";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
 import type { CurrentUser as CurrentUserType } from "../../platform/auth/auth.service";
@@ -23,6 +23,20 @@ class PurchaseOrderSplitExistingDto extends PurchaseOrderSplitDto { @IsOptional(
 class BomItemOrderStatusQueryDto { @IsUUID() bom_id!: string; }
 class ReceiptUpdateDto { @IsString() quantity!: string; @IsOptional() @IsString() reference_no?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsString() over_receipt_reason?: string; @IsString() reason!: string; /** 修改入库地点；不传保持原值。 */ @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string; }
 class ReasonDto { @IsString() @MaxLength(1000) reason!: string; }
+/**
+ * 批量到货（2026-12-07，T-0039）：采购单列表勾选多张单，一次性按每行剩余数量登记到货。
+ *
+ * 只收「要哪几张单 + 这批的入库地点/参考号/备注」，**不收数量**：
+ * 这个入口的语义就是「这些单这一批全到了」，每行取「计划数量 − 已到货数量」。
+ * 需要分批或部分到货时仍走采购单详情逐行登记。
+ */
+class BatchReceiptDto {
+  @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @IsUUID(undefined, { each: true }) purchase_order_ids!: string[];
+  @IsDateString() received_date!: string;
+  @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string;
+  @IsOptional() @IsString() @MaxLength(1000) reference_no?: string;
+  @IsOptional() @IsString() @MaxLength(1000) remark?: string;
+}
 
 /**
  * 采购单打印表上的字段（用户 2026-09-16：「系统中采购单也要支持对这些字段进行填写和设置」）。
@@ -74,6 +88,13 @@ export class PurchaseOrdersController {
   @Post() async create(@Body() body: PurchaseOrderDto, @CurrentUser() user: CurrentUserType) { return { data: await this.orders.create(body, user), meta: {} }; }
   // 必须声明在 @Post(":id/...") 之前语义上更清晰；本例路径为单段 "split"，与 ":id" 的 POST 不冲突。
   @Post("split") async split(@Body() body: PurchaseOrderSplitDto, @CurrentUser() user: CurrentUserType) { return { data: await this.orders.createSplit(body, user), meta: {} }; }
+  /**
+   * 批量到货：采购单列表勾选多张单后一次性登记到货。
+   *
+   * 返回体给出每张单生成的到货批次；到货批次同时生成 `incoming_inspections`（待质检），
+   * 仓库入库仍要等质检判定后走「通知入库」，这个入口不会绕过质量门禁。
+   */
+  @Post("batch-receipts") async batchReceipts(@Body() body: BatchReceiptDto, @CurrentUser() user: CurrentUserType) { return { data: await this.orders.batchReceiptV2(body, user), meta: {} }; }
   // `ParseUUIDPipe`：这个端点现在是**全可选**的打印字段 DTO，没有必填字段兜底 ——
   // 不加管道的话，一个非 UUID 的 :id 会直接落到 Prisma 的 UUID 列上炸成 500；
   // 加了就是 400（契约测试里那条"非 UUID 的 :id 也要先走校验层"靠它成立）。

@@ -699,6 +699,109 @@ export class PurchaseOrdersService {
     await this.audit.record("purchase_receipt.create", "purchase_receipt", user.id, result.created.id, { order_no: result.po.orderNo, purchase_order_id: id, batch_sequence: result.batchSequence, over_receipt: result.overReceipt, warehouse_code: result.warehouseCode });
     return { ...result.created, batchSequence: result.batchSequence, payableStatus: "pending_finance", payableAmount: result.payableAmount, warehouseCode: result.warehouseCode, warehouseName: result.warehouseName };
   }
+  /**
+   * 批量到货（2026-12-07，T-0039）。
+   *
+   * 用户原话：「采购订单选择多个订单一次性到货通知入库」。采购单列表上勾选多张单后，
+   * 这个入口按每条明细的「计划数量 − 已到货数量」一次性登记到货，并生成对应的
+   * `incoming_inspections`（待质检）—— 也就是把这几张单送进来料质检/入库这条链。
+   *
+   * 刻意**不绕过质检**：到货批次仍然生成 `pending` 的来料质检，仓库要等质检判定后
+   * 才能「通知入库」、建入库草稿、过账。这个入口省掉的是「一张单一张单点开、逐行填数量」，
+   * 不是质量门禁。
+   *
+   * 整批一个事务：只要有一张单不存在 / 已关闭到货 / 有 0 价明细 / 物料不是原料，
+   * 整批拒绝并列出是哪几张 —— 批量动作部分成功时，用户无法判断哪几张到了、哪几张没到。
+   * 已经全部到货的单不用报错，跳过并在返回值里点名（`skipped_purchase_order_nos`）。
+   */
+  async batchReceiptV2(input: { purchase_order_ids: string[]; received_date: string; warehouse_code?: string; reference_no?: string; remark?: string }, user: CurrentUser) {
+    const ids = [...new Set((input.purchase_order_ids ?? []).filter(Boolean))];
+    if (!ids.length) throw new UnprocessableEntityException({ code: "PURCHASE_BATCH_RECEIPT_EMPTY", message: "请至少选择一张采购单", details: [] });
+    // 入库地点在写任何数据前校验：非法编码不留下半套到货 / 质检事实。
+    const warehouse = this.warehouse(input.warehouse_code);
+    const receivedDate = new Date(input.received_date);
+    if (Number.isNaN(receivedDate.getTime())) throw new UnprocessableEntityException({ code: "INVALID_RECEIPT_DATE", message: "到货日期不合法", details: [] });
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // 与单张到货共用同一把锁（purchase_orders.id）：并发时不能对同一行各生成一批到货。
+      for (const id of ids) await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id}::uuid FOR UPDATE`;
+      const orders = await tx.purchaseOrder.findMany({
+        where: { id: { in: ids }, deletedAt: null },
+        include: { items: { where: { deletedAt: null }, include: { receipts: { where: { deletedAt: null } }, material: true } } },
+        orderBy: { purchaseOrderNo: "asc" }
+      });
+      const orderById = new Map(orders.map((order) => [order.id, order]));
+      const missing = ids.filter((id) => !orderById.has(id));
+      if (missing.length) throw new UnprocessableEntityException({ code: "PURCHASE_ORDER_NOT_FOUND", message: "部分采购单不存在或已被删除，请刷新后重选", details: missing.map((id) => ({ purchase_order_id: id })) });
+
+      const blocked = orders.filter((order) => !["ordered", "partially_arrived", "arrived_complete"].includes(order.status) || this.arrivalClosed(order.extensionData));
+      if (blocked.length) throw new UnprocessableEntityException({ code: "INVALID_PURCHASE_STATE", message: "部分采购单当前不可登记到货（已关闭到货或状态不允许），请取消勾选后重试", details: blocked.map((order) => ({ purchase_order_id: order.id, purchase_order_no: order.purchaseOrderNo, status: order.status })) });
+
+      const pending = orders.map((order) => ({
+        order,
+        items: order.items.map((item) => {
+          const received = item.receipts.reduce((sum, row) => sum.plus(row.quantity), new Prisma.Decimal(0));
+          return { item, remaining: item.quantity.minus(received) };
+        }).filter((row) => row.remaining.gt(0))
+      })).filter((row) => row.items.length);
+      const pendingItems = pending.flatMap((row) => row.items.map((item) => ({ order: row.order, ...item })));
+      if (!pendingItems.length) throw new UnprocessableEntityException({ code: "PURCHASE_BATCH_RECEIPT_NOTHING_TO_RECEIVE", message: "所选采购单都已经没有待登记的到货数量", details: [] });
+
+      const pricePending = pendingItems.filter((row) => !row.item.unitPrice.gt(0));
+      if (pricePending.length) throw new UnprocessableEntityException({ code: "PURCHASE_ITEM_PRICE_PENDING", message: "所选采购单里有单价为 0 的明细，请先在采购计划里补价再登记到货", details: pricePending.map((row) => ({ purchase_order_id: row.order.id, purchase_order_no: row.order.purchaseOrderNo, purchase_order_item_id: row.item.id })) });
+      const notRaw = pendingItems.filter((row) => row.item.material.materialType !== "raw_material");
+      if (notRaw.length) throw new UnprocessableEntityException({ code: "PURCHASE_FINISHED_PRODUCT_FORBIDDEN", message: "采购单只能登记原料到货", details: notRaw.map((row) => ({ purchase_order_id: row.order.id, purchase_order_no: row.order.purchaseOrderNo, purchase_order_item_id: row.item.id })) });
+
+      const summaries: Array<{ purchase_order_id: string; purchase_order_no: string; order_no: string; status: string; receipts: Array<{ id: string; receipt_no: string; purchase_order_item_id: string; quantity: string; batch_sequence: number }> }> = [];
+      for (const { order, items } of pending) {
+        const receipts: Array<{ id: string; receipt_no: string; purchase_order_item_id: string; quantity: string; batch_sequence: number }> = [];
+        for (const { item, remaining } of items) {
+          const batchSequence = this.nextBatchSequence(item.receipts);
+          const extensionData = {
+            idempotency_key: null,
+            batch_sequence: batchSequence,
+            payable_status: "pending_finance",
+            payable_amount: remaining.mul(item.unitPrice).toFixed(4),
+            over_receipt: false,
+            over_receipt_reason: null,
+            warehouse_code: warehouse.code,
+            warehouse_name: warehouse.name
+          };
+          const created = await tx.purchaseReceipt.create({ data: { purchaseOrderId: order.id, purchaseOrderItemId: item.id, orderNo: order.orderNo, receiptNo: `GR-${randomUUID().slice(0, 12).toUpperCase()}`, referenceNo: input.reference_no?.trim() || undefined, receivedDate, quantity: remaining, extensionData, remark: input.remark?.trim() || undefined, ...this.audit.create(user) } });
+          await tx.incomingInspection.create({ data: { purchaseReceiptId: created.id, orderNo: order.orderNo, inspectedQuantity: 0, acceptedQuantity: 0, conditionalQuantity: 0, rejectedQuantity: 0, status: "pending", extensionData: { batch_sequence: batchSequence }, ...this.audit.create(user) } });
+          item.receipts.push(created);
+          receipts.push({ id: created.id, receipt_no: created.receiptNo, purchase_order_item_id: item.id, quantity: remaining.toString(), batch_sequence: batchSequence });
+        }
+        const complete = order.items.length > 0 && order.items.every((item) => item.receipts.reduce((sum, row) => sum.plus(row.quantity), new Prisma.Decimal(0)).gte(item.quantity));
+        const status = complete ? "arrived_complete" : "partially_arrived";
+        const updated = await tx.purchaseOrder.update({ where: { id: order.id }, data: { status, ...this.audit.update(user) } });
+        summaries.push({ purchase_order_id: order.id, purchase_order_no: order.purchaseOrderNo, order_no: order.orderNo, status: updated.status, receipts });
+      }
+      return {
+        summaries,
+        warehouse,
+        receivedDate,
+        skippedPurchaseOrderNos: orders.filter((order) => !summaries.some((summary) => summary.purchase_order_id === order.id)).map((order) => order.purchaseOrderNo)
+      };
+    });
+
+    const receiptCount = result.summaries.reduce((sum, row) => sum + row.receipts.length, 0);
+    for (const summary of result.summaries) {
+      for (const receipt of summary.receipts) {
+        await this.audit.record("purchase_receipt.create", "purchase_receipt", user.id, receipt.id, { order_no: summary.order_no, purchase_order_id: summary.purchase_order_id, purchase_order_no: summary.purchase_order_no, batch_sequence: receipt.batch_sequence, over_receipt: false, warehouse_code: result.warehouse.code, batch: true });
+      }
+    }
+    await this.audit.record("purchase_receipt.batch_create", "purchase_order", user.id, result.summaries[0]?.purchase_order_id ?? ids[0], { purchase_order_ids: ids, purchase_order_nos: result.summaries.map((row) => row.purchase_order_no), receipt_count: receiptCount, warehouse_code: result.warehouse.code });
+    return {
+      order_count: result.summaries.length,
+      receipt_count: receiptCount,
+      warehouse_code: result.warehouse.code,
+      warehouse_name: result.warehouse.name,
+      received_date: result.receivedDate.toISOString(),
+      skipped_purchase_order_nos: result.skippedPurchaseOrderNos,
+      orders: result.summaries
+    };
+  }
   async revertArrivals(id: string, reason: string, user: CurrentUser) {
     if (!reason?.trim()) throw new UnprocessableEntityException({ code: "PURCHASE_ARRIVAL_REVERSAL_REASON_REQUIRED", message: "到货状态回退必须填写原因", details: [] });
     const result = await this.prisma.$transaction(async (tx) => {
