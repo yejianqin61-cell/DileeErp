@@ -1,7 +1,37 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { UnprocessableEntityException } = require("@nestjs/common");
+const { Prisma } = require("@prisma/client");
 const { FinishedGoodsOutboundService } = require("../../dist/modules/warehouse/finished-goods-outbound.service.js");
+
+test("成品出库通知列表按创建时间倒序，最新的通知在最前", async () => {
+  let captured;
+  const notice = {
+    id: "notice-1",
+    noticeNo: "OGN-0001",
+    orderNo: "SO-0001",
+    noticeQuantity: new Prisma.Decimal(10),
+    shippedQuantity: new Prisma.Decimal(0),
+    status: "pending",
+    notifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+    createdAt: new Date("2026-01-02T00:00:00.000Z"),
+    salesOrder: { currency: "CNY", unitPrice: null, settlementUnitPrice: null, receivableAmount: null, deletedAt: null, customer: { name: "客户A" } },
+    unit: { name: "件" },
+    outbounds: [],
+  };
+  const prisma = {
+    finishedGoodsOutboundNotice: {
+      findMany: async (args) => { captured = args; return [notice]; },
+    },
+  };
+  const service = new FinishedGoodsOutboundService(prisma, {}, {});
+  const rows = await service.listOutboundNotices();
+
+  assert.deepEqual(captured.orderBy, { createdAt: "desc" }, "按创建时间倒序（创建人操作时间），最新在最前");
+  assert.equal(captured.where.status.not, "cancelled", "默认仍过滤已取消的通知");
+  assert.equal(rows[0].remaining_quantity, "10");
+  assert.equal(rows[0].orphaned, false);
+});
 
 test("finished-goods outbound posting locks its production order before checking facts", async () => {
   const calls = [];

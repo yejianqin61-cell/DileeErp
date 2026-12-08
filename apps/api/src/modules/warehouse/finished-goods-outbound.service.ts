@@ -53,7 +53,7 @@ export class FinishedGoodsOutboundService {
     return row;
   }
 
-  /** 出库通知列表（销售通知仓库发货）：默认按待处理在前排序，并给出剩余可出库量。 */
+  /** 出库通知列表（销售通知仓库发货）：按创建时间倒序（最新的通知在最前），并给出剩余可出库量。 */
   async listOutboundNotices(orderNo?: string, status?: string) {
     const rows = await this.prisma.finishedGoodsOutboundNotice.findMany({
       where: { deletedAt: null, ...(orderNo ? { orderNo } : {}), ...(status ? { status } : { status: { not: "cancelled" } }) },
@@ -63,7 +63,9 @@ export class FinishedGoodsOutboundService {
         // 一张通知可以对应多张出库单（分批出库）。
         outbounds: { where: { deletedAt: null }, select: { id: true, outboundNo: true, status: true, quantity: true }, orderBy: { createdAt: "asc" } },
       },
-      orderBy: [{ status: "asc" }, { notifiedAt: "asc" }],
+      // 用户 2026-12（T-0041）：成品仓储情况的成品出库通知按创建人操作时间（创建时间）降序排列，
+      // 最新的通知排在最前。不要改回「按状态分组」：状态只决定行内按钮，不决定用户找最新通知的顺序。
+      orderBy: { createdAt: "desc" },
     });
     return rows.map((notice) => {
       const drafts = notice.outbounds.filter((outbound) => outbound.status === "draft");
