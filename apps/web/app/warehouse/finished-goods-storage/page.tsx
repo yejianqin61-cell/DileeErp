@@ -244,7 +244,16 @@ export default function FinishedGoodsStoragePage() {
     }
   }
 
-  useEffect(() => { void load(""); }, []);
+  // 工作台「成品出库通知待仓库出库」的深链：`?order_no=` 直接把页面收窄到该订单，
+  // 仓库点提醒后不用在六张表里再找一遍。只在首次挂载时读一次 URL，之后的筛选仍由页面上的「筛选」按钮控制。
+  useEffect(() => {
+    const initialOrderNo = new URLSearchParams(window.location.search).get("order_no")?.trim() ?? "";
+    if (initialOrderNo) {
+      setOrderNo(initialOrderNo);
+      setAppliedOrderNo(initialOrderNo);
+    }
+    void load(initialOrderNo);
+  }, []);
   useEffect(() => {
     const refresh = () => { if (shouldRefreshOnVisibility(document.visibilityState)) void load(undefined, { silent: true }); };
     window.addEventListener("focus", refresh);

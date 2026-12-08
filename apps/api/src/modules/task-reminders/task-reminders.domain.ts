@@ -13,7 +13,7 @@ import { beijingDate } from "../../platform/time/beijing-time";
  */
 
 export type TaskModule = "procurement" | "warehouse" | "production" | "qc";
-export type TaskType = "unordered" | "arrival" | "inspection" | "inbound_notice" | "outbound" | "finished_goods_qc";
+export type TaskType = "unordered" | "arrival" | "inspection" | "inbound_notice" | "outbound" | "finished_goods_qc" | "finished_goods_outbound";
 export type TaskPriority = "urgent" | "normal";
 export type TaskDueStatus = "overdue" | "due_soon" | "normal" | "none";
 
@@ -28,6 +28,8 @@ export const TASK_TYPE_BY_SOURCE: Readonly<Record<string, TaskType>> = {
   raw_material_inbound_notice: "inbound_notice",
   raw_material_movement: "outbound",
   finished_goods_inspection_submission: "finished_goods_qc",
+  // 销售已「通知仓库出库」、仓库还没建出库单的成品出库通知。
+  finished_goods_outbound_notice: "finished_goods_outbound",
 };
 
 export function isTaskSourcePair(sourceType: string, taskType: string): boolean {
