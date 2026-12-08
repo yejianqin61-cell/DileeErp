@@ -37,6 +37,7 @@ import { shouldRefreshOnVisibility } from "../../../lib/refresh-policy";
 import { auditColumns, type AuditRow } from "../../../components/data/audit-columns";
 import { OrderNoWithOrphan } from "../../../components/data/orphan-badge";
 import { paymentTermOptions, printFieldsDefaults, printFieldsPayload } from "../../../lib/purchase-order-print";
+import { DEFAULT_WAREHOUSE_CODE, fetchWarehouseOptions, warehouseOptions, type WarehouseOption } from "../../../lib/warehouse-catalogue";
 import { notifyError, notifySuccess } from "../../../components/ui/toaster";
 
 type Receipt = { id: string; receiptNo: string; quantity: string; status?: string };
@@ -53,8 +54,32 @@ type PurchaseOrder = AuditRow & {
   supplier?: { name: string } | null; items: PurchaseItem[];
 };
 type DialogState = { title: string; fields: ActionField[]; submit: (values: Record<string, string>) => void | Promise<void> };
+/** 批量到货接口的返回（字段见 `PurchaseOrdersService.batchReceiptV2`）。 */
+type BatchArrivalResult = { order_count: number; receipt_count: number; warehouse_code: string; warehouse_name: string; skipped_purchase_order_nos: string[] };
 
 const messageOf = (cause: unknown, fallback: string) => (cause instanceof ApiClientError ? cause.message : fallback);
+/**
+ * 采购单这一行还差多少到货（计划数量 − 已有到货批次数量）。
+ *
+ * 列表接口的 `receipts` 已经排除了软删/撤销的批次，所以这里直接累计就是「有效到货」；
+ * 与详情页、后端 `batchReceiptV2` 的口径一致。
+ */
+function remainingQuantity(item: PurchaseItem) {
+  return Number(item.quantity) - item.receipts.reduce((sum, receipt) => sum + Number(receipt.quantity), 0);
+}
+/**
+ * 这张采购单能不能进「批量到货通知入库」：
+ *   · 到货未关闭、状态仍是已下单/部分到货/到货完成（列表里只有这三种）；
+ *   · 至少有一条明细还没到完；
+ *   · 待到的明细单价都 > 0 —— 0 价明细后端会整批拒绝（价格待定不能形成 0 元应付），
+ *     界面上直接不给勾选，避免用户勾完再吃一个 422。
+ */
+function canBatchReceive(order: PurchaseOrder) {
+  if (order.extensionData?.arrival_closed) return false;
+  if (!["ordered", "partially_arrived", "arrived_complete"].includes(order.status)) return false;
+  const pending = order.items.filter((item) => remainingQuantity(item) > 0);
+  return pending.length > 0 && pending.every((item) => Number(item.unitPrice ?? 0) > 0);
+}
 /**
  * 下载类失败（lib/download 抛普通 Error，消息已经是可读原因：超时 / HTTP 码 / 服务端 message）。
  * 不能套 `messageOf` 的兜底 —— 那会把「导出失败：服务端异常」压成光秃秃的「导出失败」。
@@ -71,13 +96,15 @@ const statusMap: Record<string, string> = { ordered: "已下单", partially_arri
  *   - `.ui-table-cell` 左右各 12px 内边距 → 一列定 n% 后真正能放字的宽度是 `n% × 1034 - 24`
  *     （8% → 58.7px，与 `components/data/audit-columns.tsx:44` 记的实测值一致）。
  *
- * 本表 8 列 = 6 列业务列（含「操作」）+ `auditColumns()` 的「创建人 / 最后修改人」。
+ * 本表 9 列 = 7 列业务列（含勾选框与「操作」）+ `auditColumns()` 的「创建人 / 最后修改人」。
  * 后两列**刻意不给宽度、也不改工厂用法**（`lib/audit-columns-coverage.test.mjs` 有守卫），
- * 所以下面 6 个数字的总和必须是 **84%**，剩下 16% 由那两列均分（各 8% = 58.7px）。
+ * 所以下面 7 个数字的总和必须是 **84%**，剩下 16% 由那两列均分（各 8% = 58.7px）。
  */
 const COLUMN_WIDTH = {
-  // 采购单号：`PO-20261009-0001` 一行 16 字符 ≈ 110px（需求 10.6%），但 84% 要分给 6 列、
-  // 其中操作列一个就吃掉 28%（见下）。按内容取 11%（= 89.7px，放得下约 9 个字符），
+  // 勾选框列（T-0039）：固定布局下不给宽度会跟别的列一样宽，4% 足够放一个复选框。
+  selection: "4%",
+  // 采购单号：`PO-20261009-0001` 一行 16 字符 ≈ 110px（需求 10.6%），但 84% 要分给 7 列、
+  // 其中操作列一个就吃掉 27%（见下）。按内容取 11%（= 89.7px，放得下约 9 个字符），
   // 长出来的靠「cell-ellipsis 省略 + hover 看全文」兜住。
   purchaseOrderNo: "11%",
   // 订单号：与采购单号同形（`SO-20261009-0001`），取 12% —— 它还是打开详情的链接，
@@ -96,12 +123,12 @@ const COLUMN_WIDTH = {
   // 按规则「每控件 44px + 间距 4px」：5 个按钮 + 1 个标签 = 6 × 44 + 5 × 4 = 284px，
   // 加本格 24px 内边距 = 308px → 29.8%。按 12px 字号的实测值重算一遍更松：
   // `ui-button-sm`（padding 0 10px、font-size 12px）下四字按钮 ≈ 68px、六字按钮 ≈ 92px，
-  // 6 个 ≈ 448px → 43%，做不到；所以取 28%（= 289.5px）。
+  // 6 个 ≈ 448px → 43%，做不到；所以取 27%（= 279.2px）。
   // 为什么必须给到全表最大的一列：`.action-row`（`globals.css:134`）是 `flex-wrap: wrap`，
   // 格子不够宽时按钮会**叠行**把行高撑起来，且没有任何省略号提示这件事 —— 这里宁可让
-  // 「供应商」只有 11%（hover 看全），也不让操作列叠行。
+  // 「供应商」只有 10%（hover 看全），也不让操作列叠行。
   // 给常见的 3～4 个动作留出同一行空间，减少采购单列表的行高抖动。
-  actions: "31%",
+  actions: "27%",
 } as const;
 
 export default function PurchaseOrdersPage() {
@@ -112,6 +139,11 @@ export default function PurchaseOrdersPage() {
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [exportBusy, setExportBusy] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  // 批量到货（T-0039）：勾选的是「采购单 id」，动作在 `visible` 上取交集后再提交 ——
+  // 先搜索/切换状态 tab、再点批量时，不会把已经被筛掉的单子一起登记了。
+  const [selected, setSelected] = useState<string[]>([]);
+  /** 仓库档案先放内置兜底，接口回来后再替换；接口失败不影响批量到货。 */
+  const [warehouses, setWarehouses] = useState<WarehouseOption[]>(() => warehouseOptions([]));
   // 预置筛选：工作台与【返单与总结】都会用 `?order_no=` 跳过来。只在挂载时取初值，
   // 之后的手工清空/输入不受影响（预置值是起点，不是锁）。
   const [query, setQuery] = useState(searchParams.get("order_no") ?? "");
@@ -126,6 +158,7 @@ export default function PurchaseOrdersPage() {
     finally { if (!options.silent) setLoading(false); }
   }
   useEffect(() => { void load(); }, []);
+  useEffect(() => { void fetchWarehouseOptions().then(setWarehouses); }, []);
   /**
    * 到货状态必须跟着窗口焦点刷新，而不是只在挂载时拉一次。
    *
@@ -152,6 +185,22 @@ export default function PurchaseOrdersPage() {
     return item.status === statusFilter;
   }), [orders, query, statusFilter]);
 
+  /**
+   * 批量到货的候选集**只取当前可见行**：搜索/筛选变化后，已勾选但被过滤掉的单不参与提交，
+   * 但选择本身保留（用户清掉搜索还能接着勾），避免「看不见的单被悄悄登记到货」。
+   */
+  const selectableOrders = useMemo(() => visible.filter(canBatchReceive), [visible]);
+  const selectedOrders = useMemo(() => selectableOrders.filter((order) => selected.includes(order.id)), [selectableOrders, selected]);
+  const allSelected = selectableOrders.length > 0 && selectableOrders.every((order) => selected.includes(order.id));
+  function toggleOne(id: string) {
+    setSelected((ids) => ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]);
+  }
+  function toggleAll() {
+    setSelected((ids) => allSelected
+      ? ids.filter((id) => !selectableOrders.some((order) => order.id === id))
+      : [...new Set([...ids, ...selectableOrders.map((order) => order.id)])]);
+  }
+
   async function action(path: string, body?: unknown, success = "操作已完成", method: "POST" | "PATCH" = "POST") {
     setError("");
     try {
@@ -160,6 +209,53 @@ export default function PurchaseOrdersPage() {
       notifySuccess(success);
       await load();
     } catch (cause) { notifyError(messageOf(cause, "操作失败")); }
+  }
+
+  /**
+   * 「到货通知入库」批量入口（T-0039）。
+   *
+   * 业务口径：勾选多张采购单 → 每行按「计划 − 已到货」一次性登记到货 → 生成待质检批次。
+   * 之所以不在这里直接写库存/入库：来料必须经过质检判定，仓库要看到入库通知才会建草稿、过账。
+   * 文案把后续路径说清楚，避免用户以为点完就已经入库。
+   */
+  function openBatchArrival() {
+    if (!selectedOrders.length) { setError("请先勾选要登记到货的采购单"); return; }
+    setDialog({
+      title: `到货通知入库：${selectedOrders.length} 张采购单`,
+      fields: [
+        {
+          name: "batch_info",
+          type: "info",
+          label: `将按每行剩余未到货数量一次性登记到货：${selectedOrders.map((order) => order.purchaseOrderNo).join("、")}。${selectedOrders.length} 张单共用下面这一组入库地点/参考号；质检判定后由仓库「通知入库」。`,
+        },
+        // 公司采购的原料会送到同安 / 晋江 / 大田三个仓；历史口径缺省同安仓。
+        { name: "warehouse_code", label: "入库地点（整批共用）", type: "select", required: true, defaultValue: DEFAULT_WAREHOUSE_CODE, options: warehouses },
+        { name: "reference_no", label: "到货参考号（选填，整批共用）" },
+        { name: "remark", label: "备注（选填）", type: "textarea" },
+      ],
+      submit: (values) => saveBatchArrival(values),
+    });
+  }
+
+  async function saveBatchArrival(values: Record<string, string>) {
+    setError("");
+    try {
+      const result = await apiPost<BatchArrivalResult>("/purchase-orders/batch-receipts", {
+        purchase_order_ids: selectedOrders.map((order) => order.id),
+        received_date: new Date().toISOString(),
+        warehouse_code: values.warehouse_code,
+        reference_no: values.reference_no || undefined,
+        remark: values.remark || undefined,
+      });
+      const data = result.data;
+      notifySuccess(`已为 ${data.order_count} 张采购单登记 ${data.receipt_count} 条到货，已进入来料质检`);
+      setSelected([]);
+      await load({ silent: true });
+    } catch (cause) {
+      // 抛回 ActionDialog：整批被拒时弹窗保持打开，用户能看到是哪几张单/哪一行不合法。
+      notifyError(messageOf(cause, "批量到货登记失败"));
+      throw cause;
+    }
   }
 
   async function exportPurchaseOrder(order: PurchaseOrder) {
@@ -235,6 +331,16 @@ export default function PurchaseOrdersPage() {
   }
 
   const orderColumns: ColumnDef<PurchaseOrder>[] = [
+    {
+      id: "select",
+      // 勾选框列：固定布局下不给宽度会跟别的列一样宽，4% 足够放一个复选框。
+      meta: { width: COLUMN_WIDTH.selection },
+      header: () => <input type="checkbox" aria-label="全选可批量到货的采购单" data-testid="order-select-all" checked={allSelected} disabled={!selectableOrders.length} onChange={toggleAll} />,
+      cell: ({ row }) => canBatchReceive(row.original)
+        ? <input type="checkbox" aria-label={`选择采购单 ${row.original.purchaseOrderNo}`} data-testid={`order-select-${row.original.purchaseOrderNo}`} checked={selected.includes(row.original.id)} onChange={() => toggleOne(row.original.id)} />
+        // 已到完 / 已关闭到货 / 有 0 价待收明细的单不给勾选：批量接口会整批拒绝，先勾再撞墙最差。
+        : null,
+    },
     { accessorKey: "purchaseOrderNo", header: "采购单号", meta: { width: COLUMN_WIDTH.purchaseOrderNo } },
     // 订单号是这张单「属于哪张销售单」的唯一线索；销售单被删后这里会多一个「孤立」徽章。
     { id: "orderNo", header: "订单号", meta: { width: COLUMN_WIDTH.orderNo }, cell: ({ row }) => <OrderNoWithOrphan orphaned={row.original.orphaned} orderNo={<Button variant="link" asChild><Link href={`/procurement/orders/${row.original.id}`}>{row.original.orderNo}</Link></Button>} /> },
@@ -268,6 +374,16 @@ export default function PurchaseOrdersPage() {
         <Button variant="secondary" asChild data-testid="order-create">
           <Link href="/procurement/plans?create=1" title="采购订单由采购计划的「收束下单」生成：先选 BOM 建计划，填好供应商/单价后即可下单">新建采购订单</Link>
         </Button>
+        {/* T-0039：勾选多张采购单后一次性登记到货；只提交当前筛选内可见的那几张。 */}
+        <Button
+          variant="secondary"
+          disabled={!selectedOrders.length}
+          data-testid="order-batch-arrival"
+          onClick={openBatchArrival}
+          title={selectedOrders.length ? `为所选 ${selectedOrders.length} 张采购单按剩余数量登记到货，并送往来料质检` : "先勾选要登记到货的采购单"}
+        >
+          到货通知入库{selectedOrders.length ? `（${selectedOrders.length}）` : ""}
+        </Button>
         <Button variant="secondary" onClick={() => void load()}>刷新</Button>
         <Button variant="secondary" disabled={exportBusy === "all"} onClick={() => void exportPurchaseOrders()}>{exportBusy === "all" ? "导出中..." : "导出当前筛选"}</Button>
       </PageHeader>
@@ -276,6 +392,8 @@ export default function PurchaseOrdersPage() {
         <label>搜索
           <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="采购单号 / 订单号 / 状态" aria-label="搜索采购单" data-testid="order-search" />
         </label>
+        {selectedOrders.length ? <span className="panel-note" data-testid="order-batch-selected-count">已选 {selectedOrders.length} 张（只提交当前筛选内可见的单）</span> : null}
+        {selectedOrders.length ? <Button size="sm" variant="ghost" data-testid="order-batch-clear" onClick={() => setSelected([])}>清空选择</Button> : null}
         <div className="page-actions">
           {[{ value: "all", label: "全部" }, { value: "ordered", label: "已下单" }, { value: "arrived", label: "已到货" }, { value: "over", label: "超单" }, { value: "complete", label: "已完成" }].map((tab) => <Button key={tab.value} size="sm" variant={statusFilter === tab.value ? "secondary" : "ghost"} data-active={statusFilter === tab.value} data-testid={`order-status-${tab.value}`} onClick={() => setStatusFilter(tab.value)}>{tab.label}</Button>)}
         </div>
