@@ -89,10 +89,10 @@ describe("采购计划明细：14 列一次展示（口径 5/9）", () => {
     const calls = renderSheet({
       items: [planItem({ supplierId: "s-1", supplierName: "宁波辅料厂", supplierAddress: "浙江省金华市婺城区某路 1 号", supplierContact: "张伟 / 13800000000" })],
     });
+    // 保存按钮在明细加载完成前就已渲染，不能当作「行已出现」的信号：用 findBy 等行出现（CI 慢时 getBy 会抢跑）。
+    expect(await screen.findByText("浙江省金华市婺城区某路 1 号")).toBeTruthy();
+    expect(await screen.findByText("张伟 / 13800000000")).toBeTruthy();
     await screen.findByRole("button", { name: "保存计划" });
-
-    expect(screen.getByText("浙江省金华市婺城区某路 1 号")).toBeTruthy();
-    expect(screen.getByText("张伟 / 13800000000")).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: "保存计划" }));
     await waitFor(() => expect(calls.some((call) => call.method === "PATCH")).toBe(true));
