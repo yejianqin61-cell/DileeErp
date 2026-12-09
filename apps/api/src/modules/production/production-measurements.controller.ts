@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from "@nestjs/common";
 import { Type } from "class-transformer";
 import { IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from "class-validator";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
@@ -18,6 +18,25 @@ class CreateProductionMeasurementDto {
   @IsOptional() @IsString() quantity?: string;
   @IsString() unit_price!: string;
   @IsOptional() @IsString() @MaxLength(1000) remark?: string;
+}
+
+// PATCH 语义：所有字段可选，没传的保留原值；校验约束与新增 DTO 保持一致。
+class UpdateProductionMeasurementDto {
+  @IsOptional() @IsUUID() employee_id?: string;
+  @IsOptional() @IsIn(["piece_rate", "time_rate"]) measurement_type?: string;
+  @IsOptional() @IsString() @MaxLength(200) specification_model?: string;
+  @IsOptional() @IsDateString() measurement_date?: string;
+  @IsOptional() @IsString() duration_hours?: string;
+  @IsOptional() @IsString() quantity?: string;
+  @IsOptional() @IsString() unit_price?: string;
+  @IsOptional() @IsString() @MaxLength(1000) remark?: string;
+  /** 可选的更正原因，只写进审计详情，不参与业务计算。 */
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
+}
+
+class DeleteProductionMeasurementDto {
+  /** 可选的删除原因，只写进审计详情；不填也允许删除。 */
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
 }
 
 class ProductionMeasurementQueryDto {
@@ -41,5 +60,13 @@ export class ProductionMeasurementsController {
 
   @Post() async create(@Body() body: CreateProductionMeasurementDto, @CurrentUser() user: CurrentUserType) {
     return { data: await this.measurements.create(body, user), meta: {} };
+  }
+
+  @Patch(":id") async update(@Param("id") id: string, @Body() body: UpdateProductionMeasurementDto, @CurrentUser() user: CurrentUserType) {
+    return { data: await this.measurements.update(id, body, user), meta: {} };
+  }
+
+  @Delete(":id") async remove(@Param("id") id: string, @Body() body: DeleteProductionMeasurementDto, @CurrentUser() user: CurrentUserType) {
+    return { data: await this.measurements.remove(id, user, body?.reason), meta: {} };
   }
 }

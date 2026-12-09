@@ -23,6 +23,7 @@ const EP = {
   employees: "/api/v1/production/employees",
   measurements: "/api/v1/production/measurements?page=1&page_size=1000",
   create: "/api/v1/production/measurements",
+  update: "/api/v1/production/measurements/measurement-1",
 } as const;
 
 const employee = { id: "employee-1", employeeNo: "E001", name: "张三", employmentStatus: "active" };
@@ -152,5 +153,74 @@ describe("生产计量登记页", () => {
     expect(row).toHaveTextContent("30");
     expect(row).toHaveTextContent("无订单返工");
     expect(row).not.toHaveTextContent("time_rate");
+  });
+});
+
+describe("生产计量登记页 · 更正与删除（T-0036 追加）", () => {
+  const existing = {
+    id: "measurement-1",
+    employee_id: "employee-1",
+    employee_no: "E001",
+    worker_name: "张三",
+    measurement_type: "piece_rate",
+    specification_model: "50×8K",
+    measurement_date: "2026-11-27",
+    duration_hours: "",
+    quantity: "2",
+    unit_price: "2",
+    amount: "4",
+    remark: "原备注",
+  };
+
+  it("编辑：原值预填，提交 PATCH 到单条计量并带上更正原因", async () => {
+    const calls = stubPage([existing], (url, call) => {
+      if (url === EP.update && call.method === "PATCH") return apiOk({ id: "measurement-1" });
+      return undefined;
+    });
+    renderPage();
+
+    const row = (await screen.findAllByTestId("data-table-row"))[0];
+    await userEvent.click(within(row).getByTestId("production-measurement-edit-measurement-1"));
+    const dialog = await screen.findByTestId("action-dialog");
+    expect(within(dialog).getByText("更正生产计量")).toBeVisible();
+    expect(screen.getByTestId("action-field-quantity")).toHaveValue(2);
+    expect(screen.getByTestId("action-field-unit_price")).toHaveValue(2);
+
+    await userEvent.clear(screen.getByTestId("action-field-quantity"));
+    await userEvent.type(screen.getByTestId("action-field-quantity"), "5");
+    await userEvent.type(screen.getByTestId("action-field-reason"), "数量录错");
+    await userEvent.click(screen.getByTestId("action-dialog-submit"));
+
+    await waitFor(() => expect(callsTo(calls, EP.update).filter((call) => call.method === "PATCH")).toHaveLength(1));
+    const patch = callsTo(calls, EP.update).find((call) => call.method === "PATCH")!;
+    expect(JSON.parse(String(patch.body))).toMatchObject({
+      employee_id: "employee-1",
+      measurement_type: "piece_rate",
+      measurement_date: "2026-11-27",
+      quantity: "5",
+      unit_price: "2",
+      reason: "数量录错",
+    });
+    expect(await screen.findByTestId("toast-item")).toHaveTextContent("生产计量已更正");
+  });
+
+  it("删除：确认框说明是软删除，提交 DELETE 到单条计量并可带删除原因", async () => {
+    const calls = stubPage([existing], (url, call) => {
+      if (url === EP.update && call.method === "DELETE") return apiOk({ id: "measurement-1" });
+      return undefined;
+    });
+    renderPage();
+
+    const row = (await screen.findAllByTestId("data-table-row"))[0];
+    await userEvent.click(within(row).getByTestId("production-measurement-delete-measurement-1"));
+    const dialog = await screen.findByTestId("action-dialog");
+    expect(within(dialog).getByText(/软删除/)).toBeVisible();
+    await userEvent.type(screen.getByTestId("action-field-reason"), "重复录入");
+    await userEvent.click(screen.getByTestId("action-dialog-submit"));
+
+    await waitFor(() => expect(callsTo(calls, EP.update).filter((call) => call.method === "DELETE")).toHaveLength(1));
+    const del = callsTo(calls, EP.update).find((call) => call.method === "DELETE")!;
+    expect(JSON.parse(String(del.body))).toEqual({ reason: "重复录入" });
+    expect(await screen.findByTestId("toast-item")).toHaveTextContent("生产计量已删除");
   });
 });

@@ -59,8 +59,19 @@ const LIMIT = 10000;
 const EXECUTION_MODE_LABELS: Record<string, string> = { in_house: "本厂", outsourced: "外发" };
 /** 「工序月度汇总」sheet 名。 */
 export const MONTHLY_OPERATION_SUMMARY_SHEET = "工序月度汇总";
+/**
+ * 未关联订单生产计量在导出里的显式分组名。
+ *
+ * 这类记录没有工序字段（登记的是「无法归属到订单」的工人计量），所以不能冒充任何
+ * 字典工序；单独给出一个一眼能看懂的名字，才不会在工序汇总里被当成真实工序。
+ */
+const UNLINKED_MEASUREMENT_LABEL = "未关联订单计量";
+/** `production_payroll_sources.source_snapshot` 里识别未关联订单生产计量的标记（与 T-0035 登记入口一致）。 */
+const STANDALONE_MEASUREMENT_KIND = "standalone_measurement";
 
 type ReportRow = Prisma.EmployeeDailyReportGetPayload<{ include: { employee: { include: { department: true } }; productionOrderOperation: true } }>;
+type MeasurementSnapshot = Record<string, string | null | undefined>;
+type StandaloneMeasurementRow = Prisma.ProductionPayrollSourceGetPayload<{ include: { employee: { include: { department: true } } } }> & AuditActorNames;
 
 @Injectable()
 export class ProductionPayrollExportService {
@@ -95,31 +106,44 @@ export class ProductionPayrollExportService {
     return this.buildSheet(sheetRows, "工序盘点表", { report_type: "工序盘点表", filters, row_count: rows.length }, user);
   }
 
-  /** 当月工序明细总表：当月（按生产日期）所有订单、所有工序的员工日报明细，附各工序汇总。 */
+  /**
+   * 当月工序明细总表：当月（按生产日期）所有订单、所有工序的员工日报明细，附各工序汇总。
+   *
+   * T-0036：**未关联订单的生产计量**按「计量日期」归入当月，作为明细的补充来源一并导出。
+   * 这类记录没有订单/生产单/工序，明细里用「未关联订单计量」显式标记，汇总也单列一行，
+   * 绝不冒充某道字典工序 —— 否则财务会把它当成某道工序的真实产量去和订单对账。
+   */
   async exportMonthlyOperations(filters: { month: string }, user: CurrentUser) {
     if (!/^\d{4}-\d{2}$/.test(filters.month)) throw this.invalid("月份格式为YYYY-MM");
     const { from, to } = this.monthRange(filters.month);
-    const rows = await this.fetchRows({ from, to });
+    const [rows, measurements] = await Promise.all([this.fetchRows({ from, to }), this.fetchStandaloneMeasurements({ from, to })]);
     const detailHeader = ["订单号", "生产单号", "工序", "工序日期", "工号", "员工姓名", "部门", "员工类型", "计薪方式", "计件数量", "时长（小时）", "单价", "合计", "备注", ...DETAIL_AUDIT_HEADER];
     const summaryHeader = ["当月各工序汇总（按生产日期划分）", "工序", "件数合计", "其中计件", "其中计时", "时长（小时）合计", "合计"];
-    const summary = this.summarizeByOperation(rows);
-    const summaryRows = summary.map((row) => [null, row.operationName, this.num(row.quantity), this.num(row.pieceQuantity), this.num(row.timeQuantity), this.hours(row.duration), this.num(row.amount)]);
+    const summaryRows = this.summarizeByOperation(rows).map((row) => [null, row.operationName, this.num(row.quantity), this.num(row.pieceQuantity), this.num(row.timeQuantity), this.hours(row.duration), this.num(row.amount)] as Array<string | number | null>);
+    if (measurements.length) summaryRows.push(this.measurementSummaryRow(measurements));
+    // 明细按日期合并排序：两类来源都落在「工序日期」这一列，混排后仍能一眼看出当月时间线。
+    // 同一日期内保持原来源顺序（Array.prototype.sort 在现代 V8 是稳定的）。
+    const detailRows = [
+      ...rows.map((row) => ({ date: row.reportDate, cells: this.detailRow(row) as Array<string | number | null> })),
+      ...measurements.map((row) => ({ date: this.measurementDateOf(row), cells: this.measurementDetailRow(row) as Array<string | number | null> })),
+    ].sort((left, right) => left.date.valueOf() - right.date.valueOf()).map((entry) => entry.cells);
     const sheetRows: Array<Array<string | number | null>> = [
       ["当月工序明细总表"],
       ["统计月份", filters.month],
-      ["数据范围", "当月（按工序生产日期划分）所有订单、所有工序的有效员工日报明细；件数合计包含计时工人的计件数量，另给计件/计时拆分与时长（小时）"],
+      ["数据范围", "当月（按工序生产日期划分）所有订单、所有工序的有效员工日报明细；未关联订单的生产计量按计量日期归入当月，单独标记为「未关联订单计量」，不归属任何订单或工序。件数合计包含计时工人的计件数量，另给计件/计时拆分与时长（小时）"],
       ["生成时间", beijingDateTime(new Date(), { seconds: true })],
       // 这里原先写「操作人」，但它取的是 user.username —— **点导出的人**，不是这条记录的操作人。
       // 两者混用会让审计误判（见 docs/design/operator-and-timestamp-governance-2026-09-16.md 验收标准 4）。
       ["导出人", user.username],
       [],
       detailHeader,
-      ...rows.map((row) => this.detailRow(row)),
+      ...detailRows,
       [],
       summaryHeader,
       ...summaryRows,
+      ...(measurements.length ? [["说明", "「未关联订单计量」按计量日期归入当月，不归属任何订单或工序；其金额只随表展示，不参与工资结算（计薪规则尚未确认）。"] as Array<string | number | null>] : []),
     ];
-    return this.buildSheet(sheetRows, "当月工序明细总表", { report_type: "当月工序明细总表", filters, row_count: rows.length }, user);
+    return this.buildSheet(sheetRows, "当月工序明细总表", { report_type: "当月工序明细总表", filters, row_count: rows.length + measurements.length, measurement_row_count: measurements.length }, user);
   }
 
   /**
@@ -711,6 +735,126 @@ export class ProductionPayrollExportService {
       ...progressRows,
     ];
     return this.buildSheet(sheetRows, "材料与车间生产对应表", { report_type: "材料与车间生产对应表", filters, material_rows: materialRows.length, progress_rows: progressRows.length }, user);
+  }
+
+  /**
+   * 未关联订单的生产计量：与员工日报同一个月时一起进入「当月工序明细总表」。
+   *
+   * 取数口径：
+   *   · `productionOrderId` / `orderNo` 都为空（这类记录本来就不归属订单）；
+   *   · `sourceSnapshot.kind === "standalone_measurement"`（只认 T-0035 登记入口写下的标记，
+   *     不把其它历史空订单来源混进来）；
+   *   · 按 **计量日期**（`period_start`，创建时与快照里的 `measurement_date` 是同一个日期）
+   *     落在 `[当月1日, 下月1日)`。
+   *
+   * 月份过滤在数据库侧先按 `period_start` 收窄，内存里再用快照里的 `measurement_date` 复核，
+   * 防止历史/异常行两处日期不一致时把别的月份的计量算进本月。
+   */
+  private async fetchStandaloneMeasurements({ from, to }: { from: Date; to: Date }): Promise<StandaloneMeasurementRow[]> {
+    const sources = await this.prisma.productionPayrollSource.findMany({
+      where: { deletedAt: null, productionOrderId: null, orderNo: null, periodStart: { gte: from, lt: to } },
+      include: { employee: { include: { department: true } } },
+      orderBy: [{ periodStart: "asc" }, { createdAt: "asc" }],
+      take: LIMIT + 1,
+    });
+    if (sources.length > LIMIT) throw new UnprocessableEntityException({ code: "EXPORT_LIMIT_EXCEEDED", message: "导出结果过多，请缩小筛选范围", details: [{ limit: LIMIT }] });
+    const standalone = sources.filter((row) => {
+      if (row.productionOrderId !== null || row.orderNo !== null) return false;
+      if (this.measurementSnapshot(row).kind !== STANDALONE_MEASUREMENT_KIND) return false;
+      const date = this.measurementDateOf(row);
+      return date.valueOf() >= from.valueOf() && date.valueOf() < to.valueOf();
+    });
+    if (!standalone.length) return [];
+    // 姓名一次解析，绝不在明细行里逐行查；与三张明细表的审计四列同一做法。
+    const names = await this.actors.namesOf(standalone.flatMap((row) => [row.createdBy, row.updatedBy]));
+    return standalone.map((row) => withActorNames(row, names));
+  }
+
+  /** `source_snapshot` 是 JSON：历史行/异常行可能不是对象，一律按空对象处理，不让导出 500。 */
+  private measurementSnapshot(row: { sourceSnapshot: Prisma.JsonValue }): MeasurementSnapshot {
+    const value = row.sourceSnapshot;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return value as MeasurementSnapshot;
+  }
+
+  /** 计量日期：优先读快照里的 `measurement_date`，缺失/损坏时回落到落库的 `period_start`。 */
+  private measurementDateOf(row: { periodStart: Date; sourceSnapshot: Prisma.JsonValue }) {
+    const raw = this.measurementSnapshot(row).measurement_date;
+    if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return row.periodStart;
+    const date = new Date(`${raw}T00:00:00.000Z`);
+    return Number.isNaN(date.valueOf()) ? row.periodStart : date;
+  }
+
+  private measurementTypeOf(row: StandaloneMeasurementRow) {
+    const snapshotType = this.measurementSnapshot(row).measurement_type;
+    return snapshotType === "time_rate" || (!snapshotType && row.wageMode === "time_rate") ? "time_rate" : "piece_rate";
+  }
+
+  /** 单价优先用登记时的快照；历史行没有快照单价时按金额反算，仍取不到就留空而不是写 0。 */
+  private measurementUnitPrice(row: StandaloneMeasurementRow, type: "piece_rate" | "time_rate") {
+    const raw = this.measurementSnapshot(row).unit_price;
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+    const quantity = new Prisma.Decimal(row.quantity);
+    const durationHours = new Prisma.Decimal(row.durationMinutes).div(60);
+    if (type === "piece_rate" && quantity.gt(0)) return row.amount.div(quantity);
+    if (type === "time_rate" && durationHours.gt(0)) return row.amount.div(durationHours);
+    return "";
+  }
+
+  /** 明细没有单独的「规格型号」列：把规格型号并入备注，保证登记的数据不在导出里丢掉。 */
+  private measurementRemark(row: StandaloneMeasurementRow) {
+    const specification = this.measurementSnapshot(row).specification_model?.trim();
+    const remark = row.remark?.trim() ?? "";
+    return [specification ? `规格型号：${specification}` : "", remark].filter(Boolean).join("；");
+  }
+
+  /**
+   * 未关联订单计量的明细行：列顺序与 `detailRow` 完全一致（含末尾审计四列）。
+   * 订单/生产单用显式文字而不是空字符串，避免读者以为「这一行漏填了单号」。
+   */
+  private measurementDetailRow(row: StandaloneMeasurementRow): Array<string | number | null> {
+    const snapshot = this.measurementSnapshot(row);
+    const type = this.measurementTypeOf(row);
+    return [
+      "（未关联订单）",
+      "（无生产单）",
+      UNLINKED_MEASUREMENT_LABEL,
+      this.measurementDateOf(row).toISOString().slice(0, 10),
+      row.employee?.employeeNo ?? "",
+      snapshot.employee_name || row.employee?.name || "",
+      row.employee?.department?.name ?? "",
+      row.employee?.employeeType === "workshop" ? "车间" : "非车间",
+      type === "time_rate" ? "计时" : "计件",
+      this.num(row.quantity),
+      type === "time_rate" ? this.hours(row.durationMinutes) : null,
+      this.num(this.measurementUnitPrice(row, type)),
+      this.num(row.amount),
+      this.measurementRemark(row),
+      row.created_by_name ?? "", beijingDateTime(row.createdAt), row.updated_by_name ?? "", beijingDateTime(row.updatedAt),
+    ];
+  }
+
+  /**
+   * 汇总区里单独一行「未关联订单计量」。
+   * 数量、计件/计时拆分、时长、金额与员工日报汇总同一套口径；它不并进任何真实工序列。
+   */
+  private measurementSummaryRow(rows: StandaloneMeasurementRow[]): Array<string | number | null> {
+    let quantity = new Prisma.Decimal(0);
+    let pieceQuantity = new Prisma.Decimal(0);
+    let timeQuantity = new Prisma.Decimal(0);
+    let duration = new Prisma.Decimal(0);
+    let amount = new Prisma.Decimal(0);
+    for (const row of rows) {
+      const type = this.measurementTypeOf(row);
+      quantity = quantity.plus(row.quantity);
+      amount = amount.plus(row.amount);
+      if (type === "piece_rate") pieceQuantity = pieceQuantity.plus(row.quantity);
+      else {
+        timeQuantity = timeQuantity.plus(row.quantity);
+        duration = duration.plus(row.durationMinutes ?? 0);
+      }
+    }
+    return [null, UNLINKED_MEASUREMENT_LABEL, this.num(quantity), this.num(pieceQuantity), this.num(timeQuantity), this.hours(duration), this.num(amount)];
   }
 
   private async fetchRows(filters: Filters & { from?: Date; to?: Date }) {

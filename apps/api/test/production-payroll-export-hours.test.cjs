@@ -34,6 +34,8 @@ function build(rows) {
   const prisma = {
     employeeDailyReport: { findMany: async () => rows, groupBy: async () => [] },
     operationCatalog: { findFirst: async () => ({ operationName: "缝制" }) },
+    // 当月工序明细总表会额外读未关联订单生产计量（T-0036）；这些用例只关心员工日报，给空集即可。
+    productionPayrollSource: { findMany: async () => [] },
   };
   const audit = { record: async () => undefined };
   // 明细三张表末尾有审计四列（2026-09-16 全站治理）：姓名由 AuditActorService 批量解析。
