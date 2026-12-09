@@ -204,6 +204,27 @@ describe("生产计量登记页 · 更正与删除（T-0036 追加）", () => {
     expect(await screen.findByTestId("toast-item")).toHaveTextContent("生产计量已更正");
   });
 
+  it("工人已停用时，编辑弹窗仍显示并保留原工人，不会因下拉里没有而丢掉归属", async () => {
+    const calls = stubPage([{ ...existing, employee_id: "employee-9", employee_no: "E999", worker_name: "王五" }], (url, call) => {
+      if (url === EP.update && call.method === "PATCH") return apiOk({ id: "measurement-1" });
+      return undefined;
+    });
+    renderPage();
+
+    const row = (await screen.findAllByTestId("data-table-row"))[0];
+    await userEvent.click(within(row).getByTestId("production-measurement-edit-measurement-1"));
+    await screen.findByTestId("action-dialog");
+    expect(screen.getByTestId("action-field-employee_id")).toHaveTextContent("E999 / 王五（已停用）");
+
+    await userEvent.clear(screen.getByTestId("action-field-quantity"));
+    await userEvent.type(screen.getByTestId("action-field-quantity"), "3");
+    await userEvent.click(screen.getByTestId("action-dialog-submit"));
+
+    await waitFor(() => expect(callsTo(calls, EP.update).filter((call) => call.method === "PATCH")).toHaveLength(1));
+    const patch = callsTo(calls, EP.update).find((call) => call.method === "PATCH")!;
+    expect(JSON.parse(String(patch.body))).toMatchObject({ employee_id: "employee-9", quantity: "3" });
+  });
+
   it("删除：确认框说明是软删除，提交 DELETE 到单条计量并可带删除原因", async () => {
     const calls = stubPage([existing], (url, call) => {
       if (url === EP.update && call.method === "DELETE") return apiOk({ id: "measurement-1" });

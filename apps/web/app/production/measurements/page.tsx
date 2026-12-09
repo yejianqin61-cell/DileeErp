@@ -33,8 +33,18 @@ const errorText = (cause: unknown) => cause instanceof ApiClientError ? cause.me
 
 /** 表单字段：新建时给空值，更正时用原记录预填。ActionDialog 的字段是运行时构造的，员工选项来自接口。 */
 function measurementFields(employees: Employee[], initial?: Measurement): ActionField[] {
+  // 工人选项只取在职员工；但历史计量可能属于后来离职/停用的工人。
+  // 编辑时必须把**当前这条记录的原工人**补回选项，否则下拉显示空白，用户看不到自己正在改谁，
+  // 一旦切换过工人就再也选不回原值（后端允许「不换工人时更正历史记录」）。
+  const employeeOptions = employees.map((employee) => ({ value: employee.id, label: `${employee.employeeNo} / ${employee.name}` }));
+  if (initial && !employeeOptions.some((option) => option.value === initial.employee_id)) {
+    employeeOptions.unshift({
+      value: initial.employee_id,
+      label: `${initial.employee_no ? `${initial.employee_no} / ` : ""}${initial.worker_name || "未知工人"}（已停用）`,
+    });
+  }
   return [
-    { name: "employee_id", label: "工人姓名", type: "select", required: true, placeholder: "请选择工人", defaultValue: initial?.employee_id, options: employees.map((employee) => ({ value: employee.id, label: `${employee.employeeNo} / ${employee.name}` })) },
+    { name: "employee_id", label: "工人姓名", type: "select", required: true, placeholder: "请选择工人", defaultValue: initial?.employee_id, options: employeeOptions },
     { name: "measurement_type", label: "计量类型", type: "select", required: true, defaultValue: initial?.measurement_type ?? "piece_rate", options: [{ value: "piece_rate", label: "计件" }, { value: "time_rate", label: "计时" }] },
     { name: "specification_model", label: "规格型号", type: "text", defaultValue: initial?.specification_model ?? "", placeholder: "如 50×8K / 黑色" },
     { name: "measurement_date", label: "计量日期", type: "date", required: true, defaultValue: initial?.measurement_date ?? today },
