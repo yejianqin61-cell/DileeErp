@@ -162,13 +162,14 @@ function panelAlertMessage() {
 
 const currentMonth = new Date().toISOString().slice(0, 7);
 
-describe("生产工序导出面板 · 六个入口与弹窗", () => {
-  it("六个入口按钮各打开自己的对话框，取消后弹窗关闭", async () => {
+describe("生产工序导出面板 · 七个入口与弹窗", () => {
+  it("七个入口按钮各打开自己的对话框，取消后弹窗关闭", async () => {
     stubApi(() => xlsxResponse());
     renderPanel();
 
     // 客户要求把「材料与车间生产对应表」拆成上表/下表两张独立导出表；
     // 「生产月报表」是总表 + 每道工序一张明细（口径与生产进度页一致：两源逐日取大）。
+    // 「订单生产工序进度统计表」是 T-0042 新增：按订单看每道工序做到哪一步。
     const entries: Array<[string, string]> = [
       ["工序盘点表", "导出工序盘点表"],
       ["订单号盘点表", "导出订单号盘点表"],
@@ -176,6 +177,7 @@ describe("生产工序导出面板 · 六个入口与弹窗", () => {
       ["生产月报表", "导出生产月报表"],
       ["原料对应表", "导出原料对应表"],
       ["生产进度表", "导出生产进度表"],
+      ["订单生产工序进度统计表", "导出订单生产工序进度统计表"],
     ];
 
     for (const [entry, title] of entries) {
@@ -692,5 +694,38 @@ describe("生产工序导出面板 · 校验提示的可见性", () => {
 
     expect(await screen.findByText("导出服务暂时不可用")).toBeVisible();
     expect(calls).toHaveLength(1);
+  });
+});
+
+// T-0042：订单生产工序进度统计表。订单范围默认「全部订单」（请求不带 order_no，后端只给已开工工序）；
+// 选单个订单后请求必须带 order_no，且文件名要能让用户不打开文件就分清导的是哪张单。
+describe("生产工序导出面板 · 订单生产工序进度统计表", () => {
+  it("默认全部订单：不带 order_no，文件名含「全部订单」与日期", async () => {
+    const calls = stubApi(() => xlsxResponse());
+    renderPanel();
+    await openDialog("订单生产工序进度统计表");
+
+    expect(inDialog().getAllByRole("combobox")).toHaveLength(1);
+    expect(inDialog().getAllByRole("combobox")[0]).toHaveTextContent("全部订单");
+    await clickExport();
+
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe("GET");
+    expect(calls[0].url).toBe("/api/v1/production/reports/order-operation-progress.xlsx");
+    expect(anchorClicks[0].download).toMatch(/^订单生产工序进度统计表_全部订单_\d{8}\.xlsx$/);
+  });
+
+  it("选择单个订单：请求带 order_no，文件名带订单号", async () => {
+    const calls = stubApi(() => xlsxResponse());
+    renderPanel();
+    await openDialog("订单生产工序进度统计表");
+
+    await pickOption(0, "SO-2026-009 / MO-2026-001");
+    await clickExport();
+
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/v1/production/reports/order-operation-progress.xlsx?order_no=SO-2026-009");
+    expect(anchorClicks[0].download).toMatch(/^订单生产工序进度统计表_SO-2026-009_\d{8}\.xlsx$/);
   });
 });

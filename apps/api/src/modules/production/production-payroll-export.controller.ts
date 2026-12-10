@@ -7,6 +7,7 @@ import { AuthenticationGuard } from "../../platform/authorization/authentication
 import { ModulePermissionGuard } from "../../platform/authorization/module-permission.guard";
 import { RequireModules } from "../../platform/authorization/require-modules.decorator";
 import { RequireAdministrator } from "../../platform/authorization/require-administrator.decorator";
+import { beijingDate } from "../../platform/time/beijing-time";
 import { ProductionPayrollExportService } from "./production-payroll-export.service";
 
 class OperationExportDto { @IsString() operation_id!: string; @Matches(/^\d{4}-\d{2}$/) month!: string; }
@@ -18,6 +19,8 @@ class OrderExportDto { @IsString() @MaxLength(100) order_no!: string; @IsOptiona
  */
 class ProgressExportDto { @IsString() @MaxLength(100) order_no!: string; @IsOptional() @IsString() @MaxLength(4000) operation_order?: string; }
 class MonthlyExportDto { @Matches(/^\d{4}-\d{2}$/) month!: string; }
+/** 订单生产工序进度统计表：order_no 可省略，省略即「全部订单」。 */
+class OrderOperationProgressExportDto { @IsOptional() @IsString() @MaxLength(100) order_no?: string; }
 
 @Controller()
 @UseGuards(AuthenticationGuard, ModulePermissionGuard)
@@ -34,4 +37,17 @@ export class ProductionPayrollExportController {
   // 拆表后的两个独立导出：原料对应表（原上表）、生产进度表（原下表）。
   @Get("production/reports/material-reference.xlsx") @RequireAdministrator() async materialReference(@Query() query: OrderExportDto, @CurrentUser() user: CurrentUserType, @Res() response: Response) { const body = await this.exports.exportMaterialReference(query, user); response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent("迪礼ERP-原料对应表.xlsx")}`); response.setHeader("Cache-Control", "no-store"); return response.send(body); }
   @Get("production/reports/production-progress.xlsx") @RequireAdministrator() async productionProgress(@Query() query: ProgressExportDto, @CurrentUser() user: CurrentUserType, @Res() response: Response) { const body = await this.exports.exportProductionProgress(query, user); response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent("迪礼ERP-生产进度表.xlsx")}`); response.setHeader("Cache-Control", "no-store"); return response.send(body); }
+  /**
+   * 订单生产工序进度统计表：按订单范围导出工序进度。文件名带查询条件（全部订单 / 订单号）与北京时间日期，
+   * 用户拿到多个文件时不用打开就能分清是哪次导出的。
+   */
+  @Get("production/reports/order-operation-progress.xlsx") @RequireAdministrator() async orderOperationProgress(@Query() query: OrderOperationProgressExportDto, @CurrentUser() user: CurrentUserType, @Res() response: Response) {
+    const body = await this.exports.exportOrderOperationProgress(query, user);
+    const scope = query.order_no?.trim() ? query.order_no.trim().replace(/[\\/:*?"<>|]/g, "_") : "全部订单";
+    const fileName = `订单生产工序进度统计表_${scope}_${beijingDate(new Date()).replaceAll("-", "")}.xlsx`;
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    response.setHeader("Cache-Control", "no-store");
+    return response.send(body);
+  }
 }

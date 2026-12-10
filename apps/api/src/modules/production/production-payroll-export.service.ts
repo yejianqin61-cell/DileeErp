@@ -147,6 +147,94 @@ export class ProductionPayrollExportService {
   }
 
   /**
+   * 订单生产工序进度统计表：一行 = 一个订单下的一道有效工序。
+   *
+   * 口径（与生产进度页一致，避免同一事实在两张表里算出两个数）：
+   *   · 计划数量 = 生产单工序的 targetQuantity；
+   *   · 完工数量 = max(工序日报累计, 员工日报累计)。两个面是同一事实的两次人工登记，
+   *     相加会双重计数、只取一个会低估（production-progress.service.ts 取 max 的同一理由）；
+   *   · 开工日期 = 两个来源中最早的日报日期。生产单工序没有单独的开工日期字段，
+   *     而「实际开工」在系统里唯一的事实就是第一张报工记录；没有报工就是未开工、日期留空；
+   *   · 生产状态：计划>0 且完工>=计划（或计划=0 但有完工）→ 已完工；有报工但未达计划 → 进行中；
+   *     没有任何报工 → 未开工。已取消的工序不属于生产流程，查询排除。
+   *
+   * 「全部订单」默认只导出**已开工**的工序（用户要的是跟单进度，不是全量工序清单）；
+   * 指定单个订单时保留该订单的全部有效工序，未开工的显示为「未开工」、开工日期留空。
+   */
+  async exportOrderOperationProgress(filters: { order_no?: string }, user: CurrentUser) {
+    const orderNo = filters.order_no?.trim() || null;
+    const orders = await this.prisma.productionOrder.findMany({
+      where: { deletedAt: null, NOT: { status: "cancelled" }, ...(orderNo ? { orderNo } : {}) },
+      select: {
+        id: true,
+        orderNo: true,
+        productionOrderNo: true,
+        operations: {
+          where: { deletedAt: null, NOT: { status: "cancelled" } },
+          orderBy: { sequenceNo: "asc" },
+          select: { id: true, operationNameSnapshot: true, sequenceNo: true, targetQuantity: true },
+        },
+      },
+      orderBy: [{ orderNo: "asc" }, { productionOrderNo: "asc" }],
+    });
+    const operationIds = orders.flatMap((order) => order.operations.map((operation) => operation.id));
+    const [operationReports, employeeReports] = operationIds.length
+      ? await Promise.all([
+          this.prisma.operationDailyReport.groupBy({ by: ["productionOrderOperationId"], where: { productionOrderOperationId: { in: operationIds }, deletedAt: null }, _sum: { completedQuantity: true }, _min: { reportDate: true } }),
+          this.prisma.employeeDailyReport.groupBy({ by: ["productionOrderOperationId"], where: { productionOrderOperationId: { in: operationIds }, deletedAt: null }, _sum: { quantity: true }, _min: { reportDate: true } }),
+        ])
+      : [[], []];
+    type SourceTotals = { quantity: Prisma.Decimal; start: Date | null };
+    const operationTotals = new Map<string, SourceTotals>();
+    for (const row of operationReports) {
+      const current = operationTotals.get(row.productionOrderOperationId) ?? { quantity: new Prisma.Decimal(0), start: null };
+      current.quantity = current.quantity.plus(row._sum.completedQuantity ?? 0);
+      const date = row._min.reportDate ?? null;
+      if (date && (!current.start || date < current.start)) current.start = date;
+      operationTotals.set(row.productionOrderOperationId, current);
+    }
+    const employeeTotals = new Map<string, SourceTotals>();
+    for (const row of employeeReports) {
+      const current = employeeTotals.get(row.productionOrderOperationId) ?? { quantity: new Prisma.Decimal(0), start: null };
+      current.quantity = current.quantity.plus(row._sum.quantity ?? 0);
+      const date = row._min.reportDate ?? null;
+      if (date && (!current.start || date < current.start)) current.start = date;
+      employeeTotals.set(row.productionOrderOperationId, current);
+    }
+    type ProgressRow = { orderNo: string; productionOrderNo: string; operationName: string; sequenceNo: number; status: "未开工" | "进行中" | "已完工"; startDate: string | null; plannedQuantity: Prisma.Decimal; completedQuantity: Prisma.Decimal; completionRate: string };
+    const rows: ProgressRow[] = [];
+    const zero = new Prisma.Decimal(0);
+    for (const order of orders) {
+      for (const operation of order.operations) {
+        const operationSource = operationTotals.get(operation.id);
+        const employeeSource = employeeTotals.get(operation.id);
+        const completedQuantity = Prisma.Decimal.max(operationSource?.quantity ?? zero, employeeSource?.quantity ?? zero);
+        const starts = [operationSource?.start, employeeSource?.start].filter((date): date is Date => date instanceof Date);
+        const start = starts.length ? new Date(Math.min(...starts.map((date) => date.valueOf()))) : null;
+        const started = start !== null;
+        // 全部订单：默认只展示已开工的工序；单订单：保留未开工的工序（否则用户看不到「还没开始」这件事）。
+        if (!orderNo && !started) continue;
+        const status = completedQuantity.gt(0) && (operation.targetQuantity.eq(0) || completedQuantity.gte(operation.targetQuantity)) ? "已完工" : started ? "进行中" : "未开工";
+        const completionRate = operation.targetQuantity.eq(0) ? "—" : `${completedQuantity.div(operation.targetQuantity).times(100).toFixed(2)}%`;
+        rows.push({ orderNo: order.orderNo, productionOrderNo: order.productionOrderNo, operationName: operation.operationNameSnapshot, sequenceNo: operation.sequenceNo, status, startDate: start ? start.toISOString().slice(0, 10) : null, plannedQuantity: operation.targetQuantity, completedQuantity, completionRate });
+      }
+    }
+    rows.sort((left, right) => this.byCodeUnit(left.orderNo, right.orderNo) || left.sequenceNo - right.sequenceNo || this.byCodeUnit(left.productionOrderNo, right.productionOrderNo) || this.byCodeUnit(left.operationName, right.operationName));
+    const header = ["订单号", "工序名称", "生产状态", "开工日期", "计划数量", "完工数量", "完成率"];
+    const sheetRows: Array<Array<string | number | null>> = [
+      ["订单生产工序进度统计表"],
+      ["订单范围", orderNo ?? "全部订单"],
+      ["数据范围", orderNo ? "该订单的全部有效工序；未开工的工序也列出，开工日期留空。完工数量取工序日报与员工日报累计的较大者。" : "全部订单下已开工的工序记录；完工数量取工序日报与员工日报累计的较大者。"],
+      ["生成时间", beijingDateTime(new Date(), { seconds: true })],
+      ["导出人", user.username],
+      [],
+      header,
+      ...rows.map((row) => [row.orderNo, row.operationName, row.status, row.startDate ?? "", this.num(row.plannedQuantity), this.num(row.completedQuantity), row.completionRate] as Array<string | number | null>),
+    ];
+    return this.buildSheet(sheetRows, "订单生产工序进度统计表", { report_type: "订单生产工序进度统计表", filters, row_count: rows.length }, user);
+  }
+
+  /**
    * 生产月报表（用户要打印给车间的月度产量表）：**总表 + 每道工序一张明细 sheet**，
    * 形状照抄手工台账 `example/财务/2026.6月同安.xlsx`（Sheet1 是总表，其余 sheet 一道工序一张）。
    *
