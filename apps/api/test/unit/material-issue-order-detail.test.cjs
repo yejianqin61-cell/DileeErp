@@ -1,6 +1,6 @@
 // 领料 / 补料按订单号查询明细（T-0043）。
 //
-// 钉住：同一物料同颜色按生产领用日期分行、多颜色分行、领用合计跨日期累计、
+// 钉住：同一物料同颜色按生产领用日期分行、多颜色分行、领用合计取全部日期累计（不是截至当天）、
 // 未入库量允许为负、库存是物料级当前结存；服务只读且查询条件是「已过账领料/补料」；
 // xlsx 与屏幕共用取数结果、空结果也能导出且不报错。
 //
@@ -37,7 +37,7 @@ const purchase = (over = {}) => ({ orderNo: "260119", materialId: "m-1", unitId:
 const inbound = (over = {}) => ({ orderNo: "260119", materialId: "m-1", unitId: "u-1", quantity: dec("0"), ...over });
 const stock = (over = {}) => ({ materialId: "m-1", unitId: "u-1", quantity: dec("0"), ...over });
 
-test("纯函数：同一物料同颜色按领用日期分行、跨日期累计；多个颜色各成一行", () => {
+test("纯函数：同一物料同颜色按领用日期分行、领用合计取全部日期累计；多个颜色各成一行", () => {
   const rows = buildMaterialIssueOrderDetailRows({
     issueLines: [
       line({ businessDate: day("2026-01-02"), quantity: dec("3.0000") }),
@@ -208,6 +208,10 @@ test("导出：与屏幕同一份取数；十一列表头、数量写数值、A4
   assert.equal(sheet.getRow(4).getCell(5).value, 10);
   assert.equal(sheet.pageSetup.orientation, "landscape");
   assert.equal(sheet.pageSetup.paperSize, 9);
+  // 合计口径写在导出的纸面上：全部日期累计，不是「截至当天」的滚动累计（两者的数字会不同）。
+  const note = String(sheet.getRow(5).getCell(1).value ?? "");
+  assert.match(note, /全部生产领用日期上的领料＋补料累计合计/);
+  assert.doesNotMatch(note, /截至该日期/);
 });
 
 test("导出：无数据仍生成带表头的文件，不抛错", async () => {

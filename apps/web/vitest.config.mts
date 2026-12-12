@@ -27,12 +27,17 @@ export default defineConfig({
     exclude: ["node_modules/**", ".next/**", "lib/**"],
     // 并发上限：默认按 CPU 数开 worker（本机 16 核），22 个 jsdom + Radix 组件测试文件跑满时
     // 会 `FATAL ERROR: Zone Allocation failed`（exit code 134）—— 已实测复现。
-    // 上限 4 实测稳定且最快（27s，全绿）；2 亦可用（52s）。CI 的 2 核机器本就不会超。
-    maxWorkers: 4,
+    // 上限 4 实测稳定且最快（27s，全绿）；2 亦可用（52s）。
+    //
+    // 2026-12-12（T-0044）：CI 的 2 核 runner 用 4 个 jsdom worker 时，shard 2 有慢用例
+    // （采购 BOM 新建物料、销售单「其它」增删改）在 10s 上限边缘超时，整条 fast gate 变红。
+    // 这里把「本机 16 核」和「CI 2 核」分开：CI 最多 2 个 worker，并给真实交互用例 2 倍余量。
+    maxWorkers: process.env.CI ? 2 : 4,
     restoreMocks: true,
     clearMocks: true,
     // 组件测试涉及真实计时器与异步状态更新，给出明确上限便于发现悬挂的 loading 态。
-    testTimeout: 10_000,
+    // 20s 只用于吸收 2 核 CI 的调度抖动；真悬挂仍会在 20s 内失败。
+    testTimeout: 20_000,
     coverage: {
       provider: "v8",
       reporter: ["text", "json-summary"],
