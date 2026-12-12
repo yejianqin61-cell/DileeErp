@@ -127,6 +127,7 @@ export function SearchableSelect({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusRef = useRef(false);
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -148,20 +149,36 @@ export function SearchableSelect({
   const searchPlaceholderText = searchPlaceholder ?? (label ? `搜索${label}` : "搜索…");
 
   const close = useCallback((restoreFocus: boolean) => {
+    restoreFocusRef.current = restoreFocus;
     setOpen(false);
     setQuery("");
     setActiveIndex(-1);
-    if (restoreFocus) {
-      requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
-    }
   }, []);
 
   const openWith = useCallback((initialQuery = "") => {
+    restoreFocusRef.current = false;
     setQuery(initialQuery);
     setActiveIndex(-1);
     setPortalStyle(null);
     setOpen(true);
   }, []);
+
+  // 收起后把焦点同步归还给刚重新挂载的触发按钮。
+  // 不用 requestAnimationFrame：延后一帧（~16ms）会在相邻两个下拉连续操作时
+  // 抢走第二个下拉刚拿到的焦点，触发第二个搜索框 onBlur 导致弹层瞬间关闭。
+  useEffect(() => {
+    if (open || !restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    const active = document.activeElement;
+    const movedElsewhere =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !rootRef.current?.contains(active) &&
+      active.getAttribute("role") !== "dialog";
+    if (!movedElsewhere) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  }, [open]);
 
   /** 逐项禁用集合（见 `disabledValues` 的注释）：显示得出来，但点不中。 */
   const disabledSet = useMemo(() => new Set(disabledValues ?? []), [disabledValues]);

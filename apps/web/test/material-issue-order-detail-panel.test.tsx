@@ -73,7 +73,7 @@ describe("领料 / 补料按订单号查询明细", () => {
     const calls = renderPanel((url) => {
       if (url.includes("/production/material-issue-order-details?")) return apiOk([], { row_count: 0 });
       if (url.includes("/api/v1/production/reports/material-issue-order-details.xlsx")) {
-        return new Response(new Blob(["xlsx"]), { status: 200, headers: { "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": "attachment; filename*=UTF-8''detail.xlsx" } });
+        return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), { status: 200, headers: { "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": "attachment; filename*=UTF-8''detail.xlsx" } });
       }
       return apiErr(404, "NOT_FOUND");
     });
@@ -83,8 +83,10 @@ describe("领料 / 补料按订单号查询明细", () => {
     expect(await screen.findByText("该订单暂无领料、补料明细")).toBeVisible();
     expect(screen.queryByTestId("error-state")).toBeNull();
     await userEvent.click(screen.getByTestId("material-issue-order-detail-export"));
-    await waitFor(() => expect(callsTo(calls, "/api/v1/production/reports/material-issue-order-details.xlsx?order_no=260120")).toHaveLength(1));
-    expect(created).toHaveLength(1);
+    // downloadFile 在 fetch 之后还要异步读取 response.blob() 才会调用 createObjectURL 与 anchor.click()，
+    // 只等 callsTo(...) 命中会在 blob 完成前就断言 created，导致 CI 稳定失败。
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(callsTo(calls, "/api/v1/production/reports/material-issue-order-details.xlsx?order_no=260120")).toHaveLength(1);
     expect(created[0].name).toBe("detail.xlsx");
   });
 

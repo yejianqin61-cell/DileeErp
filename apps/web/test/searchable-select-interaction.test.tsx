@@ -410,6 +410,32 @@ describe("SearchableSelect · 点击选项与关闭路径", () => {
     });
     expect(screen.queryByRole("listbox")).toBeNull();
   });
+
+  it("相邻两个下拉连续操作：选完第一个立刻点开第二个，焦点恢复不会把第二个弹层关掉", async () => {
+    function Pair() {
+      const [first, setFirst] = useState("");
+      const [second, setSecond] = useState("");
+      return (
+        <div>
+          <SearchableSelect value={first} options={orders} onChange={setFirst} label="订单号" />
+          <SearchableSelect value={second} options={operations} onChange={setSecond} label="工序" />
+        </div>
+      );
+    }
+    render(<Pair />);
+
+    await userEvent.click(screen.getByRole("combobox", { name: "订单号" }));
+    await userEvent.click(screen.getByRole("option", { name: "订单 SO-2026-001 / 100 件" }));
+
+    // 紧接着打开第二个下拉：旧实现用 requestAnimationFrame 延后 16ms 归还焦点，
+    // 会在第二个下拉刚打开后抢走焦点、触发 onBlur 把第二个弹层关掉。
+    await userEvent.click(screen.getByRole("combobox", { name: "工序" }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(screen.getByRole("option", { name: "缝制" })).toBeVisible();
+    await userEvent.click(screen.getByRole("option", { name: "缝制" }));
+    expect(screen.getByRole("combobox", { name: "工序" })).toHaveTextContent("缝制");
+  });
 });
 
 describe("SearchableSelect · onSearch 回调", () => {
