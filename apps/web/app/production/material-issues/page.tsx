@@ -40,6 +40,7 @@ import { MaterialSlipPrintSheet } from "../../../components/production/material-
 import type { MaterialSlipPrint } from "../../../lib/material-slip-print";
 import { notifyError, notifySuccess } from "../../../components/ui/toaster";
 import { MovementAuditDialog, MovementImpactDialog } from "../../../components/production/material-movement-dialogs";
+import { MaterialIssueOrderDetailPanel } from "../../../components/production/material-issue-order-detail-panel";
 import { derivedCopy, derivedFields, derivedPayload, deriveSourceSelection, type DerivedType } from "../../../lib/material-movement-derived";
 
 type MovementLine = { id: string; materialId: string; quantity: string; remark?: string | null; unit?: { name: string } | null; material?: { materialCode?: string; name: string; specificationModel?: string | null } | null };
@@ -261,6 +262,8 @@ export default function MaterialIssuesPage() {
    * 这件事又多一种解释（本页顶部那条注释就是为这件事写的）。
    */
   const [keyword, setKeyword] = useState("");
+  // 按订单号查询明细的「选择」候选：直接用页面上已加载的生产单订单号去重，不另开接口。
+  const orderNoOptions = useMemo(() => orders.map((order) => order.orderNo), [orders]);
   const visible = useMemo(() => issues.filter((item) => {
     if (focusedMovementId && item.id !== focusedMovementId) return false;
     if (orderNo && !item.orderNo.toLowerCase().includes(orderNo.toLowerCase())) return false;    if (productionOrderId !== "all" && item.productionOrderId !== productionOrderId) return false;
@@ -401,6 +404,7 @@ export default function MaterialIssuesPage() {
         {focusedMovementId ? <Button variant="secondary" onClick={() => setFocusedMovementId("")}>显示全部单据</Button> : null}
       </div></div>
     </section>
+    <MaterialIssueOrderDetailPanel orderOptions={orderNoOptions} />
     <section className="panel">
       <div className="panel-heading"><h2>领料单 / 补料单</h2><span className="panel-note">共 {visible.length} 张{keyword.trim() ? `（关键字筛选后）` : ""}{focusedMovementId ? "（已定位到任务提醒中的单据）" : ""}（同一生产单可开多张领料单与补料单，行内「再建领料单/再建补料单」可直接续开）</span></div>
       <div className="panel-body"><DataTable columns={columns} data={visible} empty={keyword.trim() ? <EmptyState title={`没有匹配“${keyword.trim()}”的单据`} description={`当前条件下共 ${visible.length} 张，换个关键词或清空搜索框。`} /> : <EmptyState title="暂无单据" description="点右上角「新建领料单 / 新建补料单」进入全屏编辑页创建；两者都只需要选择生产单，物料从该订单 BOM 明细中选。" />} onRowDoubleClick={(slip) => setDetailId(slip.id)} rowTitle="双击查看领用物料" /></div>

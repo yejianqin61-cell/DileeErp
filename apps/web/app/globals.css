@@ -1232,6 +1232,8 @@ button { cursor: pointer; }
    这里不再抄一遍列宽 —— 抄了就会漂。
    ===================================================================================== */
 .procurement-warehouse-num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+/* 领料 / 补料按订单号查询明细（T-0043）：与上面报表同一套数字对齐做法，类名独立，避免语义混用。 */
+.material-issue-order-num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
 /* 页面的口径说明：列表而不是段落，三条规则一眼能数清。 */
 .procurement-warehouse-rule-list { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 18px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .procurement-warehouse-rule-list strong { color: var(--text); font-weight: 600; }

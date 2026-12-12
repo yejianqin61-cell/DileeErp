@@ -87,6 +87,11 @@ const EXEMPT = new Map(Object.entries({
 
   // 原料流转单的审计记录弹窗（2026-11-26）：一行是一条审计事件，本身就带「操作人 / 时间」两列。
   "components/production/material-movement-dialogs.tsx": "审计事件表：一行是一次操作记录而不是单据，操作人与时间就是它自己的列",
+
+  // 领料 / 补料按订单号查询明细（T-0043）：一行是「订单 × 物料颜色 × 生产领用日期」的聚合结果，
+  // 由多张已过账领料/补料单汇总而来，没有「这一行是谁创建/最后修改」可言；
+  // 来源单据在页面上方的领料单/补料单列表里已有这两列。
+  "components/production/material-issue-order-detail-panel.tsx": "订单×物料颜色×领用日期的聚合明细表：一行由多张已过账单据汇总而来，没有单一操作人；来源单据在页面上方列表已有两列",
 }));
 
 function walk(dir) {
