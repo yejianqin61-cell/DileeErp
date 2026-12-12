@@ -138,15 +138,18 @@ export function MaterialIssueOrderDetailPanel({ orderOptions }: { orderOptions: 
     {error ? <section className="panel"><ErrorState message={error} onRetry={() => void runQuery()} /></section> : null}
 
     <section className="panel" data-testid="material-issue-order-detail-result">
-      <div className="panel-heading"><h2>领料 / 补料明细</h2><span className="panel-note">采购数量、入库量、未入库量与库存量按订单 × 物料 × 单位回填；领用合计按同物料同颜色累计。</span></div>
+      <div className="panel-heading"><h2>领料 / 补料明细</h2><span className="panel-note">采购数量、入库量、未入库量与库存量按订单 × 物料 × 单位回填；领用合计按同物料同颜色全部日期累计。</span></div>
       <div className="panel-body">
-        {loading
-          ? <LoadingState label="正在查询领料 / 补料明细" />
-          : !queried
-            ? <EmptyState title="请输入或选择订单号" description="查询后显示该订单对应的领料、补料明细；没有已过账单据时显示空表。" />
-            : rows.length
-              ? <DataTable columns={COLUMNS} data={rows} pageSize={50} />
-              : <EmptyState title="该订单暂无领料、补料明细" description="当前订单没有已过账的领料单或补料单；换一个订单号再查。" />}
+        {/* 查询失败时只显示上面的错误态：再渲染「暂无明细」会让人以为这个订单确实没有数据。 */}
+        {error
+          ? null
+          : loading
+            ? <LoadingState label="正在查询领料 / 补料明细" />
+            : !queried
+              ? <EmptyState title="请输入或选择订单号" description="查询后显示该订单对应的领料、补料明细；没有已过账单据时显示空表。" />
+              : rows.length
+                ? <DataTable columns={COLUMNS} data={rows} pageSize={50} />
+                : <EmptyState title="该订单暂无领料、补料明细" description="当前订单没有已过账的领料单或补料单；换一个订单号再查。" />}
       </div>
     </section>
 

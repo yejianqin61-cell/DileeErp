@@ -72,10 +72,12 @@ test("负值判断按数值：`-0` 不算负；空文本显示 `-`", () => {
   assert.equal(displayMaterialIssueText(null), "-");
 });
 
-test("口径说明三条：颜色分行、未入库公式、领用合计与库存不按订单拆账", () => {
+test("口径说明三条：颜色分行、未入库公式、领用合计按全部日期累计且库存不按订单拆账", () => {
   assert.equal(MATERIAL_ISSUE_ORDER_DETAIL_NOTES.length, 3);
   assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[0], /颜色/);
   assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[1], /采购未入库量＝采购数量−采购入库量/);
   assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[2], /领用合计数量/);
+  assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[2], /全部生产领用日期/);
+  assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[2], /不是截至当天/);
   assert.match(MATERIAL_ISSUE_ORDER_DETAIL_NOTES[2], /不按订单拆账/);
 });

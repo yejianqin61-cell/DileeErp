@@ -93,6 +93,8 @@ describe("领料 / 补料按订单号查询明细", () => {
 
     await typeAndQuery("260119");
     expect(await screen.findByTestId("error-state")).toHaveTextContent("明细暂不可用");
+    // 失败就是失败：不能再摆一个「该订单暂无明细」，否则会被读成「这个订单确实没有数据」。
+    expect(screen.queryByText("该订单暂无领料、补料明细")).toBeNull();
 
     await userEvent.click(screen.getByTestId("error-state-retry"));
     await waitFor(() => expect(callsTo(calls, "/production/material-issue-order-details?order_no=260119")).toHaveLength(2));
