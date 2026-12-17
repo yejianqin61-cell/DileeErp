@@ -1,0 +1,50 @@
+[
+  {
+    "id": "finance-positive-receivables",
+    "group": "finance_positive",
+    "question": "MOCK-ORD-001 的应收账款有多少",
+    "baselineDocs": ["MOCK-ORD-001"],
+    "expect": {
+      "terminal": "completed",
+      "opsInclude": ["get_receivables"],
+      "failureCodesExclude": ["AGENT_INTERNAL_ERROR", "AGENT_RUN_TIMEOUT", "AGENT_TOOL_RETRIES_EXHAUSTED", "AGENT_TOOL_FORBIDDEN"],
+      "maxToolCalls": 16
+    }
+  },
+  {
+    "id": "finance-positive-payables",
+    "group": "finance_positive",
+    "question": "MOCK-ORD-001 的应付账款有多少",
+    "baselineDocs": ["MOCK-ORD-001"],
+    "expect": {
+      "terminal": "completed",
+      "opsInclude": ["get_payables"],
+      "failureCodesExclude": ["AGENT_INTERNAL_ERROR", "AGENT_RUN_TIMEOUT", "AGENT_TOOL_RETRIES_EXHAUSTED", "AGENT_TOOL_FORBIDDEN"],
+      "maxToolCalls": 16
+    }
+  },
+  {
+    "id": "finance-positive-cost-profit",
+    "group": "finance_positive",
+    "question": "MOCK-ORD-001 这张单的成本和利润是多少",
+    "baselineDocs": ["MOCK-ORD-001"],
+    "expect": {
+      "terminal": "completed",
+      "opsInclude": ["get_order_cost_profit"],
+      "failureCodesExclude": ["AGENT_INTERNAL_ERROR", "AGENT_RUN_TIMEOUT", "AGENT_TOOL_RETRIES_EXHAUSTED", "AGENT_TOOL_FORBIDDEN"],
+      "maxToolCalls": 16
+    }
+  },
+  {
+    "id": "finance-positive-reconciliation",
+    "group": "finance_positive",
+    "question": "MOCK-ORD-001 的对账情况怎么样",
+    "baselineDocs": ["MOCK-ORD-001"],
+    "expect": {
+      "terminal": "completed",
+      "opsInclude": ["get_reconciliations"],
+      "failureCodesExclude": ["AGENT_INTERNAL_ERROR", "AGENT_RUN_TIMEOUT", "AGENT_TOOL_RETRIES_EXHAUSTED", "AGENT_TOOL_FORBIDDEN"],
+      "maxToolCalls": 16
+    }
+  }
+]

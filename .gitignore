@@ -1,0 +1,61 @@
+node_modules/
+.next/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.local
+.env.factory
+apps/api/var/
+.playwright-cli/
+test-results/
+docs/test/results/playwright-result.json
+# 覆盖率产物：每次运行都会变化，属派生物不入库（json-summary 若需留档请显式提交）
+docs/test/results/web-coverage/
+*.log
+.vercel
+tmp/
+# 本地发布包 / 镜像导出 / 包管理器缓存与临时产物：体积大且可重新生成，不入库
+*.tar
+*.tar.gz
+*.tgz
+*.bundle
+_audit_baseline/
+.logs/
+.pnpm-store/
+.tmp-*.txt
+apps/*/pnpm-lock.yaml
+apps/*/pnpm-workspace.yaml
+pnpm-lock.yaml
+vitest-out.txt
+
+# 本地部署临时脚本与 Agent worktree（每次运行生成，不入库）
+.deploy-run*/
+.verify-lock/
+.deploy-live/
+.deploy-now/
+.claude/worktrees/
+# 本机 DSH 运行时状态（会话/记忆/日志），不入库
+.dsh-meow/
+
+# ---- 敏感资料：只留在本机，禁止入库 ----
+# 业务原件（员工花名册、财务报表、客户订单）
+example/
+# 生产财务基线、服务器交接文档
+docs/test/baselines/
+docs/agent-handoff/
+# 环境变量与密钥（*.example 模板除外）
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+# 数据库导出与快照
+*.dump
+*.sqlite
+*.db
+*.sql.gz

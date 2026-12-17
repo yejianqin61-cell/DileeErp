@@ -1,0 +1,50 @@
+{
+  "name": "@dilee/api",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "predev": "npm run build --prefix ../../packages/shared",
+    "dev": "nest start --watch",
+    "prebuild": "npm run build --prefix ../../packages/shared",
+    "build": "tsc -p tsconfig.json",
+    "postbuild": "node scripts/prune-dist.mjs",
+    "build:clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "pretypecheck": "npm run build --prefix ../../packages/shared",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint \"{src,test}/**/*.ts\"",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@dilee/shared": "*",
+    "@ai-sdk/deepseek": "^3.0.73",
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/config": "^4.0.2",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/platform-express": "^11.1.0",
+    "@prisma/client": "^6.15.0",
+    "ai": "^7.0.153",
+    "argon2": "^0.41.1",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "cookie-parser": "^1.4.7",
+    "exceljs": "^4.4.0",
+    "multer": "^2.2.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.10",
+    "@nestjs/schematics": "^11.0.5",
+    "@nestjs/testing": "^11.1.0",
+    "@types/cookie-parser": "^1.4.9",
+    "@types/express": "^5.0.1",
+    "@types/multer": "^2.2.0",
+    "@types/node": "^22.15.0",
+    "prisma": "^6.15.0",
+    "tsx": "^4.20.5",
+    "typescript": "^5.8.0"
+  }
+}

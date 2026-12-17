@@ -1,0 +1,264 @@
+name: Tests
+
+# 仓库统一测试与生产发版门禁：
+#   1. Deploy gate（生产自动部署门禁，对应 scripts/deploy/autodeploy/impact-map.json 的 gate.check）：
+#      并行运行 Typecheck、API/Deploy 单测、Web 单测、Web 构建、真实 PostgreSQL 迁移 + 集成/HTTP 契约测试、
+#      以及飞书工单机器人（tools/ticket-agent）检查，全部通过才允许上线。
+#   2. gate-legacy-compat：同名透传旧版门禁名，确保尚未升级到新 impact-map 的线上部署引擎在自举升级期间无缝衔接。
+#   3. chain（Browser E2E gate）：在 Deploy gate 通过后运行完整浏览器 Playwright E2E 回归。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    name: Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - run: npm run typecheck
+
+  api-tests:
+    name: API and deploy tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - run: npm run test:deploy
+      # 内含一次 API 构建
+      - run: npm run test:unit:api
+      - run: npm run test:agent-gap:unit
+
+  web-tests:
+    name: Web tests (shard ${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - if: matrix.shard == 1
+        run: npm run test:lib --workspace=@dilee/web
+      - run: npm run test:components --workspace=@dilee/web -- --shard=${{ matrix.shard }}/2
+
+  web-build:
+    name: Web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
+          restore-keys: nextjs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+      - run: npm run build --workspace=@dilee/web
+
+  db-contract-tests:
+    name: Database migration and HTTP contract tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: dilee_test
+          POSTGRES_USER: dilee
+          POSTGRES_PASSWORD: dilee-test-db-2026
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dilee -d dilee_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql://dilee:dilee-test-db-2026@127.0.0.1:5432/dilee_test?schema=public
+      DATABASE_URL: postgresql://dilee:dilee-test-db-2026@127.0.0.1:5432/dilee_test?schema=public
+      API_BASE_URL: http://127.0.0.1:3001
+      API_INTERNAL_URL: http://127.0.0.1:3001
+      INITIAL_ADMIN_USERNAME: admin
+      INITIAL_ADMIN_PASSWORD: DileeAdmin2026Test
+      INITIAL_ADMIN_DISPLAY_NAME: Dilee Admin
+      AGENT_FAKE_DELAY_MS: "1500"
+      COOKIE_SECURE: "false"
+      PORT: "3001"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - run: npm run build --workspace=@dilee/api
+      - run: npm run db:test:prepare
+      - run: npx tsx apps/api/prisma/seed.ts
+      - name: Start API
+        run: |
+          node apps/api/dist/main.js > api.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/v1/health > /dev/null; then echo "API healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "API did not become healthy"; cat api.log; exit 1
+      - name: Integration tests (real PostgreSQL)
+        run: npm run test:integration
+      - name: HTTP contract tests
+        run: npm run test:api
+
+  ticket-agent-tests:
+    name: Ticket agent tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/ticket-agent
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/ticket-agent/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # 生产发版汇总任务。名称是部署引擎认的门禁名，改名必须同步改 impact-map.json。
+  # 必须 always()：否则上游失败时本任务被跳过，而「跳过」不会被当成失败。
+  gate:
+    name: Deploy gate (typecheck + unit + db + contract)
+    runs-on: ubuntu-latest
+    needs: [typecheck, api-tests, web-tests, web-build, db-contract-tests, ticket-agent-tests]
+    if: always()
+    steps:
+      - name: Require every deploy gate job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do
+            [ "$result" = "success" ] || exit 1
+          done
+
+  # 线上旧引擎自举兼容别名：只透传 gate 的真实结果，防止升级当轮旧引擎找不到老检查名。
+  gate-legacy-compat:
+    name: Fast gate (typecheck + unit, no database)
+    runs-on: ubuntu-latest
+    needs: [gate]
+    if: always()
+    steps:
+      - name: Forward deploy gate verdict
+        run: |
+          [ "${{ needs.gate.result }}" = "success" ] || exit 1
+
+  chain:
+    name: Browser E2E gate (Playwright)
+    runs-on: ubuntu-latest
+    needs: gate
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: dilee_test
+          POSTGRES_USER: dilee
+          POSTGRES_PASSWORD: dilee-test-db-2026
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dilee -d dilee_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql://dilee:dilee-test-db-2026@127.0.0.1:5432/dilee_test?schema=public
+      DATABASE_URL: postgresql://dilee:dilee-test-db-2026@127.0.0.1:5432/dilee_test?schema=public
+      API_BASE_URL: http://127.0.0.1:3001
+      API_INTERNAL_URL: http://127.0.0.1:3001
+      PLAYWRIGHT_BASE_URL: http://127.0.0.1:3000
+      INITIAL_ADMIN_USERNAME: admin
+      INITIAL_ADMIN_PASSWORD: DileeAdmin2026Test
+      INITIAL_ADMIN_DISPLAY_NAME: Dilee Admin
+      AGENT_FAKE_DELAY_MS: "1500"
+      COOKIE_SECURE: "false"
+      PORT: "3001"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - run: npm run build --workspace=@dilee/api
+      - run: npm run build --workspace=@dilee/web
+      - run: npx playwright install --with-deps chromium
+
+      - run: npm run db:test:prepare
+      - run: npx tsx apps/api/prisma/seed.ts
+
+      - name: Start API
+        run: |
+          node apps/api/dist/main.js > api.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/v1/health > /dev/null; then echo "API healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "API did not become healthy"; cat api.log; exit 1
+
+      - name: Start Web
+        run: |
+          mkdir -p apps/web/.next/standalone/apps/web/.next
+          cp -r apps/web/.next/static apps/web/.next/standalone/apps/web/.next/
+          cp -r apps/web/public apps/web/.next/standalone/apps/web/
+          PORT=3000 node apps/web/.next/standalone/apps/web/server.js > web.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/login > /dev/null; then echo "Web healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "Web did not become healthy"; cat web.log; exit 1
+
+      - name: Browser E2E tests
+        run: npm run test:e2e
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts
+          path: |
+            test-results/
+            docs/test/results/playwright-result.json
+            api.log
+            web.log
+          if-no-files-found: ignore
+          retention-days: 7

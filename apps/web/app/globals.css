@@ -1,0 +1,1258 @@
+:root {
+  color-scheme: light;
+  --background: #f5f7fa;
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --border: #dce2e9;
+  --text: #172033;
+  --text-muted: #647184;
+  --primary: #176b87;
+  --primary-foreground: #ffffff;
+  --success: #147d59;
+  --warning: #a56500;
+  --danger: #b42318;
+  --info: #2458a6;
+  --focus-ring: #56a8bf;
+  --radius: 6px;
+  --sidebar-width: 232px;
+  --topbar-height: 56px;
+  font-family: Arial, "Microsoft YaHei", sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--text); }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+.ui-button { display: inline-flex; height: 36px; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: var(--radius); padding: 0 12px; font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s, color .15s, opacity .15s; }
+.ui-button:disabled { cursor: not-allowed; opacity: .55; }
+.ui-button-primary { background: var(--primary); color: var(--primary-foreground); }
+.ui-button-primary:hover { filter: brightness(.94); }
+.ui-button-secondary { border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.ui-button-secondary:hover, .ui-button-ghost:hover { background: var(--surface-muted); }
+.ui-button-ghost { background: transparent; color: var(--text); }
+.ui-button-danger { background: var(--danger); color: white; }
+.ui-button-link { height: auto; padding: 0; background: transparent; color: var(--primary); text-decoration: underline; }
+.ui-button:focus-visible, .ui-dialog-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ui-button-sm { height: 32px; padding: 0 10px; font-size: 12px; }
+.ui-button-lg { height: 40px; padding: 0 20px; }
+.ui-button-icon { width: 36px; padding: 0; }
+.ui-input, .ui-select-trigger { display: flex; width: 100%; height: 38px; align-items: center; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 0 10px; font-size: 14px; outline: none; }
+.ui-input:focus, .ui-select-trigger:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgb(86 168 191 / 25%); }
+.ui-input:disabled, .ui-textarea:disabled { cursor: not-allowed; opacity: .6; }
+.ui-file-input { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 13px; }
+.ui-file-input::file-selector-button { margin-right: 10px; border: 0; border-right: 1px solid var(--border); background: var(--surface-muted); padding: 8px 10px; color: var(--text); cursor: pointer; }
+.ui-textarea { display: block; width: 100%; min-height: 84px; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); padding: 10px; font-size: 14px; outline: none; }
+.ui-textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgb(86 168 191 / 25%); }
+.ui-label { display: block; color: var(--text); font-size: 13px; font-weight: 600; }
+.ui-required { color: var(--danger); }
+.ui-form-item { display: grid; gap: 6px; }
+.ui-form-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ui-select-with-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.ui-select-add-button { flex: 0 0 auto; }
+.ui-form-label { font-size: 13px; }
+.ui-form-description, .ui-form-message { min-height: 16px; margin: 0; color: var(--text-muted); font-size: 12px; }
+.ui-form-message { color: var(--danger); }
+.ui-badge { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
+/*
+ * 「孤立」标记（2026-11-03）：销售单被删除后，下游单据仍在但父单已没了（见 components/data/orphan-badge.tsx）。
+ * 单号 + 徽章在同一格里横向排：单号可能很长（`.cell-ellipsis` 会给它省略号），
+ * 所以徽章不能跟着被压扁（flex-shrink: 0），否则「孤立」两个字会消失 —— 它是这一行的全部意义。
+ */
+.order-no-with-orphan { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.order-no-with-orphan-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.order-no-with-orphan .orphan-badge { flex-shrink: 0; }
+.ui-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); }
+.ui-card-header { display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); padding: 16px; }
+.ui-card-title { margin: 0; font-size: 14px; font-weight: 700; }
+.ui-card-content { padding: 16px; }
+.ui-dialog-header { display: flex; flex-direction: column; gap: 6px; padding-right: 24px; }
+.ui-dialog-title { margin: 0; color: var(--text); font-size: 18px; font-weight: 700; }
+.ui-dialog-description { margin: 0; color: var(--text-muted); font-size: 13px; }
+.ui-dialog-body { display: grid; gap: 14px; }
+.ui-dialog-body > div { display: grid; gap: 6px; }
+.ui-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.ui-dialog-overlay { position: fixed; inset: 0; z-index: 40; background: rgb(0 0 0 / 30%); }
+.ui-dialog-content, .ui-alert-dialog-content { position: fixed; left: 50%; top: 50%; z-index: 50; display: grid; width: min(80vw, 1280px); max-height: 80vh; overflow: auto; transform: translate(-50%, -50%); gap: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 20px; box-shadow: 0 18px 50px rgb(23 32 51 / 24%); }
+.ui-alert-dialog-content { width: min(80vw, 720px); }
+.ui-dialog-close { position: absolute; right: 12px; top: 12px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--radius); background: transparent; padding: 4px; color: var(--text-muted); cursor: pointer; }
+.ui-dialog-close:hover { background: var(--surface-muted); }
+.ui-select-content { z-index: 60; min-width: 128px; max-height: 280px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 4px; box-shadow: 0 12px 32px rgb(23 32 51 / 24%); }
+.ui-select-label { padding: 6px 8px; color: var(--text-muted); font-size: 12px; font-weight: 700; }
+.ui-select-item { position: relative; display: flex; min-height: 32px; align-items: center; cursor: pointer; border-radius: 4px; padding: 6px 8px 6px 32px; color: var(--text); font-size: 13px; outline: none; }
+.ui-select-item:hover, .ui-select-item:focus { background: var(--surface-muted); }
+.ui-select-item[data-disabled] { cursor: not-allowed; opacity: .5; }
+.ui-select-item-indicator { position: absolute; left: 8px; display: grid; width: 16px; place-items: center; }
+.ui-separator { flex-shrink: 0; background: var(--border); }
+.ui-separator-horizontal { width: 100%; height: 1px; }
+.ui-separator-vertical { width: 1px; height: 100%; }
+.ui-table-wrap { position: relative; width: 100%; overflow: auto; }
+.ui-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ui-table-header { border-bottom: 1px solid var(--border); }
+.ui-table-row { border-bottom: 1px solid var(--border); transition: background .15s; }
+.ui-table-row:hover { background: var(--surface-muted); }
+.ui-table-body .ui-table-row:last-child { border-bottom: 0; }
+.ui-table-head { height: 40px; padding: 0 12px; color: var(--text-muted); font-size: 12px; font-weight: 700; text-align: left; white-space: nowrap; }
+.ui-table-cell { padding: 12px; vertical-align: middle; white-space: nowrap; }
+.ui-toast-viewport { position: fixed; top: 16px; right: 16px; z-index: 100; display: grid; width: min(360px, calc(100vw - 32px)); gap: 8px; outline: none; }
+.ui-toast { position: relative; display: grid; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 16px 40px 16px 16px; box-shadow: 0 12px 32px rgb(23 32 51 / 24%); }
+.ui-toast-title { font-size: 14px; font-weight: 700; }
+.ui-toast-description { color: var(--text-muted); font-size: 13px; }
+.ui-toast-error { border-color: var(--danger); }
+.ui-toast-action { position: absolute; top: 12px; right: 12px; border: 0; background: transparent; color: var(--primary); font-size: 12px; }
+.ui-sheet-content { position: fixed; z-index: 50; display: grid; gap: 12px; border: 1px solid var(--border); background: var(--surface); padding: 18px; box-shadow: 0 18px 50px rgb(23 32 51 / 24%); }
+.ui-sheet-right { top: 0; right: 0; bottom: 0; width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.ui-sheet-left { top: 0; left: 0; bottom: 0; width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.ui-sheet-top { top: 0; left: 0; right: 0; }
+.ui-sheet-bottom { right: 0; bottom: 0; left: 0; }
+.ui-sheet-content { position: fixed; z-index: 50; display: grid; gap: 12px; border: 1px solid var(--border); background: var(--surface); padding: 18px; box-shadow: 0 18px 50px rgb(23 32 51 / 24%); }
+.ui-sheet-right { top: 0; right: 0; bottom: 0; width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.ui-sheet-left { top: 0; left: 0; bottom: 0; width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.ui-sheet-top { top: 0; left: 0; right: 0; }
+.ui-sheet-bottom { right: 0; bottom: 0; left: 0; }
+.app-shell { display: flex; min-height: 100vh; }
+.sidebar { width: var(--sidebar-width); flex: 0 0 var(--sidebar-width); border-right: 1px solid var(--border); background: var(--surface); padding: 18px 12px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 24px; }
+.brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; background: var(--primary); color: white; font-weight: 700; }
+.brand strong, .brand small { display: block; }
+.brand strong { font-size: 15px; }
+.brand small { color: var(--text-muted); font-size: 11px; margin-top: 3px; }
+.sidebar nav { display: grid; gap: 4px; }
+.nav-item { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 11px; border-radius: var(--radius); color: var(--text-muted); font-size: 14px; text-decoration: none; }
+.nav-item:hover, .nav-item-active { background: #e8f2f5; color: var(--primary); }
+.shell-main { min-width: 0; flex: 1; }
+.topbar { height: var(--topbar-height); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0 28px; }
+.environment-label { color: var(--warning); font-size: 12px; }
+.user-menu { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); }
+.user-dot { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; background: #e8f2f5; color: var(--primary); font-size: 12px; }
+.user-chevron { font-size: 18px; color: #95a0ae; }
+/* 内容区宽度：上限放大到 1920px。
+   原来卡在 1440px，于是**任何屏幕**上表格可用宽度都被压在 1376px（1440 − 左右各 32px 内边距），
+   财务的对账表（16~17 列）必然溢出、要左右拖。用户要求「一次性看全貌，不要左右拖动」——
+   把上限放到 1920px，1920 屏上可用宽度 1376 → 1624px（+248px），1600 屏能吃满可用宽度。
+   仍然留上限（而不是 max-width: none）：超宽屏上纯文本页的行长会失控。 */
+.content-area { max-width: 1920px; margin: 0 auto; padding: 28px 32px 48px; }
+.page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+.breadcrumb { color: var(--text-muted); font-size: 12px; margin-bottom: 10px; }
+.breadcrumb span { padding: 0 5px; color: #a7b0ba; }
+.page-header h1 { margin: 0; font-size: 24px; letter-spacing: 0; }
+.page-header p { margin: 7px 0 0; color: var(--text-muted); font-size: 13px; }
+.page-actions { display: flex; align-items: center; gap: 8px; }
+.action-row { display: flex; flex-wrap: wrap; gap: 4px; }
+/* 采购列表的操作控件不能折成两三行，否则表格首屏可见行数会随数据状态抖动。 */
+.purchase-table-actions { flex-wrap: nowrap; }
+.purchase-batch-actions { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; padding-bottom: 2px; }
+.purchase-item-block .action-row { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; padding-bottom: 2px; }
+/* 物料图片（用户 2026-09-24）：缩略图与藏在按钮后面的文件选择框。
+   原生的 `<input type=file>` 在各浏览器里长相、文案都不同，所以藏起来由「上传图片 / 换图」按钮去点它。 */
+.material-image-cell { display: flex; flex-direction: column; gap: 4px; }
+.material-image-input { display: none; }
+.material-thumb { border: 1px solid var(--border); border-radius: var(--radius); object-fit: cover; background: var(--surface-muted); }
+.material-thumb-empty { display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 12px; }
+/* 材料明细「填空或引用物料」的每一格（用户 2026-09-24）：文字在上，引用选择器 + 缩略图在下。 */
+.material-ref-field { display: flex; flex-direction: column; gap: 6px; }
+/* 材料明细末尾的「其它」自定义类目行（用户 2026-10-08「可以自行添加类目…允许用户增删改」）。
+   与上面 18 格同一块面板里的一个子块：一行一张小卡（类目 / 内容 / 引用 + 删除），
+   `panel-heading h3` 在这里补上与 h2 同一档的字号（全局只有 .document-groups 给 h3 定过样式）。 */
+.material-extra-block { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); }
+.material-extra-block .panel-heading { padding: 10px 0 0; border-bottom: none; }
+.material-extra-block .panel-heading h3 { margin: 0; font-size: 14px; }
+.material-extra-row { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; align-items: end; }
+/* 「同类目再加一款」（用户 2026-10-29「3 款伞头、2 款伞布」）：追加款挂在所属类目的格子里 ——
+   虚线框让它看起来是「这一类目下面的第 2、3 款」，而不是另一个类目。 */
+.material-ref-field .material-extra-row { border-style: dashed; margin-top: 2px; }
+.material-ref-field .material-extra-row label { font-size: 12px; color: var(--text-muted); }
+/* 校验错误块直接挂在 .panel 下（不属于某个 panel-body）：补一份与 .panel-body 一致的内边距。 */
+.material-extra-errors { margin: 0 16px 12px; }
+.material-extra-row label { display: flex; flex-direction: column; gap: 4px; }
+.contact-block { border-top: 1px solid var(--border); padding: 8px 0; }
+.feedback-state { min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-muted); text-align: center; }
+.feedback-state strong { color: var(--text); font-size: 14px; }
+.feedback-state p { max-width: 360px; margin: 0; font-size: 13px; }
+.feedback-error { color: var(--danger); }
+.demo-notice { margin-bottom: 16px; border-left: 3px solid var(--warning); background: #fff8e8; color: #77500c; padding: 10px 12px; font-size: 12px; }
+.spin { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.content-area > .panel { margin-bottom: 20px; }
+.content-area > .panel:last-of-type { margin-bottom: 0; }
+/* S6：页面根节点为了挂 data-testid="page-*" 多了一层 .page-root 包装（页面最外层原本是 Fragment），
+   这里补齐与 .content-area > .panel 相同的间距，保证视觉零变化。 */
+.page-root > .panel { margin-bottom: 20px; }
+.page-root > .panel:last-of-type { margin-bottom: 0; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding: 14px 16px; }
+.panel-heading h2 { margin: 0; font-size: 15px; }
+.panel-body { padding: 16px; }
+.panel-body p { margin: 0; color: var(--text-muted); font-size: 13px; }
+.form-grid { display: grid; gap: 14px; }
+.attachment-panel { margin-top: 16px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+/* 数据表格滚动条：全站统一为占位、始终可见的高对比样式（Chromium/Edge + Firefox）。
+   自定义 ::-webkit-scrollbar 会禁用 Win11 覆盖式滚动条的自动隐藏，保证拖动条始终可见。 */
+.table-wrap, .ui-table-wrap { scrollbar-width: auto; scrollbar-color: #8aa2b8 var(--surface-muted); }
+.table-wrap::-webkit-scrollbar, .ui-table-wrap::-webkit-scrollbar { height: 14px; width: 14px; -webkit-appearance: none; }
+.table-wrap::-webkit-scrollbar-track, .ui-table-wrap::-webkit-scrollbar-track { background: var(--surface-muted); border-top: 1px solid var(--border); }
+.table-wrap::-webkit-scrollbar-thumb, .ui-table-wrap::-webkit-scrollbar-thumb { background: #8aa2b8; border-radius: 7px; border: 3px solid var(--surface-muted); }
+.table-wrap::-webkit-scrollbar-thumb:hover, .ui-table-wrap::-webkit-scrollbar-thumb:hover { background: var(--primary); }
+.table-wrap::-webkit-scrollbar-corner, .ui-table-wrap::-webkit-scrollbar-corner { background: var(--surface-muted); }
+.table-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; color: var(--text-muted); font-size: 12px; }
+.table-pagination div { display: flex; gap: 6px; }
+.table-pagination button { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 6px 10px; color: var(--text); }
+.table-pagination button:disabled { cursor: not-allowed; opacity: .45; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+.data-table th { background: var(--surface-muted); color: var(--text-muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.data-table th, .data-table td { height: 44px; padding: 0 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.data-table tbody tr:last-child td { border-bottom: 0; }
+.data-table tbody tr:hover { background: #fbfcfd; }
+
+/* 财务页的表格：紧凑 + 允许换行，让「一屏看全一行」成为默认状态（不用左右拖）。
+   为什么单独给财务：财务表列最多（对账表 16~17 列、老报表 23 列、工资台账 19 列），是最容易溢出的地方；
+   其它模块的表格各自调过密度（领料单 11px、采购工作台的固定列宽等），不该被这里牵连。
+
+   做法与依据（用真实 Chromium + 本页 CSS 在 1366/1440/1600/1920 四个视口实测）：
+     ① 内容区上限 1440 → 1920px（见上面的 .content-area）：1920 屏可用宽度 1376 → 1624px；
+     ② 紧凑：内边距 14 → 8px、内容 13 → 12px、行高 44 → 38px，每列省约 12px；
+     ③ **表头与单元格都允许换行**（原来 th/td 都是 nowrap）。这一条是关键：
+        自动表格布局下，表格只有在「各列 min-content 之和」超过容器时才溢出；nowrap 让每个单元格的
+        min-content 等于它的完整文本宽度，「香港迪礼国际贸易有限公司」这种长客户名就把整列撑宽、
+        把整张表顶出容器。放开换行后，中文可逐字断行、min-content 只剩一个字，列宽回到由数据量决定。
+     ④ 金额不会被折断：money() 里金额与币种之间是**不换行空格**，数字本身也没有断行机会。
+   实测结果（改前 → 改后，溢出像素）：
+     应付对账 1366:227→0 / 1440:153→0；应收对账 1366:108→0 / 1440:34→0；
+     销售对账明细表（23 列）1366:624→0 / 1440:550→0 / 1600:390→0 / 1920:318→0；
+     工资台账（19 列）1366:455→0 / 1440:381→0 / 1600:221→0 / 1920:149→0。
+   代价：列被压窄时文本会折行（行变高），这是「不横向滚动」的必然取舍；表格能放下时不折行。 */
+.finance-page .data-table, .finance-page .ui-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+.finance-page .data-table th, .finance-page .ui-table-head { font-size: 12px; white-space: normal; line-height: 1.2; padding: 4px 8px; }
+.finance-page .data-table th, .finance-page .data-table td,
+.finance-page .ui-table-head, .finance-page .ui-table-cell { height: 38px; padding: 6px 8px; }
+.finance-page .data-table td, .finance-page .ui-table-cell { white-space: normal; overflow-wrap: anywhere; }
+/* 上面四条原来只写 `.finance-page .data-table`，而 DataTable 渲染出来的 `<table>` 带的是 `ui-table`
+   （`components/ui/table.tsx`）—— 也就是说这四条对财务的每一张 DataTable **一条都没生效**：
+   单元格仍是 `.ui-table-cell` 的 `padding: 12px` + `white-space: nowrap`，最小宽度等于整段文本宽度，
+   于是每张列多的表都溢出容器、底下出现横向滚动条。用户 2026-09-20 第 3 条
+   「确认应付的表单，还需要左右滑动。争取直接完整展示，不再需要左右滑动」说的就是它。
+   `.ui-table` 一并写上即恢复上面注释里实测过的行为（不改任何页面）。
+   刻意**不**把 `.ui-table-wrap` 的 `overflow` 改成 hidden：换行之后表本来就放得下、滚动条不会出现，
+   而万一某张表真的放不下（以后加了列），`hidden` 会让右侧的列彻底够不着 —— 那是把一个问题换成更糟的一个。 */
+/* 记账凭证页先这么做：显式固定列宽 + 超长省略 + 悬停看全文（用户 2026-09-20 第 6 条
+   「可以固定column宽度，超过的就省略显示，鼠标hover的时候再展示。保证一次性展示全部column」）。
+   固定布局下内容无法再把列撑宽 —— 这正是「一次性展示全部column」的实现方式；
+   与上面「放开换行」是两种取舍，各自用在自己合适的表上。
+
+   2026-09-27 把这三条从 `.finance-page` 前缀里**提出来变成通用规则**：
+   采购计划的 13 列表也要这一套，而页面私有规则等于让下一个模块再抄一遍 ——
+   抄出来的那份一旦与这份不一致，表现是「某个页面没省略」，查半天。
+   之所以只影响"自愿加入"的表：`data-table-fixed` 是 `DataTable` 在**有列给了 meta.width 时**
+   自己加上的类（components/data/data-table.tsx），没给宽度的表不受影响。
+   财务那四张表的原有行为由 `.finance-page` 那几条更具体的选择器保着，逻辑不变。 */
+.ui-table.data-table-fixed { table-layout: fixed; }
+.data-table-fixed .ui-table-head, .data-table-fixed .ui-table-cell { overflow: hidden; }
+/* 权重必须压过 `.finance-page .ui-table-cell { white-space: normal }`（(0,2,1)）：
+   写成 `.cell-ellipsis`（(0,1,0)）会**静默失效** —— 省略号永远不出现，而页面看起来只是「没省略」。
+   这个叠到 (0,4,1) 的选择器就是为了不依赖样式表先后顺序。 */
+.ui-table.data-table-fixed .ui-table-cell.cell-ellipsis,
+.ui-table.data-table-fixed .ui-table-head.cell-ellipsis { white-space: nowrap; text-overflow: ellipsis; }
+/* 财务页的表格**显式退出**上面那三条（2026-10-09）。
+   为什么需要这一段：2026-10-09 起 `DataTable` **一律**给 `<table>` 加 `data-table-fixed`
+   （components/data/data-table.tsx），于是财务页的表也会拿到「固定布局 + 超长省略」。
+   而财务页的口径不是这个 —— 用户 2026-09-16：「财务部分的表单，我希望能一次性在页面上展示全貌，
+   不需要左右拖动条来拖动」，当时的实测结论就是上面那四条（12px / 8px / 38px / **放开换行**）：
+   靠「内容逐字断行、min-content 只剩一个字」让 16~23 列的表在 1366~1920 四个视口**实测 0 溢出**。
+   两种口径冲突时以财务为准：金额与客户名**换行也要看得全**，而不是「省掉、hover 才看到」。
+   （金额尤其不能被省略：它是这一页存在的理由。）
+
+   选择器权重：(0,3,0) / (0,5,0)，压过 `data-table-fixed` 那三条的 (0,2,0) / (0,4,1) ——
+   不依赖样式表先后顺序（这个文件里依赖顺序的写法静默失效过一次，见上面 `.cell-ellipsis` 那段注释）。
+   `text-overflow: clip` 与 `overflow: visible` 是配套的：只把 `white-space` 改回 normal 的话，
+   `overflow: hidden` 仍在，长内容会被**无声裁掉**（没有省略号、也没有 title 的地方可看）。
+
+   ⚠️ 只管 `.finance-page` **里面**的表。弹窗 / Sheet 走 Radix Portal 挂到 `body`
+   （components/ui/dialog.tsx:13、components/ui/sheet.tsx:14），够不到 `.finance-page` ——
+   而财务模块有 9 张表在弹窗里（应付详情 3 张、导入错误 1 张、应收详情 2 张、工资详情 3 张），
+   它们退回 `padding: 12px + nowrap + 自动布局`、只能横向滚动，正是用户报的
+   「确认应付的表单，还需要左右滑动」的根因。这些表**要**被固定布局管住，所以不能一并豁免。
+   （2026-09-20 那次只修了「留在 .finance-page 里的表」，Portal 这条当时漏了；
+   现在由「一律固定布局」顺手补上。） */
+.finance-page .ui-table.data-table-fixed { table-layout: auto; }
+.finance-page .ui-table.data-table-fixed .ui-table-head,
+.finance-page .ui-table.data-table-fixed .ui-table-cell { overflow: visible; }
+.finance-page .ui-table.data-table-fixed .ui-table-head.cell-ellipsis,
+.finance-page .ui-table.data-table-fixed .ui-table-cell.cell-ellipsis { white-space: normal; text-overflow: clip; }
+/* 手写 `<table>` 的「固定列宽 + 超长省略 + 悬停全文」入口（2026-10-09）。
+   为什么需要它：`DataTable` 渲染的表（class `ui-table`）2026-10-09 起一律拿到 `data-table-fixed`，
+   但全站还有 20 张**手写**的表 —— 它们有的是 `.ui-table`（account-center、reorder 两张、仓库成品存量、
+   入库批次、销售细分、工艺单导出），有的是 `.data-table`（生产单入口、BOM 表、采购计划明细、合并付款）。
+   手写表加不了 `meta`，所以给它一个显式的类 `.table-bounded`：加上它就等于拿到 DataTable 那三条。
+   用法（写表的人三件事一起做，缺一不可）：
+     ① `<table className="... table-bounded">`；
+     ② 每列给宽度（`<th style={{ width: "12%" }}>` 或 CSS，总和 100%）—— fixed 布局下没给宽度的列会被均分；
+     ③ 长文本格加 `className="cell-ellipsis"` + `title={全文}`（手写表没有 DataTable 那套自动 title）。
+   ⚠️ 不要把它加到「可编辑网格 / 打印单据」上（领料单编辑表、日报录入表、工资台账、跨行转账单、凭证纸）：
+   那些格子装的是输入控件，`nowrap + overflow: hidden` 会把控件裁掉 —— 它们各自已经有一整套列宽规则，
+   判断口径见 docs/design/table-column-width-audit-2026-10-09.md 第 6 节。
+   （`.data-table` 的 th/td 本来就是 `white-space: nowrap`，这里只补 `overflow` 与 `text-overflow`。） */
+.ui-table.table-bounded, .data-table.table-bounded { table-layout: fixed; }
+.ui-table.table-bounded .ui-table-head, .ui-table.table-bounded .ui-table-cell,
+.data-table.table-bounded th, .data-table.table-bounded td { overflow: hidden; }
+.ui-table.table-bounded .ui-table-head.cell-ellipsis, .ui-table.table-bounded .ui-table-cell.cell-ellipsis,
+.data-table.table-bounded th.cell-ellipsis, .data-table.table-bounded td.cell-ellipsis { white-space: nowrap; text-overflow: ellipsis; }
+/* 工资台账用的是 .ui-table（不是 .data-table），同样收内边距并放开换行。 */
+.finance-page .payroll-sheet-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+.finance-page .payroll-sheet-table .ui-table-head { padding: 4px 8px; white-space: normal; line-height: 1.2; }
+.finance-page .payroll-sheet-table .ui-table-cell { padding: 6px 8px; white-space: normal; }
+.filter-bar { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.filter-bar label { display: grid; gap: 5px; color: var(--text-muted); font-size: 12px; }
+.filter-input { height: 36px; min-width: 180px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 0 10px; color: var(--text); }
+.filter-input:focus { outline: 2px solid #b8dce6; border-color: var(--primary); }
+.status-success { color: var(--success); background: #eaf7f1; border-color: #b9e6d2; }
+.status-warning { color: var(--warning); background: #fff6df; border-color: #f0d69b; }
+.status-danger { color: var(--danger); background: #fff0ef; border-color: #f2c4c0; }
+.status-info { color: var(--info); background: #eef4ff; border-color: #cbdaf8; }
+.workbench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); align-items: start; gap: 20px; }
+.workbench-grid > .panel { min-width: 0; }
+.progress-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.module-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+.module-summary-card { display: grid; align-content: start; gap: 10px; min-height: 116px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-muted); padding: 16px; }
+.module-summary-card strong { color: var(--text); font-size: 14px; line-height: 1.4; }
+.module-summary-card span { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.module-summary-card .ui-badge { justify-self: start; }
+.module-summary-card { color: inherit; text-decoration: none; transition: border-color .15s, background .15s, transform .15s; }
+.module-summary-card:hover { border-color: var(--focus-ring); background: #f2fbfd; transform: translateY(-1px); }
+.workbench-blockers { display: grid; gap: 5px; min-width: 170px; white-space: normal; }
+.workbench-blocker { color: var(--danger); font-size: 12px; line-height: 1.4; }
+/* 首页任务提醒（T-0020）：默认收起，只显示条数；展开后每行一张紧凑任务卡。
+   逾期/临近到期用左侧色条 + 到期文字双重标记，不只靠颜色传达状态。 */
+.task-reminders .panel-heading { gap: 12px; }
+.task-reminders .panel-heading h2 { display: flex; align-items: center; gap: 8px; }
+.task-reminders .panel-heading .panel-note { margin-left: auto; }
+.task-reminder-count { display: inline-flex; min-width: 24px; height: 22px; align-items: center; justify-content: center; padding: 0 7px; border-radius: 999px; background: var(--surface-muted); color: var(--text); font-size: 12px; font-weight: 700; }
+.task-reminder-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.task-reminder-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; border: 1px solid var(--border); border-left: 3px solid transparent; border-radius: var(--radius); padding: 10px 12px; background: var(--surface); }
+.task-reminder-item.is-overdue { border-left-color: var(--danger); }
+.task-reminder-item.is-due_soon { border-left-color: var(--warning); }
+.task-reminder-priority { display: inline-flex; height: 22px; align-items: center; justify-content: center; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.task-reminder-priority.is-urgent { color: var(--danger); background: #fff0ef; border-color: #f2c4c0; }
+.task-reminder-priority.is-normal { color: var(--text-muted); background: var(--surface-muted); }
+.task-reminder-main { display: grid; gap: 3px; min-width: 0; }
+.task-reminder-title { overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; text-decoration: none; white-space: nowrap; }
+.task-reminder-title:hover { color: var(--primary); text-decoration: underline; }
+.task-reminder-meta { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.task-reminder-due { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.task-reminder-due.is-danger { color: var(--danger); }
+.task-reminder-due.is-warning { color: var(--warning); }
+.task-reminder-due.is-neutral { color: var(--text-muted); }
+.task-reminder-actions { display: flex; align-items: center; gap: 4px; }
+.task-reminder-error { margin: 0 0 10px; padding: 8px 10px; border: 1px solid currentColor; border-radius: var(--radius); font-size: 12px; }
+@media (max-width: 720px) {
+  .task-reminders .panel-heading { flex-wrap: wrap; }
+  .task-reminders .panel-heading .panel-note { margin-left: 0; }
+  .task-reminder-item { grid-template-columns: auto minmax(0, 1fr); }
+  .task-reminder-due { grid-column: 2; }
+  .task-reminder-actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
+.production-order-table { grid-column: 1 / -1; }
+.production-order-table .data-table td:last-child { white-space: normal; min-width: 150px; }
+.form-grid > form { display: grid; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.form-grid > form:last-of-type { border-bottom: 0; }
+.progress-warning { display: flex; flex-direction: column; gap: 3px; border: 1px solid currentColor; border-radius: var(--radius); padding: 9px 10px; margin-bottom: 8px; font-size: 12px; }
+.progress-warning span { color: var(--text); }
+.progress-capability { margin-top: 12px !important; color: var(--warning) !important; }
+.audit-timeline { display: grid; gap: 10px; list-style: none; padding: 0; margin: 0; }
+.audit-timeline li { display: grid; grid-template-columns: minmax(180px, 1fr) auto; gap: 4px 14px; border-bottom: 1px solid var(--border); padding: 9px 0; font-size: 13px; }
+.audit-timeline li:last-child { border-bottom: 0; }
+.audit-timeline time, .audit-timeline small { color: var(--text-muted); }
+.audit-timeline small { grid-column: 1 / -1; }
+@media (max-width: 900px) { .progress-detail-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .content-area { padding: 20px 16px 36px; } .page-header { flex-direction: column; gap: 14px; } .page-actions { flex-wrap: wrap; } .filter-bar { align-items: stretch; } .filter-bar > * { min-width: min(100%, 220px); } .inventory-impact-metrics { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); } .inventory-impact-metrics div:last-child { grid-column: 1 / -1; } }
+.module-placeholder-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 16px; }
+.module-note { margin-top: 14px !important; color: var(--warning) !important; }
+.back-workbench { display: inline-block; margin-top: 18px; color: var(--primary); font-size: 13px; text-decoration: none; }
+.table-panel .panel-body { padding: 0; }
+.table-panel .data-table { border: 0; }
+.panel-note { color: var(--text-muted); font-size: 12px; }
+.login-page { min-height: 100vh; display: grid; place-items: center; background: var(--background); }
+.login-panel { width: min(420px, calc(100vw - 32px)); padding: 28px; display: grid; gap: 16px; }
+.login-panel h1 { margin: 0; font-size: 22px; }
+.login-panel label { display: grid; gap: 6px; font-size: 13px; color: var(--text-muted); }
+.login-panel input { height: 38px; border: 1px solid var(--border); border-radius: var(--radius); padding: 0 10px; color: var(--text); background: var(--surface); }
+.module-stat { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-muted); font-size: 13px; }
+.module-stat strong { color: var(--text); font-size: 20px; }
+.detail-list { display: grid; gap: 7px; margin-top: 12px; }
+.detail-list p { margin: 0; padding: 7px 0; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 13px; line-height: 1.45; }
+.detail-list p:last-child { border-bottom: 0; }
+.panel h3 { margin: 0; padding: 12px 0 8px; font-size: 13px; }
+/* 子栏目标题 + 收纳开关（确认应付的「付款」）。按钮放在 h3 **外面**：塞进标题里会让
+   <h3> 的可访问名变成「付款 收起」，按标题定位面板的测试与脚本都会失准。 */
+.subsection-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 8px; }
+.subsection-heading h3 { padding: 0; }
+.production-subflows { display: grid; gap: 24px; margin-top: 24px; }
+.daily-report-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 16px; }
+.daily-report-summary > span { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-muted); }
+.daily-report-summary small { color: var(--text-muted); font-size: 12px; }
+.daily-report-summary strong { color: currentColor; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.inventory-impact-dialog { width: min(760px, calc(100vw - 32px)); }
+.inventory-impact-list { display: grid; gap: 10px; }
+.inventory-impact-item { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-muted); padding: 14px; }
+.inventory-impact-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-size: 13px; }
+.inventory-impact-title strong { color: var(--text); }
+.inventory-impact-risk, .inventory-impact-safe { flex: 0 0 auto; border-radius: 999px; padding: 3px 8px; font-size: 12px; font-weight: 600; }
+.inventory-impact-risk { background: #fff0ef; color: var(--danger); }
+.inventory-impact-safe { background: #eaf7f1; color: var(--success); }
+.inventory-impact-metrics { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 12px; }
+.inventory-impact-metrics div { display: grid; gap: 4px; min-width: 0; }
+.inventory-impact-metrics span { color: var(--text-muted); font-size: 12px; }
+.inventory-impact-metrics strong { color: var(--text); font-size: 16px; font-weight: 700; }
+.inventory-impact-arrow { color: var(--primary) !important; font-size: 20px !important; font-weight: 700; }
+.ui-sheet-content { left: 50%; top: 50%; right: auto; bottom: auto; width: min(80vw, 1280px); max-height: min(80vh, calc(100vh - 40px)); overflow-y: auto; transform: translate(-50%, -50%); border-radius: var(--radius); }
+.material-issue-sheet { left: 0; top: 0; width: 100vw; max-width: none; height: 100vh; max-height: 100vh; transform: none; border-radius: 0; align-content: start; grid-template-rows: max-content max-content; }
+.material-issue-sheet .detail-list { display: block; margin-top: 8px; }
+.material-issue-sheet .detail-list > label { display: grid; gap: 6px; margin-bottom: 12px; }
+.material-issue-sheet .table-wrap,
+.material-issue-sheet .ui-table-wrap { overflow-x: auto; }
+/* 明细列较多（领料单 13 列），必须给出最小宽度，否则 fixed 布局会把表压死在容器里、没有横向滚动条 */
+.material-issue-sheet .data-table { width: 100%; min-width: 1180px; table-layout: fixed; font-size: 11px; }
+/* 补料单只有 4 列，不需要那么宽 */
+.material-issue-sheet.material-replenishment-sheet .data-table { min-width: 720px; }
+.material-issue-sheet .data-table th,
+.material-issue-sheet .data-table td { height: auto; min-width: 0; padding: 5px 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.material-issue-sheet .data-table th { font-size: 11px; }
+.material-issue-sheet .data-table .ui-table-head,
+.material-issue-sheet .data-table .ui-table-cell { white-space: normal; }
+.material-issue-sheet .data-table th:nth-child(1),
+.material-issue-sheet .data-table td:nth-child(1) { width: 24%; }
+.material-issue-sheet .data-table th:nth-child(2),
+.material-issue-sheet .data-table td:nth-child(2) { width: 8%; }
+.material-issue-sheet .data-table th:nth-child(even),
+.material-issue-sheet .data-table td:nth-child(even):not(.status-success):not(.status-danger) { background: #f5f9fb; }
+.material-issue-sheet .ui-dialog-close { z-index: 10; pointer-events: auto; }
+.ui-sheet-right, .ui-sheet-left, .ui-sheet-top, .ui-sheet-bottom { left: 50%; top: 50%; right: auto; bottom: auto; width: min(80vw, 1280px); max-height: min(80vh, calc(100vh - 40px)); transform: translate(-50%, -50%); }
+.ui-sheet-content .detail-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; margin-top: 8px; }
+.ui-sheet-content .detail-list p { min-height: 42px; padding: 10px 0; }
+.ui-sheet-content .detail-list p:last-child { grid-column: 1 / -1; }
+.ui-sheet-content .table-wrap { margin-top: 8px; }
+.stock-ok { color: #15803d; font-weight: 700; }
+.stock-low { color: #dc2626; font-weight: 700; }
+.ui-sheet-content .detail-list > .table-wrap { grid-column: 1 / -1; width: 100%; }
+@media (max-width: 720px) { .ui-dialog-content, .ui-alert-dialog-content, .ui-sheet-content, .ui-sheet-right, .ui-sheet-left, .ui-sheet-top, .ui-sheet-bottom { width: calc(100vw - 24px); max-height: calc(100vh - 24px); } .ui-sheet-content .detail-list { grid-template-columns: 1fr; gap: 0; } .ui-sheet-content .detail-list p:last-child { grid-column: auto; } }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.code-block { overflow: auto; margin: 12px 0 0; padding: 12px; border-radius: var(--radius); background: #172033; color: #e8eef5; font-size: 12px; }
+.status-error { color: var(--danger); }
+
+.ui-sheet-content.purchase-batch-workspace { left: 0; top: 0; right: auto; bottom: auto; width: 100vw; max-width: none; height: 100vh; max-height: 100vh; transform: none; border-radius: 0; align-content: start; grid-template-rows: max-content max-content; }
+.purchase-batch-workspace .table-wrap,
+.purchase-batch-workspace .ui-table-wrap { overflow-x: auto; }
+.purchase-batch-workspace .detail-list { align-content: start; grid-auto-rows: max-content; }
+/* 采购明细物料名统一截断显示：长品名不再撑高单元格，完整名称通过 title 悬浮查看。 */
+.material-name-cell { display: block; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 采购工作区行内下拉：选择值过长时省略号收窄，避免整行变高。 */
+.purchase-workspace .data-table .ui-select-trigger { max-width: 100%; }
+.purchase-workspace .data-table .ui-select-trigger > span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 采购单详情“到货批次”分块时间线。 */
+.purchase-item-blocks { display: grid; gap: 14px; }
+.purchase-item-block { border: 1px solid #dbe4ec; border-radius: var(--radius); padding: 12px; background: #fff; }
+.purchase-item-block-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-bottom: 8px; font-size: 13px; color: #33424f; }
+.purchase-item-block-header .material-name-cell { font-weight: 600; }
+.purchase-item-block .ui-table th,
+.purchase-item-block .ui-table td { white-space: nowrap; }
+.purchase-item-block .batch-empty { color: #8a97a3; }
+.purchase-item-block .batch-date { color: #8a97a3; }
+.batch-badges { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+.batch-badge-pass { display: inline-flex; align-items: center; gap: 2px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #dcfce7; color: #166534; }
+.batch-badge-cond { display: inline-flex; align-items: center; gap: 2px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #fef9c3; color: #854d0e; }
+.batch-badge-fail { display: inline-flex; align-items: center; gap: 2px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #fee2e2; color: #991b1b; }
+.filter-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+.filter-tabs > .panel-note { margin-left: auto; color: #8a97a3; font-size: 12px; }
+.status-label { font-size: 12px; color: #5a6b7a; }
+.status-label.status-success { color: #166534; font-weight: 600; }
+
+.batch-table tbody tr:nth-child(even) td { background: #f8fafb; }
+.batch-table tbody tr:nth-child(odd) td { background: #fff; }
+.cell-material { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header-chip { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; background: #eef2f7; color: #33424f; white-space: nowrap; }
+.header-chip-material { background: #e0e7ff; color: #3730a3; font-weight: 600; }
+.order-info-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+
+.material-issue-sheet .detail-list { display: block; }
+.material-issue-sheet .detail-list > label { display: grid; }
+
+/* Keep the material issue workspace wider than the generic sheet presets. */
+.ui-sheet-content.material-issue-sheet {
+  left: 0;
+  top: 0;
+  right: auto;
+  bottom: auto;
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: 100vh;
+  transform: none;
+  border-radius: 0;
+}
+
+.ui-searchable-select { position: relative; width: 100%; }.ui-searchable-select-searchbox { position: relative; }
+.ui-searchable-select-searchbox .ui-input { padding-right: 32px; }
+.ui-searchable-select-search-icon { position: absolute; right: 10px; top: 12px; color: var(--text-muted); pointer-events: none; }
+.ui-searchable-select-popover { position: absolute; left: 0; right: 0; z-index: 70; max-height: 288px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: 0 12px 32px rgb(23 32 51 / 24%); padding: 4px; }
+.ui-searchable-select-popover-down { top: calc(100% + 4px); }
+.ui-searchable-select-popover-up { bottom: calc(100% + 4px); }
+.ui-searchable-select-list { max-height: 280px; overflow-y: auto; }
+.ui-searchable-select-option[data-active="true"] { background: var(--surface-muted); }
+/* 选项文字**换行**（用户 2026-09-30：「如果页面不够展示，那就换行，而不是超出页面显示范围」）。
+   引用下拉的 label 是「编码 / 名称 规格 颜色」四段拼起来的，长物料名在固定宽度的弹层里放不下：
+   弹层是 `left: 0; right: 0; overflow: auto`，而选项文字默认是 flex 项（最小宽度 = min-content），
+   于是它既不换行也不收缩 —— 结果是弹层横向滚动，那行字被切在可视范围之外。
+   `min-width: 0` 让它能收缩、`overflow-wrap: anywhere` 让没有空格的编码/长英文也有断点
+   （中文本来就能逐字断行）。弹层高度仍由上面的 `max-height` 封顶，只是每项可能占两行。 */
+.ui-searchable-select-option-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.ui-searchable-select-trigger { justify-content: space-between; text-align: left; }
+.ui-searchable-select-trigger-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-searchable-select-chevron { flex: 0 0 auto; color: var(--text-muted); }
+.ui-searchable-select-placeholder { color: var(--text-muted); }
+
+/* 货号输入框（components/sales/item-no-input.tsx）：一个可自由输入的框 + 既有货号建议。
+   与 searchable-select 的区别是它**允许输入系统里还没有的值**，所以样式按「输入框 + 下拉」写，
+   不套用 select 的 trigger 外观。 */
+.ui-item-no { position: relative; width: 100%; }
+.ui-item-no-popover { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 70; max-height: 288px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: 0 12px 32px rgb(23 32 51 / 24%); padding: 4px; }
+.ui-item-no-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ui-item-no-option:hover, .ui-item-no-option[data-active="true"] { background: var(--surface-muted); }
+.ui-item-no-option small { color: var(--text-muted); flex: 0 0 auto; }
+.ui-item-no-empty { padding: 8px 10px; color: var(--text-muted); }
+
+/* 返单来源横幅（components/sales/sales-order-editor.tsx）：
+   说明「这张单从哪来、哪几格必须重填」。 */
+.reorder-banner { display: grid; gap: 6px; }
+.reorder-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.reorder-banner-head a { color: var(--accent); text-decoration: underline; }
+.reorder-must-fill { margin-left: 4px; color: var(--warning, #b45309); font-size: 12px; }
+
+/* Excel 补录的核对横幅（components/sales/sales-order-editor.tsx 的 ImportBanner）：
+   一张单读进来会有四五十条"认出了什么"，只有折叠区里铺开才不挤掉下面的表单。 */
+.import-banner { display: grid; gap: 8px; }
+.import-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.import-banner summary { cursor: pointer; color: var(--accent); }
+.import-fact-list { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 2px; max-height: 260px; overflow: auto; }
+.import-fact-list code { color: var(--text-muted); margin-right: 6px; }
+
+/* 返单与总结的单据分组（components/reorder/document-groups.tsx）：17 组纵向排开，组间留出间距。 */
+.document-groups { display: grid; gap: 12px; }
+.document-groups .panel-heading h3 { margin: 0; font-size: 14px; }
+
+.ui-multi-select { display: grid; gap: 6px; }
+.ui-multi-select-searchbox { position: relative; }
+.ui-multi-select-searchbox .ui-input { padding-right: 32px; }
+.ui-multi-select-search-icon { position: absolute; right: 10px; top: 12px; color: var(--text-muted); pointer-events: none; }
+.ui-multi-select-list { display: grid; gap: 2px; max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 4px; }
+.ui-multi-select-option { display: flex; min-height: 32px; align-items: center; gap: 8px; border-radius: 4px; padding: 4px 8px; color: var(--text); font-size: 13px; cursor: pointer; }
+.ui-multi-select-option:hover { background: var(--surface-muted); }
+.ui-multi-select-option[data-disabled="true"] { cursor: not-allowed; opacity: .55; }
+.ui-multi-select-option[data-disabled="true"]:hover { background: transparent; }
+.ui-multi-select-checkbox { flex: 0 0 auto; width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+.ui-multi-select-option-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-multi-select-hint { margin-left: auto; flex: 0 0 auto; color: var(--text-muted); font-size: 12px; }
+.ui-multi-select-count { margin: 0; color: var(--text-muted); font-size: 12px; }
+
+/* 领料单/补料单全屏编辑页：列多且物料名很长，必须给关键列固定宽度、单行省略，
+   否则在窄容器里 Select 文案会与相邻单元格互相覆盖（历史 Sheet 版本就是这样）。
+   min-width 按列数取：领料单 14 列（2026-10-29 加入单位与配料/已领/余下三个数量列后
+   由 13 列变 14 列），补料单 10 列，取领料单的宽度。 */
+.material-slip-editor .table-wrap { overflow-x: auto; }
+.material-slip-editor .data-table { width: 100%; min-width: 1260px; table-layout: auto; }
+.material-slip-editor .data-table th,
+.material-slip-editor .data-table td { height: auto; max-width: 240px; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.material-slip-editor .slip-col-material { min-width: 260px; max-width: 300px; }
+.material-slip-editor .slip-col-qty { width: 120px; }
+.material-slip-editor .slip-col-qty input { width: 108px; }
+.material-slip-editor .slip-col-remark { width: 200px; }
+.material-slip-editor .slip-col-action { width: 80px; }
+/* Select 触发按钮必须能被压缩，长物料名只在自己的单元格里省略，不与邻列重叠。
+   （同 .purchase-workspace 的既有做法：Radix 的 SelectValue 渲染成无类名 span，直接约束子 span。） */
+.material-slip-editor .slip-col-material .ui-select-trigger { width: 100%; min-width: 0; }
+.material-slip-editor .slip-col-material .ui-select-trigger > span { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ui-multi-select-empty { margin: 0; padding: 8px; color: var(--text-muted); font-size: 13px; }
+
+/* ---------------------------------------------- 采购单草稿工作区（2026-09-17 列宽重排）
+   这一页的 Sheet 复用了 `.material-issue-sheet`（借用它的全屏版式），于是也继承了原本写给
+   「领料单」的列宽规则：`.material-issue-sheet .data-table td:nth-child(1) { width: 24% }`、
+   `nth-child(2) { width: 8% }`。在 `table-layout: fixed` 下那两条是硬约束 ——
+   行首复选框列被撑到 24%（1920px 屏上约 460px，「勾选框太宽」的真正原因），
+   名称列反被压到 8%（约 154px），型号与预计到货各分到 8.5%。
+
+   所以列宽必须逐列显式覆盖。选择器故意叠到 (0,4,0) 的权重
+   （`.purchase-workspace.material-issue-sheet .data-table .draft-col-*`），
+   压过 `.material-issue-sheet .data-table td:nth-child(1)` 的 (0,3,1)：
+   同分的话谁生效取决于样式表里的先后顺序，以后挪一下就会静默退回 24%。 */
+.purchase-workspace.material-issue-sheet .data-table .draft-col-select { width: 36px; text-align: center; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-material { width: 19%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-model { width: 12%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-order { width: 11%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-qty { width: 7%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-stock { width: 9%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-unit { width: 6%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-price { width: 7%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-supplier { width: 13%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-expected { width: 10%; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-action { width: 60px; text-align: center; }
+.purchase-workspace.material-issue-sheet .data-table .draft-col-select input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+/* 操作列只有一个图标按钮：默认内边距会把 60px 挤爆，压掉它。 */
+.purchase-workspace.material-issue-sheet .data-table .draft-col-action .ui-button { padding: 0; }
+
+/* ---------------------------------------------- 采购计划的明细表（2026-09-27 起 13 列，2026-09-30 加「行总价」成 14 列）
+   用户原话：「表单要保证一次性展示所有column。可以限制每个column的宽度，如果超出就省略。
+   鼠标hover的时候再展示全部文本。」
+
+   这一页的 Sheet 同样复用 `.material-issue-sheet`，所以先把它的两条硬约束顶掉：
+     · `.material-issue-sheet .data-table { min-width: 1180px }` —— 那会让 14 列的表格
+       在 1366px 屏上横向滚动，而用户要的正是「不横滑」；
+     · 上面那条 `nth-child(1) { width: 24% }`（领料单的口径）—— 与 `.draft-col-*` 同一个坑。
+   选择器叠到 (0,3,0) / (0,4,0)，压过 `.material-issue-sheet .data-table`(0,2,0)
+   与 `td:nth-child(1)`(0,3,1)：同分的话谁生效取决于样式表顺序，挪一下就会静默退回。 */
+.purchase-plan-sheet.material-issue-sheet .data-table { min-width: 0; table-layout: fixed; font-size: 12px; }
+/* 采购计划是高频逐行录入表：顶部只读信息不应把明细表挤到首屏只剩一行。
+   让信息区横向收纳，并把表格变成独立滚动区，首屏始终保留多行编辑空间。 */
+.purchase-plan-sheet .detail-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 12px; }
+.purchase-plan-sheet .detail-list > label { min-width: 0; margin-bottom: 0; }
+.purchase-plan-sheet .detail-list > label .ui-input { min-width: 0; }
+.purchase-plan-sheet .table-wrap { min-height: 300px; max-height: min(52vh, 560px); overflow: auto; }
+/* 2026-09-30 用户：「采购物料那个表单高度太小了，可以高度大一点，这样视图更方便」。
+   这一页 14 列挤在一屏里，原来行内边距 4px + 控件 30px，扫一行要贴着屏幕看。
+   行高由**内边距 + 控件高度**决定（表格没有写死 height）：4px/30px → 8px/34px，
+   表头与单元格同时抬高。列宽的总和仍然是 100%（见下面那一组），所以调高不会带来横向滚动。 */
+.purchase-plan-sheet.material-issue-sheet .data-table th,
+.purchase-plan-sheet.material-issue-sheet .data-table td { padding: 8px 6px; }
+/* **14** 列宽度的总和必须是 100%：加起来超过 100 就会把表撑出容器（横滑就是这么来的）。
+   只用省略号 + 原生 title 看全文的列（地址/联系人/行总价）可以让一点宽度出来，
+   宽一点的列留给可编辑的下拉与输入。2026-09-30 加「行总价」那一列（用户：「添加价格字段，单价，总价」）：
+   从型号/下单状态/采购量/库存/单价/地址/联系人各让出 1 个点，正好给到新列 7 个点，总和仍是 100%。 */
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-select { width: 3%; text-align: center; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-material { width: 11%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-model { width: 7%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-order { width: 8%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-qty { width: 6%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-stock { width: 6%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-unit { width: 5%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-price { width: 6%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-amount { width: 7%; text-align: right; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-supplier { width: 11%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-address { width: 11%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-contact { width: 8%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-expected { width: 7%; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-action { width: 4%; text-align: center; }
+/* 计划合计（表下方那一行）：按币种分列，一行放不下就换行，不横滑。 */
+.plan-total { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
+.plan-total strong { color: var(--text); font-size: 14px; }
+/* 只读文本列：超长省略、悬停用原生 title 看全文（口径 5 里"能做到 hover 看全文"的那一半）。
+   注意这是**手写的 `<table>`**，单元格不是 `.ui-table-cell`，所以上面那套
+   `data-table-fixed` 规则管不到它 —— 必须在这里自己写一遍。 */
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-cell-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 可编辑单元格里的输入控件要能被压缩（`table-layout: fixed` 下不压缩就会溢出到邻列）。
+   下拉的 `SelectValue` 渲染成无类名 span，同样要约束，否则长供应商名会把列撑开。 */
+.purchase-plan-sheet.material-issue-sheet .data-table .ui-input,
+.purchase-plan-sheet.material-issue-sheet .data-table .ui-select-trigger { width: 100%; min-width: 0; height: 34px; padding: 0 6px; font-size: 12px; }
+.purchase-plan-sheet.material-issue-sheet .data-table .ui-select-trigger > span { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「单价是从 BOM 参考单价预填来的」那一格（2026-10-08 第二轮）：浅黄底标出来源。
+   这一列只有 6% 宽、塞不下文字标签，所以完整说明放在 input 的 title 与表上方的面板说明里
+   （`.plan-price-from-bom` 选择器叠到 (0,5,0)，压过上面那条控件样式）。 */
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-price-from-bom .ui-input { background: #fff8e8; border-color: #f0d69b; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-select input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+.purchase-plan-sheet.material-issue-sheet .data-table .plan-col-action .ui-button { padding: 0; }
+@media (max-width: 900px) {
+  .purchase-plan-sheet .detail-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .purchase-plan-sheet .detail-list { grid-template-columns: 1fr; }
+}
+/* 计划列表（只读汇总）也是 13 列以内，同样不横滑；列宽交给 DataTable 的 meta.width。 */
+.purchase-plan-list .data-table-fixed { font-size: 12px; }
+
+/* 「下单状态」列的配色：未下单走 .panel-note，已下单走 .status-success。 */
+.bom-order-draft { color: #5a6b7a; }
+.bom-order-partial { color: #854d0e; font-weight: 600; }
+
+/* BOM 外新增原因 / 修改原因：满宽输入框，跟着按钮排在按钮行里要给它一个下限宽度。 */
+.purchase-workspace .purchase-edit-reason { display: grid; min-width: 320px; }
+
+/* 按供应商收束的分组预览。 */
+.draft-split-list { margin: 6px 0; padding-left: 18px; color: var(--text-muted); font-size: 13px; }
+
+/* ------------------------------------------------------------------ 财务模块重构（2026-09-14）
+   一级页 4 个板块入口、二级页子栏目条、双击行详情弹窗。
+   命名前缀 finance-/board-/detail- 只服务财务模块，避免影响其它页面的既有类。 */
+.board-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); padding: 4px; }
+.board-card { display: grid; gap: 8px; align-content: start; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 18px; color: var(--text); text-decoration: none; transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease; }
+.board-card:hover { border-color: var(--primary); box-shadow: 0 8px 24px rgb(23 32 51 / 12%); transform: translateY(-1px); }
+.board-card h2 { margin: 0; font-size: 16px; }
+.board-card p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
+.board-enter { align-self: end; color: var(--primary); font-size: 13px; font-weight: 600; }
+
+.finance-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.finance-tab { display: grid; gap: 4px; min-width: 200px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 10px 14px; color: var(--text); text-decoration: none; }
+.finance-tab strong { font-size: 14px; }
+.finance-tab span { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.finance-tab-active { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+
+.table-row-clickable { cursor: pointer; }
+.table-row-clickable:hover { background: var(--surface-muted); }
+
+.record-detail-dialog { width: min(88vw, 1080px); }
+.detail-grid { display: grid; gap: 10px 18px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin: 0; }
+.detail-item { display: grid; gap: 2px; min-width: 0; }
+.detail-item dt { color: var(--text-muted); font-size: 12px; }
+.detail-item dd { margin: 0; font-size: 13px; word-break: break-word; }
+.detail-item-wide { grid-column: 1 / -1; }
+.detail-section { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.detail-section h3 { margin: 0; font-size: 14px; }
+
+/* 应付流转看板（payable-workspace）：四步链路的当前数量 + 入口，卡住的那一步高亮。 */
+.flow-steps { display: grid; gap: 8px; margin: 0; padding-left: 0; list-style: none; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.flow-steps li { display: grid; gap: 4px; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: var(--surface); }
+.flow-steps li strong { font-size: 14px; }
+.flow-steps li span { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.flow-steps li a { color: var(--primary); font-size: 12px; font-weight: 600; text-decoration: none; }
+.flow-step-active { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+
+/* 生产进度表的工序列排序编辑器（components/production/progress-column-order-editor.tsx）：
+   可拖拽的行 + 上移/下移；拖拽中的行给出可见反馈（原生 DnD 默认没有样式）。 */
+.progress-column-editor { display: grid; gap: 8px; }
+.progress-column-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
+.progress-column-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; background: var(--surface); cursor: grab; }
+.progress-column-row.dragging { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); opacity: .7; cursor: grabbing; }
+.progress-column-index { min-width: 20px; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.progress-column-name { flex: 1; min-width: 0; font-size: 13px; }
+.progress-column-actions { display: flex; gap: 2px; }
+
+/* 悬浮居中窗口页（工资台账 / 工资付款）。
+   用户先要求「全屏」，随后改口：「算了，做成悬浮居中窗口页面吧，版面大一点。不追求全屏了」——
+   于是不再用负边距顶掉内容区，而是在内容区里居中放一张**大卡片**：
+   宽度吃满可用宽度（上限 1920px，与放大后的内容区一致），高度按「视口 − 顶栏 − 上下留白」，
+   内部只有一条工具条 + 筛选条 + 表格，纵向滚动交给表格自己（页面本身不滚）。 */
+.page-floating { display: flex; justify-content: center; align-items: flex-start; padding: 6px 0 14px; }
+.floating-window { display: flex; flex-direction: column; gap: 8px; width: min(1920px, 100%); height: calc(100dvh - var(--topbar-height) - 84px); min-height: 520px; padding: 12px 16px 14px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--surface); box-shadow: 0 18px 50px rgb(23 32 51 / 20%); }
+.floating-window-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.floating-window-title { margin: 0; font-size: 16px; letter-spacing: 0; }
+.floating-window-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.floating-window-toolbar .page-actions { margin-left: auto; }
+.floating-window-filters { margin-bottom: 0; padding: 8px 10px; }
+/* 窗口本身已经是卡片：里面的表格面板不再画第二层边框与底色 */
+.floating-window > .panel { margin-bottom: 0; border: 0; background: transparent; padding: 0; }
+.floating-window-table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.floating-window-table .panel-heading { padding: 6px 2px; }
+.floating-window-table .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; }
+.floating-window-table .payroll-sheet { flex: 1; min-height: 0; }
+.floating-window-table .payroll-sheet-scroll { flex: 1; min-height: 0; max-height: none; }
+/* 窄屏：窗口不再强行撑满视口高度，改为随内容长（否则一屏放不下工具条 + 表格） */
+@media (max-width: 900px) { .floating-window { height: auto; min-height: 0; } .floating-window-table .payroll-sheet-scroll { max-height: 60vh; } }
+
+/* 记账凭证纸（凭证管理页的打印视图，components/finance/voucher-workspace.tsx）。
+   屏幕上是一张仿凭证纸；打印时页面上只留它自己 —— 用户问「凭证做一个图片返回来？」，
+   结论是不做图片：凭证是结构化分录，图片不可搜索/不可复制/改字要重生成。
+   浏览器「打印 / 另存为 PDF」就是它的出纸方式（需要 PNG 时也是在这张纸上截图）。 */
+.voucher-sheet { display: grid; gap: 10px; padding: 18px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.voucher-sheet-head { display: flex; align-items: baseline; justify-content: center; gap: 14px; }
+.voucher-sheet-head h2 { margin: 0; font-size: 20px; letter-spacing: 6px; }
+.voucher-sheet-meta { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 12px; color: var(--text-muted); }
+.voucher-sheet-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.voucher-sheet-table th, .voucher-sheet-table td { border: 1px solid var(--border); padding: 6px 8px; vertical-align: top; }
+.voucher-sheet-table th { background: var(--surface-muted); font-weight: 600; }
+.voucher-sheet-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.voucher-sheet-total td { font-weight: 600; }
+.voucher-sheet-sign { display: flex; flex-wrap: wrap; gap: 6px 28px; font-size: 12px; }
+@media print {
+  /* visibility（而不是 display）才能让祖先隐藏、后代重新可见；对话框在打印时改为普通文档流，避免被裁切 */
+  body * { visibility: hidden !important; }
+  .voucher-sheet, .voucher-sheet *, .transfer-slip-sheet, .transfer-slip-sheet *,
+  .outbound-slip-sheet, .outbound-slip-sheet *, .material-slip-sheet, .material-slip-sheet *,
+  .procurement-warehouse-sheet, .procurement-warehouse-sheet * { visibility: visible !important; }
+  .voucher-sheet, .transfer-slip-sheet, .outbound-slip-sheet, .material-slip-sheet { position: absolute; left: 0; top: 0; width: 100%; border: 0; padding: 0; gap: 8px; }
+  .voucher-print-dialog, .transfer-slip-dialog, .outbound-slip-dialog, .material-slip-dialog, .procurement-warehouse-dialog { position: static !important; transform: none !important; width: auto !important; max-height: none !important; overflow: visible !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
+  .ui-dialog-header, .ui-dialog-footer, .ui-dialog-close, .ui-dialog-overlay { display: none !important; }
+
+  /* 采购与仓储报表的纸面（2026-11-04）：**走文档流**，并且只在这张纸存在时把整份文档切成 A4 横向（命名页）。
+     为什么不能像上面几张单据那样 `position: absolute` 覆盖在页面上 —— 实测证据（真实 Chromium，Playwright）：
+     Chromium **不给绝对定位的盒子分配命名页**，纸面自己写 `page: procurement-warehouse` 无效，
+     `page.pdf()` 的 MediaBox 仍是 612x792（Letter 纵向），@page 的 A4 横向根本没生效
+     （见 `.agent/verify/_print-landscape-page-probe.json`、`_print-landscape-page-probe2.json`）。
+     改成流式 + 把命名页挂在 html/body 上之后，MediaBox = 841.92x594.96（A4 横向）。
+     两条守住别改回去：
+       ① 命名页只在本报表纸面存在时挂（`:has`），否则凭证纸 / 出库单也会被横过来；
+       ② 背后的整页界面用 **display:none** 收掉，不能用 visibility:hidden —— 后者保留布局高度，
+          打印机会把隐藏的整页内容也分页，白纸多出几页。 */
+  html:has(.procurement-warehouse-sheet), body:has(.procurement-warehouse-sheet) { page: procurement-warehouse; }
+  body:has(.procurement-warehouse-sheet) .app-shell { display: none !important; }
+  .procurement-warehouse-sheet { position: static; width: 100%; max-width: none; margin: 0; border: 0; padding: 0; }
+  /* 老浏览器没有 `:has()`：退回原来那张「绝对定位盖在页面上、按默认纸张纵向」的打法 —— 挤一点但不会打出空白页。 */
+  @supports not selector(:has(*)) {
+    .procurement-warehouse-sheet { position: absolute; left: 0; top: 0; }
+  }
+  /* 跨行转账单：灰底标签要印出来（默认会被浏览器抠掉背景色），输入框去掉聚焦虚线与取值高亮。 */
+  .transfer-slip-section td, .transfer-slip-label { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .transfer-slip-input { outline: none !important; }
+  /* 出库单 / 领料单：表头与合计行的灰底同样要印出来（否则标签与表头一片白，纸上分不出哪格是表头）。 */
+  .outbound-slip-head th, .outbound-slip-table th, .outbound-slip-logistics th,
+  .material-slip-head th, .material-slip-table th,
+  .procurement-warehouse-table th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+
+/* 记账凭证的**分录编辑器**（components/finance/voucher-line-editor.tsx）。
+   一行的五列固定宽度：方向 / 科目 / 摘要 / 金额 / 删除。用 grid 而不是 table，
+   因为每行的科目是带搜索框的弹层控件（一个 div），塞进 <td> 里弹层会被表格的裁切盒影响。 */
+.voucher-editor-dialog { width: min(96vw, 1100px); }
+.voucher-editor-row { display: grid; grid-template-columns: 72px minmax(220px, 1.4fr) minmax(160px, 1fr) 140px 72px; align-items: center; gap: 8px; margin-bottom: 8px; }
+.voucher-editor-row-head { color: var(--text-muted); font-size: 12px; font-weight: 700; }
+.voucher-template-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* 付款单编辑器（components/finance/payment-slip-editor.tsx）。
+   形状照财务给的付款单模板：上面是四行表头（单据编号 / 付款日期 / 付款方式 / 收款单位 / 开户银行 /
+   银行账号 / 附单据张数 / 制单人），下面是六列分录行。用 grid 而不是 table，理由与凭证分录编辑器相同：
+   每行的输入控件是普通 input，塞进 <td> 只会被表格的裁切盒限制宽度；分录行数由财务随时增删，
+   grid 的列宽不会因为某一行变长而跳。 */
+.payment-slip-editor-dialog { width: min(97vw, 1240px); }
+.payment-slip-editor-head { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; margin-bottom: 12px; }
+.payment-slip-editor-row { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(110px, 0.9fr) minmax(110px, 0.9fr) 110px 110px minmax(110px, 1fr) 64px; align-items: center; gap: 8px; margin-bottom: 8px; }
+.payment-slip-editor-row-head { color: var(--text-muted); font-size: 12px; font-weight: 700; }
+@media (max-width: 900px) { .payment-slip-editor-head { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* 队列切换条（finance-slip-editor.tsx）：一次集中付款可能拆出多张单子（按对方单位 + 币种），
+   当前张用主色按钮标出来，标题里带对方单位与合计，否则「第 1 张 / 第 2 张」认不出是哪一家。 */
+.payment-slip-editor-queue { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+
+/* 跨行转账单（components/finance/bank-transfer-slip-editor.tsx）——版式照
+   `example/财务/跨行转账单.html`：宋体、细边框、段标题与标签灰底加粗、四个签字格。
+   每一格都是 `.transfer-slip-input`（无边框输入框），所以屏幕上它看起来就是一张填空的单子，
+   打印时值落在格子里（见上面的 @media print）。 */
+.transfer-slip-dialog { width: min(96vw, 900px); }
+.transfer-slip-sheet { font-family: "SimSun", "宋体", serif; color: #1a1a1a; max-width: 780px; margin: 0 auto; }
+.transfer-slip-title { text-align: center; font-size: 20px; letter-spacing: 6px; margin: 0 0 6px; font-family: "SimHei", "黑体", sans-serif; }
+.transfer-slip-no { text-align: right; font-size: 13px; margin-bottom: 8px; }
+.transfer-slip-table, .transfer-slip-sign { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.transfer-slip-table td, .transfer-slip-sign td { border: 1px solid #444; padding: 6px 8px; vertical-align: middle; }
+.transfer-slip-section td { background: #f2f2f2; font-weight: bold; text-align: center; font-family: "SimHei", "黑体", sans-serif; letter-spacing: 4px; }
+.transfer-slip-label { background: #f2f2f2; font-weight: bold; text-align: center; width: 130px; }
+.transfer-slip-sign { margin-top: 14px; }
+.transfer-slip-sign td { text-align: center; height: 46px; }
+.transfer-slip-sign-label { font-weight: bold; }
+.transfer-slip-cap td { height: 40px; }
+.transfer-slip-note { font-size: 13px; color: #555555; margin-top: 8px; }
+.transfer-slip-input { width: 100%; border: 0; background: transparent; font: inherit; color: inherit; padding: 2px 4px; }
+.transfer-slip-input:focus-visible { outline: 1px dashed var(--primary); }
+.transfer-slip-amount .transfer-slip-input { font-weight: bold; text-align: right; }
+
+/* 成品出库单（components/warehouse/finished-goods-outbound-slip-sheet.tsx，2026-11-02）——
+   一张 A4 竖版的交货凭证：宋体、细边框、标签灰底加粗、明细一行 + 合计，下面是发货/签收小格与签字栏。
+   屏幕上就是这张纸；打印时页面上只留它（见下面的 @media print）。 */
+.outbound-slip-dialog { width: min(96vw, 900px); }
+.outbound-slip-sheet { font-family: "SimSun", "宋体", serif; color: #1a1a1a; max-width: 780px; margin: 0 auto; }
+.outbound-slip-company { text-align: center; font-size: 13px; letter-spacing: 2px; margin: 0 0 2px; color: #555555; }
+.outbound-slip-title { text-align: center; font-size: 20px; letter-spacing: 6px; margin: 0 0 10px; font-family: "SimHei", "黑体", sans-serif; }
+.outbound-slip-head, .outbound-slip-table, .outbound-slip-logistics { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 8px; }
+.outbound-slip-head th, .outbound-slip-head td,
+.outbound-slip-table th, .outbound-slip-table td,
+.outbound-slip-logistics th, .outbound-slip-logistics td { border: 1px solid #444444; padding: 5px 6px; vertical-align: middle; font-size: 12px; }
+.outbound-slip-head th, .outbound-slip-table th, .outbound-slip-logistics th { background: #f2f2f2; font-weight: bold; text-align: center; }
+.outbound-slip-head th { width: 10%; }
+.outbound-slip-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.outbound-slip-total td { font-weight: bold; }
+.outbound-slip-logistics th { width: 10%; text-align: center; }
+.outbound-slip-sign { margin: 16px 0 6px; font-size: 13px; }
+.outbound-slip-footer { margin: 0; font-size: 11px; color: #555555; }
+
+/* 领料单 / 补料单的**打印件**（components/production/material-slip-print-sheet.tsx，2026-11-02）——
+   版式照 docs/samples/领料单-样例.xlsx：标题 + 三行表头 + 明细 + 小计 + 备注，与导出的 xlsx 逐行一致。 */
+.material-slip-dialog { width: min(96vw, 1000px); }
+.material-slip-sheet { font-family: "SimSun", "宋体", serif; color: #1a1a1a; max-width: 860px; margin: 0 auto; }
+.material-slip-sheet .material-slip-title { text-align: center; font-size: 20px; letter-spacing: 6px; margin: 0 0 10px; font-family: "SimHei", "黑体", sans-serif; }
+.material-slip-head, .material-slip-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 8px; }
+.material-slip-head th, .material-slip-head td, .material-slip-table th, .material-slip-table td { border: 1px solid #444444; padding: 4px 6px; vertical-align: middle; font-size: 12px; }
+.material-slip-head th, .material-slip-table th { background: #f2f2f2; font-weight: bold; text-align: center; }
+.material-slip-head th { width: 12%; }
+.material-slip-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 规格型号（T-0023）：纸面只印简要内容，超长不换行、按列宽截断。
+   内容本身先由 lib/material-slip-print.ts 的 materialSlipSpecification 去备注/截断，
+   这一条负责兜住字体估算之外的溢出（中文全角比 xlsx 列宽估算更宽）。 */
+.material-slip-table td.material-slip-spec { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.material-slip-total td { font-weight: bold; }
+.material-slip-remark { margin: 6px 0 0; font-size: 12px; }
+
+/* 工资台账可编辑表格（components/finance/payroll-sheet.tsx）：
+   满页表格 + 单元格编辑。选中格用主色描边，可编辑格给 cell 光标，保存失败标红，
+   表头吸顶（几百行时滑到底不能忘了列名），合计行加粗。 */
+.payroll-sheet { display: grid; gap: 8px; }
+.payroll-sheet-note { margin: 0; }
+.payroll-sheet-error { margin: 0; color: var(--danger); }
+.payroll-sheet-scroll { max-height: 70vh; outline: none; }
+.payroll-sheet-scroll:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.payroll-sheet-table { min-width: 100%; }
+.payroll-sheet-table .ui-table-head { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.payroll-sheet-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.payroll-sheet-editable { cursor: cell; }
+.payroll-sheet-editable:hover { background: var(--surface-muted); }
+.payroll-sheet-active { box-shadow: inset 0 0 0 2px var(--primary); }
+.payroll-sheet-failed { background: #fff0ef; box-shadow: inset 0 0 0 2px var(--danger); }
+.payroll-sheet-saving { color: var(--text-muted); }
+.payroll-sheet-input { width: 100%; min-width: 72px; border: 0; background: transparent; color: inherit; font: inherit; text-align: right; outline: none; }
+.payroll-sheet-table tfoot .ui-table-cell { border-top: 1px solid var(--border); background: var(--surface-muted); font-weight: 700; }
+
+/* BOM 表悬浮居中页 + 列宽（components/bom/bom-workbench.tsx，2026-10-08）。
+   用户原话：「1.BOM表页面，物料名称一长，后面的column就被压缩很窄。这很不好。我要求，扩大BOM表悬浮居中页面的
+   占页面大小，并且固定物料名称这一列的宽度。一旦字数超出，就省略显示，鼠标hover时显示全部文字。」
+
+   三个入口（采购→BOM表、采购单→编辑BOM、生产→BOM表）渲染的是同一个组件，所以这里改一处、三处同时生效。
+
+   ① 悬浮页放大：居中摆位来自 `.ui-sheet-right`（(0,1,0)，`min(80vw, 1280px)`），
+      这里用 `.ui-sheet-content.bom-workbench`（(0,2,0)）压过它 —— 不靠样式表先后顺序
+      （依赖顺序的写法在这个文件里静默失效过一次，见上面 `.cell-ellipsis` 的注释）。
+      实测悬浮页宽（改前 → 改后）：1920 屏 1280 → 1843（+563）、1600 屏 1280 → 1536（+256）、
+      1440 屏 1152 → 1382（+230）、1366 屏 1093 → 1311（+218）、1024 屏 819 → 983（+164）。
+      `min()` 的第三个参数是给窄屏的：96vw 在 375px 屏上比 `100vw - 24px` 还宽 9px，
+      会把居中页推出屏幕（`@media (max-width: 720px)` 那条只有 (0,1,0)，压不过这条）。
+      高度原来封在 min(80vh, 100vh - 40px)，一并放到 `100vh - 24px`。
+
+   ② 列宽固定：`table-layout: fixed` 让列宽**只由下面的 width 决定、与单元格内容无关**，
+      这就是「物料名称一长，后面的 column 就被压缩很窄」的根治办法。
+      实测（1920 屏，有供应商列，物料名 6 字 → 46 字）：
+        改前  物料名称 154 → 487px（+333），型号 179 → 92、颜色 179 → 92、数量 179 → 92（各自 −87px）；
+        改后  物料名称 361px，型号 180、颜色 144、数量 144 —— 与字数完全无关（逐列宽度见下面的宽度表）。
+      1366 屏改前更糟：整张表被长名顶到 1086px、可用宽度只有 1055px，于是底下出现横向滚动条（33px）。
+
+      每一列都写了显式百分比宽度、总和正好 100%（守卫见 lib/bom-table.test.mjs）：
+      固定布局下这 10 个 width 就是 10 个列宽，浏览器不必再替任何一列"猜"宽度 —— 那正是长名字挤别人的入口。
+      **为什么全用百分比、不拿 px 混搭**：生产侧不显示供应商与参考单价两列（`showSupplier={false}` +
+      `showReferencePrice={false}`，少 26%），实测混合两种单位时浏览器会把缺的那部分全塞给 px 那两列
+      （1920 屏：序号 48 → 208px、操作 56 → 243px，两个畸形列）；全百分比则按比例摊给每一列
+      （1920 屏：物料名称 361 → 487、序号 72 → 98），两种模式都不会出现一根撑得莫名其妙的列。
+      表的最小宽度 1180px：窄屏宁可横向滚动，也不把列压到放不下内容（1024 视口：悬浮页 983px、
+      表 1180px → 237px 横向滚动）。滚动条本来就归 `.table-wrap`，且改前长名字同样会拖出 307px。
+
+   ③ 物料名称列：超出省略 + hover 看全文（`title` 由 bom-workbench.tsx 给）。
+      `min-width: 0` 不能省：`.ui-select-trigger` 是 flex 容器，里面那个文字的 `<span>`
+      （2026-10-13 前是 Radix 的 Value span，之后是可搜索下拉的 `.ui-searchable-select-trigger-text`）
+      默认最小宽度是 min-content，只写 overflow/text-overflow 它照样把列撑开。同一条规则在
+      `.purchase-workspace`、`.purchase-plan-sheet` 上已经用过两次。
+      ⚠️ 选择器写的是 `.ui-select-trigger > span`：**两种下拉的触发器都带 `.ui-select-trigger` 类**
+      （`SearchableSelect` 额外多一个 `.ui-searchable-select-trigger`），所以换下拉实现时这两条不用改、
+      也不能改成只认某一种 —— 换成只认 Radix 的写法，省略号会在换实现的当天静默失效。
+      内边距 14px → 10px：固定布局下列宽不再随内容变，这省下的 8px 是每列实打实的可用宽度。
+
+   ④ 「参考单价」列（2026-10-08，用户：「采购计划要下单需要填写单价，但是BOM表没办法填写单价」）：
+      一格 = 币种 + 价。币种格**定死 64px**（只放 CNY/USD 这样的代码），剩下的宽度全给价 ——
+      价才是这一列的主角，让它跟着币种格的文字长度浮动就会挤掉要填的那个数。
+      这一列给到 13% 是实测定的：表的最小宽度 1180px 下，价格输入框还有 63px（够显示 7 个字符），
+      给 11% 时只剩 29px（连 `12.5` 都看不全）——第一次就是这么翻车的。 */
+.ui-sheet-content.bom-workbench { width: min(96vw, 1880px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
+.ui-sheet-content.bom-workbench { display: flex; flex-direction: column; height: min(calc(100vh - 24px), 860px); overflow: hidden; }
+.bom-workbench .table-wrap { flex: 1 1 auto; min-height: 240px; max-height: none; overflow: auto; }
+.bom-table { table-layout: fixed; min-width: 1180px; }
+.data-table.bom-table th, .data-table.bom-table td { padding: 0 10px; }
+.bom-table .bom-col-index { width: 4%; }
+.bom-table .bom-col-material { width: 20%; }
+.bom-table .bom-col-model { width: 10%; }
+.bom-table .bom-col-spec { width: 11%; }
+.bom-table .bom-col-color { width: 8%; }
+.bom-table .bom-col-quantity { width: 8%; }
+.bom-table .bom-col-unit { width: 8%; }
+.bom-table .bom-col-supplier { width: 13%; }
+.bom-table .bom-col-price { width: 13%; }
+.bom-table .bom-col-action { width: 5%; }
+.bom-table .bom-col-material .ui-select-trigger { min-width: 0; }
+.bom-table .bom-col-material .ui-select-trigger > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 物料名称列的可搜索下拉（2026-10-13，用户：「在添加行，选择物料的时候，要支持搜索功能」）。
+   弹出层默认跟列同宽（`.ui-searchable-select-popover` 是 left:0/right:0），而这一列只有 20%
+   （表最小宽 1180px 时 ≈ 236px）—— 物料名动辄「M-20261008 / 超细纤维防风防水涂层复合单面摇粒绒面料」
+   三十多个字，236px 里会折成三行，一屏看不到几个选项。给它一个 320px 的下限：
+   搜索结果按名字读，宽度换行数才是划得来的。不会因此把版面撑出去 —— 物料列是第 2 列，
+   320px 的弹层离表右边界还有 800px 以上（`.table-wrap` 的横向滚动不受影响）。 */
+.bom-table .bom-col-material .ui-searchable-select-popover { min-width: 320px; }
+.bom-table .bom-col-price .bom-price-cell { display: flex; align-items: center; gap: 6px; }
+.bom-table .bom-col-price .bom-price-cell .ui-select-trigger { flex: 0 0 64px; padding: 0 6px; font-size: 12px; }
+.bom-table .bom-col-price .bom-price-cell .ui-select-trigger > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bom-table .bom-col-price .bom-price-cell .ui-input { flex: 1 1 auto; min-width: 0; }
+
+/* 物料清单页（采购 → 物料清单）的固定列宽。用户 2026-10-08：
+   「物料清单太宽了，表格所有列宽限定长度，超过就省略显示，鼠标hover才显示所有文字。尽量保证所有column一次性展示。」
+
+   这张表 10 列：物料编码 / 物料名称 / 规格型号 / 颜色 / 默认单位 / 图片 / 状态 / 创建人 / 最后修改人 / 操作。
+   列宽的唯一来源是页面上的 `COLUMN_WIDTH`（app/procurement/materials/page.tsx，十列总和正好 100%）：
+   DataTable 见到 `meta.width` 就给 `<table>` 加上 `data-table-fixed`，于是 2026-09-27 起通用的
+   「固定布局 + 超长省略（`cell-ellipsis`）+ hover 看全文（title）」那三条接手（见上面它们的注释）。
+   这里只补两件通用规则管不到的事：
+
+   ① 紧凑：默认 `.ui-table-cell` 是 `padding: 12px`，十列光内边距就吃掉 240px。
+      收到 8px、字号 13 → 12px 后，每列内容盒多出 8px（十列合计 ≈ 80px）。实测这一档正好决定
+      物料编码看不看得全：自动编码 17 个字符（`MAT-20261008-0012`）在 1440 屏（列宽 133px、
+      内容盒 117px）整串看得见，1366 屏（124px / 108px）还要省略最后两个字符（有 title 可悬停）。
+      与财务页、采购计划页同一种取舍：列多的表先用内边距换宽度。
+      （表头同样 nowrap + `overflow: hidden`，所以每列也要装得下列名：最长的是「最后修改人」= 60px，
+      本页给到 8% → 1366 屏 82.7px、内容盒 66.7px；最窄的「状态」列 5% → 51.7px、内容盒 35.7px。）
+
+   ② 「创建人 / 最后修改人」两列是**两段**文字（姓名 + 时间）。`auditActorCell`（components/data/audit-columns.tsx）
+      从 2026-09-16 起的注释就写着「姓名 + 次行小字时间」，但全站一直没写对应的 CSS ——
+      实际渲染成一行：「张三 10-08 15:30」实测 88.1px（跨年的「2025-12-31 09:05」要 118.8px），
+      比这两列的内容盒（1366 屏 66.7px）宽，于是被 `overflow: hidden` 裁掉；而且**裁掉的部分没有 title
+      可看** —— 这两列用的是 `id` + 自定义 `cell`，没有可回退的值，DataTable 的省略 title 算不出来
+      （`ellipsisTitle` 只认字符串/数字，见 data-table.tsx），所以容器自己带 title（同一次改动）。
+      这里把注释里的意图补上（两行 + 时间小字）：同年那行的宽度需求 88.1 → **58.7px**、跨年 118.8 → 86.9px。
+      于是同年行整格看得全，跨年行的尾巴仍会被裁（86.9 > 66.7）—— 靠同一次改动给审计格容器加的 `title`
+      兜住（悬停显示完整「姓名 + 时间」）。只作用于本页：类挂在 `<table>` 上，其它页面的审计格一个字都没变。
+
+   实测（真实 Chromium + 本文件 + 这张表的真实 DOM，改前的 DOM 用同一份 CSS 但按改前的类名与列定义还原；
+   表可用宽度 = 视口 − 232（侧栏） − 64（内容区内边距） − 32（面板内边距） − 4（两层边框）；
+   「导入表」= 批量导入结果里那张「未导入的行」小表（同一页，原因是一整句中文提示））：
+     | 视口      | 表可用宽度 | 改前 主表宽 / 横向滚动条 | 改前导入表 | 改后 横向滚动条（两者） | 改后行高 |
+     | 1280x800  | 948px      | 1387.4px / **439px**     | **588px**  | **0px**                 | 80.5px   |
+     | 1366x768  | 1034px     | 1387.4px / **353px**     | **502px**  | **0px**                 | 80.5px   |
+     | 1440x900  | 1108px     | 1387.4px / **279px**     | **428px**  | **0px**                 | 80.5px   |
+     | 1600x900  | 1268px     | 1387.4px / **119px**     | **268px**  | **0px**                 | 44.5px   |
+     | 1920x1080 | 1588px     | 1588px / 0px             | 0px        | **0px**                 | 44.5px   |
+   改前的溢出与 BOM 表同源：`.ui-table-cell` 是 nowrap、表格是自动布局，于是每一列的 min-content
+   等于那一格里最长的那串文本 —— 一个 26 字的物料名称 + 一段 24 字的规格型号就把表顶到 1387px
+   （比 1366 屏的 1034px 多出 353px），这正是用户说的「太宽了」。同一次实测里改前的行高是 128.5px：
+   自动布局把「图片」（94px）和「操作」（70px）两列压到最窄，两个按钮各折了三行。
+   改后表宽 = 容器宽（逐列宽度与内容完全无关：同一视口下短名字那行与长名字那行的十列宽度逐列相同），
+   长文本一律省略、悬停看全文；行高 80.5px 是「图片 / 操作」两列在 1440 及以下折成两行的结果
+   （1600 起这两列分别有 190px / 165px，三个控件一行放得下 → 44.5px）。 */
+.ui-table.materials-page-table { font-size: 12px; }
+.materials-page-table .ui-table-head, .materials-page-table .ui-table-cell { padding: 6px 8px; }
+.materials-page-table .audit-actor-cell { display: grid; gap: 1px; }
+.materials-page-table .audit-actor-time { color: var(--text-muted); font-size: 11px; }
+
+/* =====================================================================================
+   「迪礼顾问」AI 工作区（app/business-query/page.tsx 与 components/agent/*）
+
+   结构（自上而下三段，只有中间那段滚动）：
+     .agent-workspace
+       .agent-toolbar        固定，不随对话滚动
+       .agent-scroll         唯一滚动容器（flex:1 + min-height:0）
+         .agent-thread       水平居中，max-width 800px
+       .agent-composer-wrap  固定在底部（flex:0）
+   为什么整页不能滚动：ERP 的 .content-area 原本是「页面滚动、内容按需变高」，
+   对话页要求「消息区自己滚、左侧导航和顶栏不动」。这里用 data-layout="fixed"
+   （由 AppShell 按路由挂上）把 content-area 定成视口高度并关掉外层滚动，
+   对话页内部再用 height:100% 撑满。其它页面完全不受影响。
+   ===================================================================================== */
+.content-area[data-layout="fixed"] { max-width: none; height: calc(100vh - var(--topbar-height)); height: calc(100dvh - var(--topbar-height)); padding: 0; overflow: hidden; }
+
+.agent-workspace { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--background); }
+/* 首次加载/切换会话：工作区还没有数据，占满同样的高度并居中提示，避免布局跳一下。 */
+.agent-loading { display: grid; height: calc(100vh - var(--topbar-height)); height: calc(100dvh - var(--topbar-height)); place-items: center; }
+
+/* 顶部工具栏：只放身份 + 两个真实可用的动作，不放面包屑/说明文字。 */
+.agent-toolbar { display: flex; flex: 0 0 auto; min-height: 54px; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0 20px; }
+.agent-toolbar-title { display: flex; min-width: 0; align-items: center; gap: 9px; }
+.agent-toolbar-mark { display: grid; flex: 0 0 auto; width: 26px; height: 26px; place-items: center; border-radius: 8px; background: #e8f2f5; color: var(--primary); }
+.agent-toolbar-name { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: .2px; }
+.agent-toolbar-sub { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+/* 窄屏专用「回工作台」入口：桌面端隐藏（桌面有侧栏，不需要它）。 */
+.agent-toolbar-home { display: none; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; border-radius: 8px; color: var(--text-muted); text-decoration: none; }
+.agent-toolbar-home:hover { background: var(--surface-muted); color: var(--text); }
+
+/* 滚动容器。overscroll-behavior: contain —— 消息滑到底时不把滚动传给外层（否则整页会跟着动）。 */
+.agent-scroll { position: relative; display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 26px 24px 6px; }
+.agent-scroll-empty { justify-content: center; align-items: center; }
+.agent-thread-wrap { position: relative; display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; }
+.agent-thread { display: flex; width: 100%; max-width: 800px; flex-direction: column; gap: 30px; margin: 0 auto; }
+.agent-turn { display: flex; flex-direction: column; gap: 14px; }
+
+/* 空态（还没有任何消息）：AI 图标 + 标题 + 副标题 + 四个推荐问题。 */
+.agent-empty { width: 100%; max-width: 620px; margin: auto; padding-bottom: 40px; text-align: center; }
+.agent-empty-mark { display: grid; width: 46px; height: 46px; margin: 0 auto 16px; place-items: center; border-radius: 14px; background: #e8f2f5; color: var(--primary); }
+.agent-empty-title { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: .3px; }
+.agent-empty-sub { margin: 8px 0 0; color: var(--text-muted); font-size: 13.5px; }
+.agent-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 26px 0 0; padding: 0; list-style: none; text-align: left; }
+.agent-suggestions > li { margin: 0; min-width: 0; }
+.agent-suggestion { display: flex; align-items: flex-start; gap: 8px; width: 100%; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 12px 14px; color: var(--text); font-size: 13px; line-height: 1.5; text-align: left; transition: border-color .15s, background .15s, transform .15s; }
+.agent-suggestion:hover { border-color: var(--focus-ring); background: #f6fbfc; transform: translateY(-1px); }
+.agent-suggestion:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.agent-suggestion svg { flex: 0 0 auto; margin-top: 2px; color: var(--primary); }
+
+/* 消息：用户靠右浅色气泡；AI 靠左无背景正文（不做左右两块彩色大泡泡）。 */
+.agent-msg { display: flex; min-width: 0; gap: 12px; }
+.agent-msg-user { justify-content: flex-end; }
+.agent-bubble-user { max-width: min(78%, 620px); border-radius: 16px 16px 4px 16px; background: #e8f2f5; padding: 10px 14px; color: var(--text); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-msg-assistant { align-items: flex-start; }
+.agent-avatar { display: grid; flex: 0 0 auto; width: 28px; height: 28px; margin-top: 2px; place-items: center; border-radius: 9px; background: #e8f2f5; color: var(--primary); }
+.agent-answer { min-width: 0; flex: 1 1 auto; }
+.agent-answer-actions { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+.agent-answer-actions .ui-button { height: 26px; padding: 0 7px; color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.agent-answer-actions .ui-button:hover { color: var(--text); }
+.agent-answer-note { color: var(--text-muted); font-size: 12px; }
+.agent-answer-error { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; color: var(--danger); font-size: 13px; line-height: 1.6; }
+.agent-answer-error svg { flex: 0 0 auto; margin-top: 3px; }
+/* 流式光标：用 opacity 动画而不是改宽度，避免每来一个 token 就触发一次横向重排。 */
+.agent-caret { display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; border-radius: 1px; background: var(--primary); vertical-align: -0.15em; animation: agent-caret-blink 1.1s steps(2, start) infinite; }
+@keyframes agent-caret-blink { 50% { opacity: 0; } }
+
+/* 工具调用（执行步骤）折叠卡：默认一行摘要，展开只有安全的执行信息。 */
+.agent-tools { display: grid; gap: 8px; margin-bottom: 12px; }
+/* 卡片用白底：对话背景是浅灰（--background），白卡 + 细边框比同色块更容易一眼看出「这是执行步骤」。 */
+.agent-tool { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.agent-tool-head { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: transparent; padding: 8px 10px; color: var(--text-muted); font-size: 12.5px; text-align: left; }
+.agent-tool-head:hover { background: var(--surface-muted); }
+.agent-tool-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.agent-tool-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #a7b0ba; }
+.agent-tool-dot[data-status="running"] { background: var(--info); animation: agent-tool-pulse 1.2s ease-in-out infinite; }
+.agent-tool-dot[data-status="success"] { background: var(--success); }
+.agent-tool-dot[data-status="error"] { background: var(--danger); }
+@keyframes agent-tool-pulse { 50% { opacity: .35; } }
+.agent-tool-label { overflow: hidden; min-width: 0; flex: 1 1 auto; text-overflow: ellipsis; white-space: nowrap; }
+.agent-tool-chevron { flex: 0 0 auto; transition: transform .15s; }
+.agent-tool-head[aria-expanded="true"] .agent-tool-chevron { transform: rotate(180deg); }
+.agent-tool-body { display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 8px 12px 10px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+.agent-tool-body p { margin: 0; }
+.agent-tool-body strong { color: var(--text); font-weight: 600; }
+.agent-tool-safe { color: #7b8794; font-size: 11.5px; }
+
+/* 来源单据：只展示后端 completed/source 事件里给过的 business_type + business_no。 */
+.agent-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.agent-sources-label { color: var(--text-muted); font-size: 12px; }
+.agent-source { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); padding: 2px 9px; color: var(--text-muted); font-size: 12px; }
+
+/* 底部输入区：与正文同宽居中，固定在工作区底部。 */
+.agent-composer-wrap { flex: 0 0 auto; padding: 10px 24px 16px; background: var(--background); }
+.agent-composer { width: 100%; max-width: 800px; margin: 0 auto; }
+.agent-notice { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 8px; border: 1px solid #f2c4c0; border-radius: 10px; background: #fff0ef; padding: 8px 10px; color: var(--danger); font-size: 12.5px; }
+.agent-notice-text { overflow-wrap: anywhere; min-width: 0; flex: 1 1 auto; }
+.agent-notice-action { flex: 0 0 auto; border: 0; background: transparent; padding: 0 2px; color: var(--danger); font-size: 12.5px; font-weight: 600; text-decoration: underline; }
+.agent-input-box { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); padding: 10px 10px 8px 14px; box-shadow: 0 2px 8px rgb(23 32 51 / 6%); transition: border-color .15s, box-shadow .15s; }
+.agent-input-box:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 3px rgb(86 168 191 / 14%), 0 4px 12px rgb(23 32 51 / 8%); }
+.agent-input-box[data-busy="true"] { background: #fbfcfd; }
+/* 自动增高：高度由组件的内联 style 控制（测量 scrollHeight，上限 168px）。 */
+.agent-input { display: block; width: 100%; min-height: 26px; max-height: 168px; overflow-y: auto; border: 0; background: transparent; padding: 2px 2px 2px 0; color: var(--text); font-size: 14.5px; line-height: 1.65; outline: none; resize: none; }
+.agent-input::placeholder { color: #95a0ae; }
+.agent-input-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.agent-input-status { display: flex; min-height: 16px; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; }
+.agent-input-actions { display: flex; align-items: center; gap: 6px; }
+.agent-send { display: grid; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 50%; background: var(--primary); color: #ffffff; transition: background .15s, opacity .15s; }
+.agent-send:hover:not(:disabled) { background: #125a72; }
+.agent-send:disabled { background: #c3d4da; cursor: not-allowed; }
+.agent-send:focus-visible, .agent-stop:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.agent-stop { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); }
+.agent-stop:hover:not(:disabled) { background: var(--surface-muted); }
+.agent-stop:disabled { cursor: not-allowed; opacity: .45; }
+.agent-footnote { max-width: 800px; margin: 8px auto 0; color: var(--text-muted); font-size: 11.5px; text-align: center; }
+
+/* 「回到底部」：用户翻看历史时才有，点一下恢复跟随。 */
+.agent-scroll-bottom { position: absolute; bottom: 10px; left: 50%; z-index: 2; display: grid; width: 30px; height: 30px; transform: translateX(-50%); place-items: center; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text-muted); box-shadow: 0 4px 12px rgb(23 32 51 / 10%); }
+.agent-scroll-bottom:hover { color: var(--text); background: var(--surface-muted); }
+
+/* 历史会话弹窗：会话列表 + 空态提示。 */
+.agent-history { display: grid; gap: 10px; }
+.agent-history-list { display: grid; gap: 6px; max-height: 54vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.agent-history-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; color: var(--text); text-align: left; }
+.agent-history-item:hover { border-color: var(--focus-ring); background: var(--surface-muted); }
+.agent-history-item[aria-current="true"] { border-color: var(--primary); background: #f2fbfd; }
+.agent-history-item-title { overflow: hidden; min-width: 0; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-history-item-meta { flex: 0 0 auto; color: var(--text-muted); font-size: 12px; }
+.agent-history-hint { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+.agent-history-footnote { display: flex; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; color: var(--text-muted); font-size: 12px; }
+
+/* Markdown 正文（components/agent/agent-markdown.tsx）。表格外层必须能横向滚动：
+   模型给的宽表（订单多列）在 800px 正文里放不下，撑破布局比横向滚动更糟。 */
+.agent-md { overflow-wrap: anywhere; color: var(--text); font-size: 14.5px; line-height: 1.78; }
+.agent-md > * + * { margin-top: 10px; }
+.agent-md-p { margin: 0; }
+.agent-md-h { margin: 0; font-weight: 700; line-height: 1.4; }
+.agent-md-h1 { font-size: 20px; }
+.agent-md-h2 { font-size: 18px; }
+.agent-md-h3 { font-size: 16.5px; }
+.agent-md-h4 { font-size: 15px; }
+.agent-md-h5 { font-size: 14.5px; }
+.agent-md-h6 { font-size: 14px; }
+.agent-md-ul, .agent-md-ol { display: grid; gap: 4px; margin: 0; padding-left: 22px; }
+.agent-md-li { margin: 0; }
+.agent-md-code { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: #f8fafc; }
+.agent-md-code-head { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding: 6px 10px; color: var(--text-muted); font-size: 11.5px; }
+.agent-md-pre { overflow-x: auto; margin: 0; padding: 12px; background: transparent; }
+.agent-md-pre code { font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace; font-size: 12.5px; line-height: 1.6; white-space: pre; }
+.agent-md-code-inline { border-radius: 4px; background: #eef2f6; padding: 1px 5px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.agent-md-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.agent-md-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.agent-md-table th, .agent-md-table td { border-bottom: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; white-space: nowrap; }
+.agent-md-table th { background: var(--surface-muted); color: var(--text); font-weight: 700; }
+.agent-md-table tr:last-child td { border-bottom: 0; }
+.agent-md-quote { margin: 0; border-left: 3px solid var(--border); padding: 2px 0 2px 12px; color: var(--text-muted); }
+.agent-md-quote > * + * { margin-top: 8px; }
+.agent-md-hr { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.agent-md-link { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+
+/* 窄屏（优先桌面，窄屏仍要能看清、能用）。 */
+@media (max-width: 900px) {
+  .agent-toolbar { padding: 0 14px; }
+  .agent-toolbar-sub { display: none; }
+  .agent-scroll { padding: 18px 14px 4px; }
+  .agent-composer-wrap { padding: 8px 14px 12px; }
+  .agent-thread { gap: 24px; }
+  .agent-suggestions { grid-template-columns: minmax(0, 1fr); }
+  .agent-bubble-user { max-width: 88%; }
+  .agent-empty-title { font-size: 21px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-caret, .agent-tool-dot[data-status="running"] { animation: none; }
+  .agent-suggestion, .agent-tool-chevron { transition: none; }
+}
+
+/* 手机宽度（≤720px）：ERP 侧栏是固定 232px，390px 屏上只剩 158px 正文，对话完全不可用。
+   只对 /business-query 这个「工作区自己滚」的页面让侧栏退场（:has 不支持的老浏览器会自然退回上面的
+   900px 紧凑规则，只是拥挤，不会崩），其它页面与桌面布局一个像素都不变。
+   退场后工具栏左侧出现「回工作台」入口，手机上不会走不出去。 */
+@media (max-width: 720px) {
+  .app-shell:has(.content-area[data-layout="fixed"]) .sidebar { display: none; }
+  .agent-toolbar-home { display: grid; }
+  .agent-toolbar { min-height: 50px; gap: 8px; padding: 0 12px; }
+  .agent-toolbar-name { font-size: 14px; white-space: nowrap; }
+  .agent-toolbar-actions .ui-button { padding: 0 8px; }
+  .agent-scroll { padding: 14px 12px 2px; }
+  .agent-composer-wrap { padding: 6px 12px 10px; }
+  .agent-empty { padding-bottom: 24px; }
+  .agent-empty-title { font-size: 20px; }
+  .agent-empty-sub { font-size: 12.5px; }
+  .agent-suggestion { padding: 10px 12px; }
+  .agent-input-box { border-radius: 14px; padding: 8px 8px 6px 12px; }
+  .agent-footnote { font-size: 11px; }
+}
+
+/* =====================================================================================
+   采购与仓储报表（app/reports/procurement-warehouse/page.tsx，
+   components/reports/procurement-warehouse-report.tsx / procurement-warehouse-print-sheet.tsx，2026-11-04）——
+
+   一张 A4 **横向**的对照表：订单 × 物料的采购 / 入库 / 未入库 / 领用 / 库存。
+   屏幕上是"表格 + 口径说明"；打印时页面上只留 `.procurement-warehouse-sheet` —— 可见清单在上面那条
+   @media print 里补齐了（与出库单 / 领料单 / 凭证纸同一做法），否则全局的 `body * { visibility: hidden }`
+   会把这张纸打成白纸。
+
+   为什么数字列要自己包一层 `.procurement-warehouse-num`：右对齐是**内容**的对齐，而 DataTable 是
+   全站共用原语（只接收 `meta.width`、不接收逐列单元格 class）；span `display:block + text-align:right`
+   就能在共享组件之外完成对齐，不用改 DataTable。负值复用既有 `.status-error`（`--danger`），不新造颜色。
+
+   列宽只写一次：屏幕 DataTable 的 `meta.width` 与纸面 `<colgroup>` 都来自
+   lib/procurement-warehouse-report.ts 的 REPORT_COLUMNS（十一个百分比合计 100%），
+   这里不再抄一遍列宽 —— 抄了就会漂。
+   ===================================================================================== */
+.procurement-warehouse-num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+/* 领料 / 补料按订单号查询明细（T-0043）：与上面报表同一套数字对齐做法，类名独立，避免语义混用。 */
+.material-issue-order-num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+/* 页面的口径说明：列表而不是段落，三条规则一眼能数清。 */
+.procurement-warehouse-rule-list { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 18px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+.procurement-warehouse-rule-list strong { color: var(--text); font-weight: 600; }
+
+/* 纸面（屏幕上弹窗里就是这张纸）。版式与导出 xlsx 的十一列同名同序，不设合计行。
+   打印时的排版（文档流 + A4 横向命名页 + 背后界面 display:none）见上面 @media print 里的那段注释；
+   这里只写**屏幕上**的外观，`page:` 不写在这一行 —— 命名页要挂在 html/body 上才生效（实测）。 */
+.procurement-warehouse-dialog { width: min(97vw, 1240px); }
+.procurement-warehouse-sheet { font-family: "SimSun", "宋体", serif; color: #1a1a1a; max-width: 1100px; margin: 0 auto; }
+.procurement-warehouse-company { margin: 0 0 2px; text-align: center; color: #555555; font-size: 13px; letter-spacing: 2px; }
+.procurement-warehouse-title { margin: 0 0 6px; text-align: center; font-family: "SimHei", "黑体", sans-serif; font-size: 20px; letter-spacing: 6px; }
+.procurement-warehouse-meta { margin: 0 0 8px; text-align: center; color: #444444; font-size: 12px; }
+.procurement-warehouse-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 10px; }
+.procurement-warehouse-table th, .procurement-warehouse-table td { border: 1px solid #444444; padding: 4px 6px; vertical-align: middle; font-size: 12px; }
+.procurement-warehouse-table th { background: #f2f2f2; font-weight: bold; text-align: center; }
+.procurement-warehouse-table .procurement-warehouse-num { text-align: right; font-variant-numeric: tabular-nums; }
+.procurement-warehouse-notes { margin: 0; color: #333333; font-size: 11px; line-height: 1.6; }
+.procurement-warehouse-notes-title { margin: 0 0 3px; font-size: 12px; font-weight: bold; }
+.procurement-warehouse-notes p { margin: 0; }
+
+/* 命名页：本报表只影响自己（A4 横向），其余单据仍是各自 @page 的版式。 */
+@page procurement-warehouse { size: A4 landscape; margin: 10mm; }

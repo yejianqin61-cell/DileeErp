@@ -1,0 +1,12 @@
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.git
+.playwright-cli
+test-results
+apps/api/var
+docs/test/results/playwright-result.json
+.env*
+*.log

@@ -1,0 +1,28 @@
+{
+  "name": "@dilee/coding-worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "harness:config": "dsh --profile sdk --patch config/coding-agents.cordis.patch.yml --dump-config",
+    "test:real-model": "tsx scripts/run-real-model-rework.ts",
+    "test:real-model-dual": "tsx scripts/run-real-model-dual.ts",
+    "test": "tsx test/run-tests.ts",
+    "test:integration": "tsx test/run-tests.ts parent-child.integration",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-alpha.2",
+    "@deepseek-ai/dsh-sdk-client": "0.2.2-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.2.2-alpha.2"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.2-alpha.2",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.20.5",
+    "typescript": "^5.8.0"
+  }
+}
