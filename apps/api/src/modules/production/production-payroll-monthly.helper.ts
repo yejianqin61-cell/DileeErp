@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { isOutsourcedExecutionMode } from "@dilee/shared";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import type { PrismaService } from "../../platform/database/prisma.service";
 import { beijingDateTime } from "../../platform/time/beijing-time";
@@ -230,7 +231,7 @@ export async function buildMonthlyProductionSheets(input: {
     for (const operation of operations) {
       operationMeta.set(operation.id, {
         unit: operation.unit.name,
-        executionMode: operation.productionOrder.executionMode === "outsourced" ? "outsourced" : "in_house",
+        executionMode: isOutsourcedExecutionMode(operation.productionOrder.executionMode) ? "outsourced" : "in_house",
       });
     }
   }

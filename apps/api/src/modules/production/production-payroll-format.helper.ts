@@ -19,7 +19,7 @@ export const MONTHLY_OPERATION_SUMMARY_SHEET = "工序月度汇总";
 
 export const EXPORT_ROW_LIMIT = 10000;
 /** 执行方式的中文写法。 */
-export const EXECUTION_MODE_LABELS: Record<string, string> = { in_house: "本厂", outsourced: "外发" };
+export const EXECUTION_MODE_LABELS: Record<string, string> = { in_house: "本厂", outsourced: "外发", outsourced_production: "外发" };
 /** 未关联订单生产计量在导出里的显式分组名。 */
 export const UNLINKED_MEASUREMENT_LABEL = "未关联订单计量";
 /** `production_payroll_sources.source_snapshot` 里识别未关联订单生产计量的标记。 */

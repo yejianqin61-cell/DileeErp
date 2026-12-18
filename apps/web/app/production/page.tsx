@@ -12,6 +12,7 @@ import { DataTable, statusCell } from "../../components/data/data-table";
 import { auditColumns, type AuditRow } from "../../components/data/audit-columns";
 import { OrderNoWithOrphan } from "../../components/data/orphan-badge";
 import type { ColumnDef } from "@tanstack/react-table";
+import { activeProductionLocations, PRODUCTION_EXECUTION_MODES, productionExecutionModeShortLabel } from "@dilee/shared";
 import { ApiClientError, apiGet, apiPost } from "../../lib/api-client";
 import { latestBom, productionCandidateHint, productionCandidates, resolveProductionUnit } from "../../lib/production-candidates";
 // 搜索语义全站统一（空格分词的 AND、忽略大小写与空白、空查询不过滤），见 lib/fuzzy-search.ts。
@@ -27,7 +28,7 @@ type Unit = { id: string; name: string; isActive: boolean };
 type Location = { id: string; name: string; locationType: "workshop" | "outsource_site"; isActive: boolean };
 type Operation = { id: string; operationName: string; defaultUnitId?: string | null; isActive: boolean };
 type Order = { id?: string; orderNo: string; quantity: string; unit?: string; status: string; boms: Array<{ id: string; version: number; status: string }> };
-type ProductionOrder = AuditRow & { id: string; productionOrderNo: string; orderNo: string; executionMode: "in_house" | "outsourced"; status: string; plannedQuantity: string; /** 所属销售单已被软删（2026-11-03）：生产单不删，只标成「孤立」。 */ orphaned?: boolean; executionLocation: Location; operations: Array<{ id: string; operationCatalogId?: string; sequenceNo?: number; operationNameSnapshot: string; targetQuantity: string; status: string }> };
+type ProductionOrder = AuditRow & { id: string; productionOrderNo: string; orderNo: string; executionMode: string; status: string; plannedQuantity: string; /** 所属销售单已被软删（2026-11-03）：生产单不删，只标成「孤立」。 */ orphaned?: boolean; executionLocation: Location; operations: Array<{ id: string; operationCatalogId?: string; sequenceNo?: number; operationNameSnapshot: string; targetQuantity: string; status: string }> };
 
 /**
  * 「BOM表」列表（本页 179 行的**手写** `<table className="data-table">`）的列宽，总和恰好 100%。
@@ -156,7 +157,7 @@ export default function ProductionPage() {
    * 不匹配 `boms` 之类看不见的字段：搜到了却看不出为什么命中，只会让人以为搜索坏了。
    */
   const bomVisible = useMemo(() => orders.filter((order) => fuzzyMatch(bomQuery, [order.orderNo, order.quantity, order.unit])), [orders, bomQuery]);
-  const activeLocations = locations.filter((item) => item.isActive);
+  const activeLocations = useMemo(() => activeProductionLocations(locations), [locations]);
   // 候选与提示都从“全部销售单”推导：缺 BOM 的已确认订单必须被解释，而不是从下拉框静默消失。
   //
   // 2026-11-11 缺陷 A 之后两者分开口径：
@@ -205,7 +206,7 @@ export default function ProductionPage() {
     const options = productionCandidates(candidateOrders).map((item) => ({ value: item.orderNo, label: `${item.orderNo} / ${item.quantity}${item.unit ? ` ${item.unit}` : ""}` }));
     setDialog({ title: "新建生产单", fields: [
       { name: "order_no", label: "订单号", type: "searchable-select", required: true, onSearch: searchSalesOrders, placeholder: options.length ? "请选择订单" : "暂无可建生产单的销售单", options },
-      { name: "execution_mode", label: "执行方式", type: "select", required: true, defaultValue: "in_house", options: [{ value: "in_house", label: "厂内生产" }, { value: "outsourced", label: "外加工" }] },
+      { name: "execution_mode", label: "执行方式", type: "select", required: true, defaultValue: "in_house", options: PRODUCTION_EXECUTION_MODES.map((item) => ({ value: item.value, label: item.label })) },
       { name: "execution_location_id", label: "执行地点", type: "select", required: true, options: activeLocations.map((item) => ({ value: item.id, label: `${item.name} / ${item.locationType === "workshop" ? "厂内" : "外加工"}` })) },
     ], submit: (values) => {
       const source = productionCandidates(ordersRef.current).find((item) => item.orderNo === values.order_no); const bom = source ? latestBom(source.boms) : undefined;
@@ -237,7 +238,7 @@ export default function ProductionPage() {
     { accessorKey: "productionOrderNo", header: "生产单号", meta: { width: ORDER_COLUMN_WIDTH.productionOrderNo }, cell: ({ row }) => <Button variant="link" onClick={() => router.push(`/production/orders/${row.original.id}`)}>{row.original.productionOrderNo}</Button> },
     // 订单号旁可能跟着「孤立」徽章：销售单被删后生产单仍在，得让人看出它已经没有在途的销售单了。
     { accessorKey: "orderNo", header: "订单号", meta: { width: ORDER_COLUMN_WIDTH.orderNo }, cell: ({ row }) => <OrderNoWithOrphan orderNo={row.original.orderNo} orphaned={row.original.orphaned} /> },
-    { id: "mode", header: "执行方式", meta: { width: ORDER_COLUMN_WIDTH.mode }, cell: ({ row }) => row.original.executionMode === "in_house" ? "厂内" : "外加工" },
+    { id: "mode", header: "执行方式", meta: { width: ORDER_COLUMN_WIDTH.mode }, cell: ({ row }) => productionExecutionModeShortLabel(row.original.executionMode) },
     { id: "location", header: "地点", meta: { width: ORDER_COLUMN_WIDTH.location }, cell: ({ row }) => row.original.executionLocation?.name ?? "-" },
     { accessorKey: "plannedQuantity", header: "计划数", meta: { width: ORDER_COLUMN_WIDTH.plannedQuantity } },
     // 「工序」是 `id` + 自定义 `cell`（没有 accessor 可回退）：省略号能出现，但 DataTable 只能从
@@ -307,7 +308,7 @@ export default function ProductionPage() {
           </div>}
       </section>
       <section className="panel"><div className="panel-heading"><h2>生产单查找</h2></div><div className="panel-body"><div className="filter-bar"><label>搜索生产单、订单号或状态<Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入关键词" /></label></div><div data-testid="production-order-table"><DataTable columns={columns} data={visible} empty={<EmptyState title="暂无生产单" />} /></div></div></section>
-      <section className="panel"><div className="panel-heading"><h2>生产基础资料</h2></div><div className="panel-body"><div className="page-actions"><Button asChild variant="secondary"><Link href="/production/operations" data-testid="production-add-operation">工序池（{operations.filter((item) => item.isActive).length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/locations" data-testid="production-add-location">加工地点池（{activeLocations.length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/units">单位池（{units.length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/material-issues">领料/补料单（按工序）</Link></Button></div></div></section>
+      <section className="panel"><div className="panel-heading"><h2>生产基础资料</h2></div><div className="panel-body"><div className="page-actions"><Button asChild variant="secondary"><Link href="/production/operations" data-testid="production-add-operation">工序池（{operations.filter((item) => item.isActive).length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/locations" data-testid="production-add-location">加工地点池（{locations.filter((item) => item.isActive).length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/units">单位池（{units.length} 个启用）</Link></Button><Button asChild variant="secondary"><Link href="/production/material-issues">领料/补料单（按工序）</Link></Button></div></div></section>
       <PayrollExportPanel orders={records} operations={operations} />
     </>}
   </div>;

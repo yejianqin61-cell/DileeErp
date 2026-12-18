@@ -1,6 +1,7 @@
 import * as argon2 from "argon2";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { BUILT_IN_PRODUCTION_LOCATIONS } from "@dilee/shared";
 import { CURRENCY_DICTIONARY_KEY, DEFAULT_CURRENCIES } from "../src/platform/currency/currency-catalog";
 import { DEFAULT_SETTLEMENT_ACCOUNTS, SETTLEMENT_ACCOUNT_DICTIONARY_KEY } from "../src/modules/finance/cash-flow-catalog";
 import { ACCOUNTING_SUBJECT_CATEGORIES, ACCOUNTING_SUBJECT_SEEDS, accountingSubjectCodeFor } from "../src/modules/finance/accounting-subject-catalog";
@@ -24,6 +25,13 @@ async function main() {
     }
     for (const name of ["打", "码", "个", "包", "捆"]) {
       await tx.unit.upsert({ where: { name }, update: { isActive: true, updatedBy: id }, create: { id: randomUUID(), name, createdBy: id, updatedBy: id } });
+    }
+    for (const location of BUILT_IN_PRODUCTION_LOCATIONS) {
+      await tx.productionLocation.upsert({
+        where: { name_locationType: { name: location.name, locationType: location.locationType } },
+        update: { isActive: true, updatedBy: id },
+        create: { id: location.id, name: location.name, locationType: location.locationType, isActive: true, createdBy: id, updatedBy: id },
+      });
     }
     const defaultUnit = await tx.unit.findFirst({ where: { deletedAt: null, isActive: true }, orderBy: { createdAt: "asc" } });
     if (defaultUnit) {
