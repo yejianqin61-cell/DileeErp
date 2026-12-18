@@ -6,3 +6,4 @@ export * from "./payment-nature";
 export * from "./sales-order-spec";
 export * from "./sales-order-list";
 export * from "./production";
+export * from "./finished-goods-storage";
