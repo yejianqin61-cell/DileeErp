@@ -454,6 +454,36 @@ describe("生产单列表页：新建生产单的请求契约", () => {
     expect(screen.queryByRole("option", { name: "已停用车间 / 厂内" })).toBeNull();
   });
 
+  it("执行方式新增外发生产，执行地点新增大田/晋江并保留原有选项，选择后可正常提交", async () => {
+    const calls = stubProduction({
+      salesOrders: [candidate("SO-2026-009", "80", "打")],
+      locations: [workshopLocation, outsourceSiteLocation],
+      units: [{ id: "u-1", name: "打", isActive: true }],
+    });
+    await openCreateDialog();
+
+    await userEvent.click(screen.getByTestId("action-field-execution_mode"));
+    expect(screen.getByRole("option", { name: "厂内生产" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "外加工" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "外发生产" })).toBeVisible();
+    await userEvent.click(screen.getByRole("option", { name: "外发生产" }));
+
+    await userEvent.click(screen.getByTestId("action-field-execution_location_id"));
+    expect(screen.getByRole("option", { name: "一号车间 / 厂内" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "协作厂 / 外加工" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "大田 / 外加工" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "晋江 / 外加工" })).toBeVisible();
+    await userEvent.click(screen.getByRole("option", { name: "大田 / 外加工" }));
+
+    await pickOrder("SO-2026-009 / 80 打");
+    await userEvent.click(screen.getByTestId("action-dialog-submit"));
+    await waitFor(() => expect(postsTo(calls, EP.orders)).toHaveLength(1));
+    expect(bodyOf(postsTo(calls, EP.orders)[0])).toMatchObject({
+      order_no: "SO-2026-009",
+      execution_mode: "outsourced_production",
+    });
+  });
+
   it("提交建单：必填门禁先拦住，再 POST /production/orders，带上最新 BOM 版本与按名称解析的启用单位", async () => {
     const calls = stubProduction({
       salesOrders: [candidate("SO-2026-001", "120", "打", [{ id: "bom-1", version: 1 }, { id: "bom-v9", version: 9 }])],

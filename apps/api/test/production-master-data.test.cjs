@@ -58,6 +58,34 @@ test("production order rejects an execution location type mismatch", async () =>
   await assert.rejects(() => service.create({ order_no: "SO-1", bom_id: "bom-1", bom_version: 1, execution_mode: "in_house", execution_location_id: "location-1", planned_quantity: "10", unit_id: "unit-1" }, user), (error) => error instanceof require("@nestjs/common").UnprocessableEntityException && error.getResponse().code === "EXECUTION_LOCATION_MISMATCH");
 });
 
+test("production order accepts outsourced_production with an outsource site and lazily creates built-in location", async () => {
+  const createdLocationCalls = [];
+  const created = { id: "po-1", orderNo: "SO-1", productionOrderNo: "MO-1", status: "draft", actions: [], operations: [] };
+  let createdMode;
+  const prisma = {
+    salesOrder: { findFirst: async () => ({ id: "order-1", orderNo: "SO-1", status: "confirmed" }) },
+    bom: { findFirst: async () => ({ id: "bom-1", orderNo: "SO-1", version: 1, status: "published", items: [] }) },
+    productionLocation: {
+      findFirst: async ({ where }) => (where.id === "8f3c1e70-5a4b-4c2d-9e6f-1a2b3c4d5e01" ? null : null),
+      create: async ({ data }) => { createdLocationCalls.push(data); return { ...data }; },
+    },
+    unit: { findFirst: async () => ({ id: "unit-1", isActive: true }) },
+    productionOrder: { findFirst: async ({ where }) => (where.id === "po-1" ? created : null) },
+    $transaction: async (fn) => fn({
+      $queryRaw: async () => [],
+      salesOrder: { findFirst: async () => ({ id: "order-1", status: "confirmed" }) },
+      operationCatalog: { findFirst: async () => null },
+      productionOrder: { findFirst: async () => null, create: async ({ data }) => { createdMode = data.executionMode; return created; } },
+    }),
+  };
+  const service = new ProductionOrdersService(prisma, audit);
+  await service.create({ order_no: "SO-1", bom_id: "bom-1", bom_version: 1, execution_mode: "outsourced_production", execution_location_id: "8f3c1e70-5a4b-4c2d-9e6f-1a2b3c4d5e01", planned_quantity: "10", unit_id: "unit-1" }, user);
+  assert.equal(createdMode, "outsourced_production");
+  assert.equal(createdLocationCalls.length, 1);
+  assert.equal(createdLocationCalls[0].name, "大田");
+  assert.equal(createdLocationCalls[0].locationType, "outsource_site");
+});
+
 test("in-house production order cannot start without an active operation", async () => {
   const prisma = {
     productionOrder: { findFirst: async () => ({ id: "po-1", status: "draft", executionMode: "in_house", operations: [], orderNo: "SO-1" }) },

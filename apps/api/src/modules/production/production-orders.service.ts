@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { builtInProductionLocation, productionLocationTypeForExecutionMode } from "@dilee/shared";
 import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
@@ -26,7 +27,7 @@ export class ProductionOrdersService {
     return { ...rest, orphaned: Boolean(salesOrder?.deletedAt) };
   }
   async create(input: Input, user: CurrentUser) {
-    const refs = await this.refs(input);
+    const refs = await this.refs(input, user);
     const type = input.production_order_type ?? "standard";
     if (!TYPES.has(type)) throw new UnprocessableEntityException({ code: "INVALID_PRODUCTION_ORDER_TYPE", message: "生产单类型无效", details: [] });
     this.parseDecimal(input.planned_quantity, "INVALID_PLANNED_QUANTITY", "计划数量必须大于零", "计划数量");
@@ -39,7 +40,7 @@ export class ProductionOrdersService {
       const existing = type === "standard" && !input.parent_production_order_id ? await tx.productionOrder.findFirst({ where: { salesOrderId: locked.id, productionOrderType: "standard", parentProductionOrderId: null, deletedAt: null }, select: { id: true, productionOrderNo: true, status: true } }) : null;
       if (existing) throw new ConflictException({ code: "PRODUCTION_ORDER_ALREADY_EXISTS", message: "该销售订单已存在未删除的主生产单，一个销售订单只允许一张主生产单", details: [{ production_order_id: existing.id, production_order_no: existing.productionOrderNo, status: existing.status }] });
       try {
-        const order = await tx.productionOrder.create({ data: { productionOrderNo: number, orderNo: refs.order.orderNo, salesOrderId: refs.order.id, bomId: refs.bom.id, bomVersion: refs.bom.version, bomSnapshot: this.snapshotBom(refs.bom) as Prisma.InputJsonValue, productionOrderType: type, parentProductionOrderId: input.parent_production_order_id, executionMode: input.execution_mode, executionLocationId: input.execution_location_id, plannedQuantity: input.planned_quantity, unitId: input.unit_id, productSpecification: input.product_specification, productionProcessNote: input.production_process_note, plannedStartedOn: input.planned_started_on ? new Date(input.planned_started_on) : undefined, deliveryDueOn: input.delivery_due_on ? new Date(input.delivery_due_on) : undefined, remark: input.remark, ...this.audit.create(user) } });
+        const order = await tx.productionOrder.create({ data: { productionOrderNo: number, orderNo: refs.order.orderNo, salesOrderId: refs.order.id, bomId: refs.bom.id, bomVersion: refs.bom.version, bomSnapshot: this.snapshotBom(refs.bom) as Prisma.InputJsonValue, productionOrderType: type, parentProductionOrderId: input.parent_production_order_id, executionMode: input.execution_mode, executionLocationId: refs.location.id, plannedQuantity: input.planned_quantity, unitId: input.unit_id, productSpecification: input.product_specification, productionProcessNote: input.production_process_note, plannedStartedOn: input.planned_started_on ? new Date(input.planned_started_on) : undefined, deliveryDueOn: input.delivery_due_on ? new Date(input.delivery_due_on) : undefined, remark: input.remark, ...this.audit.create(user) } });
         // 业务口径：包装工序是每个生产单的收尾工序，默认每个生产单都要有（详见 appendPackagingOperationIfMissing）。
         const packagingOperation = await this.appendPackagingOperationIfMissing(tx, order, user);
         return { order, packagingOperation };
@@ -128,14 +129,19 @@ export class ProductionOrdersService {
   async update(id: string, input: Partial<Input>, user: CurrentUser) {
     const current = await this.get(id);
     if (current.status !== "draft") throw new UnprocessableEntityException({ code: "PRODUCTION_ORDER_NOT_EDITABLE", message: "只有草稿生产单可编辑", details: [] });
-    if (input.execution_mode || input.execution_location_id) await this.validateLocation(input.execution_mode ?? current.executionMode, input.execution_location_id ?? current.executionLocationId);
+    let executionLocationId = input.execution_location_id;
+    if (executionLocationId) {
+      const ensured = await this.ensureLocationReady(executionLocationId, user);
+      if (ensured) executionLocationId = ensured.id;
+    }
+    if (input.execution_mode || input.execution_location_id) await this.validateLocation(input.execution_mode ?? current.executionMode, executionLocationId ?? current.executionLocationId);
     if (input.planned_quantity !== undefined) this.parseDecimal(input.planned_quantity, "INVALID_PLANNED_QUANTITY", "计划数量必须大于零", "计划数量");
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM production_orders WHERE id = ${id}::uuid FOR UPDATE`;
       const locked = await tx.productionOrder.findFirst({ where: { id, deletedAt: null } });
       if (!locked) throw new NotFoundException({ code: "PRODUCTION_ORDER_NOT_FOUND", message: "生产单不存在", details: [] });
       if (locked.status !== "draft") throw new UnprocessableEntityException({ code: "PRODUCTION_ORDER_NOT_EDITABLE", message: "只有草稿生产单可编辑", details: [{ production_order_status: locked.status }] });
-      return tx.productionOrder.update({ where: { id }, data: { ...(input.execution_mode === undefined ? {} : { executionMode: input.execution_mode }), ...(input.execution_location_id === undefined ? {} : { executionLocationId: input.execution_location_id }), ...(input.planned_quantity === undefined ? {} : { plannedQuantity: input.planned_quantity }), ...(input.product_specification === undefined ? {} : { productSpecification: input.product_specification }), ...(input.production_process_note === undefined ? {} : { productionProcessNote: input.production_process_note }), ...(input.planned_started_on === undefined ? {} : { plannedStartedOn: new Date(input.planned_started_on) }), ...(input.delivery_due_on === undefined ? {} : { deliveryDueOn: new Date(input.delivery_due_on) }), ...(input.remark === undefined ? {} : { remark: input.remark }), ...this.audit.update(user) } });
+      return tx.productionOrder.update({ where: { id }, data: { ...(input.execution_mode === undefined ? {} : { executionMode: input.execution_mode }), ...(executionLocationId === undefined ? {} : { executionLocationId }), ...(input.planned_quantity === undefined ? {} : { plannedQuantity: input.planned_quantity }), ...(input.product_specification === undefined ? {} : { productSpecification: input.product_specification }), ...(input.production_process_note === undefined ? {} : { productionProcessNote: input.production_process_note }), ...(input.planned_started_on === undefined ? {} : { plannedStartedOn: new Date(input.planned_started_on) }), ...(input.delivery_due_on === undefined ? {} : { deliveryDueOn: new Date(input.delivery_due_on) }), ...(input.remark === undefined ? {} : { remark: input.remark }), ...this.audit.update(user) } });
     });
     await this.audit.record("production_order.update", "production_order", user.id, id, { order_no: current.orderNo, before: { status: current.status, planned_quantity: current.plannedQuantity.toString() }, after: { status: result.status, planned_quantity: result.plannedQuantity.toString() }, changed: Object.keys(input).filter((key) => input[key as keyof Input] !== undefined) }); return result;
   }
@@ -306,18 +312,45 @@ export class ProductionOrdersService {
   }
   async impactPreview(id: string) { const order = await this.get(id); const [purchaseOrders, auditEvents] = await Promise.all([this.prisma.purchaseOrder.findMany({ where: { orderNo: order.orderNo, deletedAt: null }, select: { id: true, purchaseOrderNo: true, status: true } }), this.prisma.auditEvent.count({ where: { entityType: "production_order", entityId: id } })]); return { order_no: order.orderNo, production_order_no: order.productionOrderNo, status: order.status, bom_id: order.bomId, bom_version: order.bomVersion, operations: order.operations.map((operation) => ({ id: operation.id, name: operation.operationNameSnapshot, status: operation.status, target_quantity: operation.targetQuantity })), downstream: { purchase_orders: purchaseOrders, purchase_order_count: purchaseOrders.length, inventory_facts: "本批尚未建立", payroll: "本批尚未建立" }, audit_event_count: auditEvents, warning: purchaseOrders.length ? "该订单已有采购事实，生产单变更需人工复核" : null }; }
   async auditEvents(id: string) { await this.get(id); return this.prisma.auditEvent.findMany({ where: { entityType: "production_order", entityId: id }, orderBy: { createdAt: "desc" } }); }
-  private async refs(input: Input) {
-    const [order, location, unit] = await Promise.all([this.prisma.salesOrder.findFirst({ where: { orderNo: input.order_no, status: "confirmed", deletedAt: null } }), this.prisma.productionLocation.findFirst({ where: { id: input.execution_location_id, isActive: true, deletedAt: null } }), this.prisma.unit.findFirst({ where: { id: input.unit_id, isActive: true, deletedAt: null } })]);
+  private async refs(input: Input, user: CurrentUser) {
+    const [order, unit] = await Promise.all([this.prisma.salesOrder.findFirst({ where: { orderNo: input.order_no, status: "confirmed", deletedAt: null } }), this.prisma.unit.findFirst({ where: { id: input.unit_id, isActive: true, deletedAt: null } })]);
     if (!order) throw new NotFoundException({ code: "SALES_ORDER_NOT_CONFIRMED", message: "销售单不存在或未确认", details: [] });
     const bom = await this.prisma.bom.findFirst({ where: { id: input.bom_id, salesOrderId: order.id, orderNo: input.order_no, deletedAt: null }, include: { items: { where: { deletedAt: null } } } });
     if (!bom) throw new NotFoundException({ code: "BOM_NOT_FOUND", message: "BOM表不存在或不属于该销售单", details: [] });
     if (bom.version !== input.bom_version) throw new UnprocessableEntityException({ code: "BOM_VERSION_CHANGED", message: "BOM 版本已变更，请刷新后选择最新版本", details: [{ client_bom_version: input.bom_version, current_bom_version: bom.version }] });
-    if (!location) throw new NotFoundException({ code: "PRODUCTION_LOCATION_NOT_FOUND", message: "生产地点不存在或已停用", details: [] });
+    const existingLocation = await this.prisma.productionLocation.findFirst({ where: { id: input.execution_location_id, isActive: true, deletedAt: null } });
+    const location = existingLocation ?? await this.ensureLocationReady(input.execution_location_id, user);
+    if (!location || !location.isActive) throw new NotFoundException({ code: "PRODUCTION_LOCATION_NOT_FOUND", message: "生产地点不存在或已停用", details: [] });
     if (!unit) throw new NotFoundException({ code: "UNIT_NOT_FOUND", message: "单位不存在或已停用", details: [] });
     await this.validateLocation(input.execution_mode, location.id, location.locationType);
     return { order, bom, location, unit };
   }
-  private async validateLocation(mode: string, locationId: string, knownType?: string) { if (mode !== "in_house" && mode !== "outsourced") throw new UnprocessableEntityException({ code: "INVALID_EXECUTION_MODE", message: "执行方式无效", details: [] }); const type = knownType ?? (await this.prisma.productionLocation.findFirst({ where: { id: locationId, deletedAt: null } }))?.locationType; if ((mode === "in_house" && type !== "workshop") || (mode === "outsourced" && type !== "outsource_site")) throw new UnprocessableEntityException({ code: "EXECUTION_LOCATION_MISMATCH", message: "执行方式与生产地点类型不匹配", details: [] }); }
+  /**
+   * 内置地点（大田/晋江）按固定 ID 暴露在下拉里，但老库可能还没有对应行：
+   * 首次被生产单引用时按名称去重补建，避免外键失败；已有同名记录优先复用。
+   */
+  private async ensureLocationReady(locationId: string, user: CurrentUser): Promise<{ id: string; locationType: string; isActive: boolean } | null> {
+    const builtIn = builtInProductionLocation(locationId);
+    if (!builtIn) return null;
+    const existingById = await this.prisma.productionLocation.findFirst({ where: { id: locationId, deletedAt: null } });
+    if (existingById) return existingById;
+    const existingByName = await this.prisma.productionLocation.findFirst({ where: { name: builtIn.name, locationType: builtIn.locationType, deletedAt: null } });
+    if (existingByName) return existingByName;
+    if (typeof (this.prisma.productionLocation as { create?: unknown }).create !== "function") return builtIn;
+    try {
+      return await this.prisma.productionLocation.create({ data: { id: builtIn.id, name: builtIn.name, locationType: builtIn.locationType, isActive: true, ...this.audit.create(user) } });
+    } catch (error) {
+      const raced = await this.prisma.productionLocation.findFirst({ where: { name: builtIn.name, locationType: builtIn.locationType, deletedAt: null } });
+      if (raced) return raced;
+      throw error;
+    }
+  }
+  private async validateLocation(mode: string, locationId: string, knownType?: string) {
+    const expectedType = productionLocationTypeForExecutionMode(mode);
+    if (!expectedType) throw new UnprocessableEntityException({ code: "INVALID_EXECUTION_MODE", message: "执行方式无效", details: [] });
+    const type = knownType ?? (await this.prisma.productionLocation.findFirst({ where: { id: locationId, deletedAt: null } }))?.locationType ?? builtInProductionLocation(locationId)?.locationType;
+    if (type !== expectedType) throw new UnprocessableEntityException({ code: "EXECUTION_LOCATION_MISMATCH", message: "执行方式与生产地点类型不匹配", details: [] });
+  }
   private parseDecimal(value: string, code: string, message: string, label: string): Prisma.Decimal {
     const text = String(value ?? "").trim();
     const reject = (reason: string) => { throw new UnprocessableEntityException({ code, message, details: [{ field: label, reason }] }); };

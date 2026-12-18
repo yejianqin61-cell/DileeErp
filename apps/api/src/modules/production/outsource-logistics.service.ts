@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { isOutsourcedExecutionMode } from "@dilee/shared";
 import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
@@ -241,7 +242,7 @@ export class OutsourceLogisticsService {
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM production_orders WHERE id = ${input.production_order_id}::uuid FOR UPDATE`;
       const production = await tx.productionOrder.findFirst({ where: { id: input.production_order_id, deletedAt: null }, include: { unit: true } });
-      if (!production || production.executionMode !== "outsourced") throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
+      if (!production || !isOutsourcedExecutionMode(production.executionMode)) throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
       if (["closed", "cancelled"].includes(production.status)) throw new UnprocessableEntityException({ code: "PRODUCTION_ORDER_NOT_WRITABLE", message: "当前生产单不允许登记成品回厂", details: [] });
       await this.requireActiveUnit(input.unit_id, tx);
       const row = await tx.outsourceReturnTransfer.create({ data: { transferNo, transferType: "finished_goods_return", orderNo: production.orderNo, productionOrderId: production.id, unitId: input.unit_id, productDescription: input.product_description, quantity, transferDate: new Date(input.transfer_date), remark: input.remark, ...this.audit.create(user) } });
@@ -344,7 +345,7 @@ export class OutsourceLogisticsService {
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM production_orders WHERE id = ${input.production_order_id}::uuid FOR UPDATE`;
       const production = await tx.productionOrder.findFirst({ where: { id: input.production_order_id, deletedAt: null } });
-      if (!production || production.executionMode !== "outsourced") throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
+      if (!production || !isOutsourcedExecutionMode(production.executionMode)) throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
       if (["closed", "cancelled"].includes(production.status)) throw new UnprocessableEntityException({ code: "PRODUCTION_ORDER_NOT_WRITABLE", message: "当前生产单不允许直装柜", details: [] });
       await this.requireActiveUnit(input.unit_id, tx);
       const row = await tx.outsourceDirectShipment.create({ data: { shipmentNo, orderNo: production.orderNo, productionOrderId: production.id, productDescription: input.product_description, unitId: input.unit_id, quantity, shipmentDate: new Date(input.shipment_date), logisticsReference: input.logistics_reference, remark: input.remark, ...this.audit.create(user) } });
@@ -394,7 +395,7 @@ export class OutsourceLogisticsService {
     await tx.$queryRaw`SELECT id FROM production_orders WHERE id = ${input.production_order_id}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT id FROM outsource_logistics_batches WHERE id = ${input.logistics_batch_id}::uuid FOR UPDATE`;
     const [production, batch] = await Promise.all([tx.productionOrder.findFirst({ where: { id: input.production_order_id, deletedAt: null } }), tx.outsourceLogisticsBatch.findFirst({ where: { id: input.logistics_batch_id, deletedAt: null } })]);
-    if (!production || production.executionMode !== "outsourced") throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
+    if (!production || !isOutsourcedExecutionMode(production.executionMode)) throw new NotFoundException({ code: "OUTSOURCE_PRODUCTION_NOT_FOUND", message: "外加工生产单不存在", details: [] });
     if (!batch || batch.orderNo !== production.orderNo) throw new UnprocessableEntityException({ code: "RETURN_ORDER_MISMATCH", message: "回厂批次与生产单订单号不一致", details: [] });
     if (batch.status === "cancelled") throw new UnprocessableEntityException({ code: "OUTSOURCE_BATCH_CANCELLED", message: "已取消的外加工批次不能回厂", details: [] });
     return { production, batch };
@@ -424,7 +425,7 @@ export class OutsourceLogisticsService {
       this.prisma.purchaseOrderItem.findFirst({ where: { id: input.purchase_order_item_id, deletedAt: null }, include: { purchaseOrder: true, material: true, unit: true } })
     ]);
     if (!production) throw new NotFoundException({ code: "PRODUCTION_ORDER_NOT_FOUND", message: "生产单不存在", details: [] });
-    if (production.executionMode !== "outsourced") throw new UnprocessableEntityException({ code: "OUTSOURCE_PRODUCTION_REQUIRED", message: "只有外加工生产单可以直发", details: [] });
+    if (!isOutsourcedExecutionMode(production.executionMode)) throw new UnprocessableEntityException({ code: "OUTSOURCE_PRODUCTION_REQUIRED", message: "只有外加工生产单可以直发", details: [] });
     if (["closed", "cancelled"].includes(production.status)) throw new UnprocessableEntityException({ code: "PRODUCTION_ORDER_NOT_WRITABLE", message: "当前生产单不允许新增外加工批次", details: [] });
     if (production.executionLocation.locationType !== "outsource_site" || !production.executionLocation.isActive) throw new UnprocessableEntityException({ code: "OUTSOURCE_LOCATION_INVALID", message: "外加工生产地点不存在或已停用", details: [] });
     if (!item) throw new NotFoundException({ code: "PURCHASE_ORDER_ITEM_NOT_FOUND", message: "采购明细不存在", details: [] });

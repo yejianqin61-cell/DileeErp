@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { isOutsourcedExecutionMode, PRODUCTION_EXECUTION_MODE_VALUES } from "@dilee/shared";
 import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
@@ -28,7 +29,7 @@ export class FinishedGoodsQcService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService) {}
 
   async listSources(orderNo?: string, productionOrderId?: string, sourceType?: SourceType) {
-    const orders = await this.prisma.productionOrder.findMany({ where: { deletedAt: null, ...(orderNo ? { orderNo } : {}), ...(productionOrderId ? { id: productionOrderId } : {}), executionMode: { in: ["in_house", "outsourced"] } }, include: { unit: true, operations: { where: { deletedAt: null, status: "active" }, include: { unit: true }, orderBy: { sequenceNo: "asc" } } }, orderBy: { updatedAt: "desc" } });
+    const orders = await this.prisma.productionOrder.findMany({ where: { deletedAt: null, ...(orderNo ? { orderNo } : {}), ...(productionOrderId ? { id: productionOrderId } : {}), executionMode: { in: [...PRODUCTION_EXECUTION_MODE_VALUES] } }, include: { unit: true, operations: { where: { deletedAt: null, status: "active" }, include: { unit: true }, orderBy: { sequenceNo: "asc" } } }, orderBy: { updatedAt: "desc" } });
     const result: Array<Record<string, unknown>> = [];
     for (const order of orders) {
       // 厂内：来源是「成品入库通知」（包装工序累计报工量分批通知），不再按“全部工序最小完工量”自动给出可送检量。
@@ -61,7 +62,7 @@ export class FinishedGoodsQcService {
           });
         }
       }
-      if ((!sourceType || sourceType === "outsource_finished_goods_return") && order.executionMode === "outsourced") {
+      if ((!sourceType || sourceType === "outsource_finished_goods_return") && isOutsourcedExecutionMode(order.executionMode)) {
         const returns = await this.prisma.outsourceReturnTransfer.findMany({ where: { productionOrderId: order.id, transferType: "finished_goods_return", status: "pending_qc", deletedAt: null }, include: { unit: true } });
         for (const source of returns) {
           const used = await this.submittedQuantity(source.id, "outsource_finished_goods_return");
@@ -313,7 +314,10 @@ export class FinishedGoodsQcService {
     // 厂内成品送检已改为按「成品入库通知」发起；旧的整单完工来源不再接受新建（历史送检单仍可查询）。
     if (input.source_type === "in_house_completion") throw new UnprocessableEntityException({ code: "FINISHED_GOODS_QC_SOURCE_TYPE_RETIRED", message: "厂内成品送检已改为按「成品入库通知」发起：请先在生产单包装工序发成品入库通知，再对通知送检", details: [] });
     const productionOrder = await this.prisma.productionOrder.findFirst({ where: { id: input.production_order_id, deletedAt: null }, include: { unit: true, operations: { where: { deletedAt: null, status: "active" }, select: { id: true, targetQuantity: true } } } });
-    if (!productionOrder || productionOrder.executionMode !== (input.source_type === "outsource_finished_goods_return" ? "outsourced" : "in_house")) throw new NotFoundException({ code: "FINISHED_GOODS_QC_SOURCE_NOT_FOUND", message: "成品 QC 来源不存在或执行方式不匹配", details: [] });
+    const modeMatches = input.source_type === "outsource_finished_goods_return"
+      ? isOutsourcedExecutionMode(productionOrder?.executionMode ?? "")
+      : productionOrder?.executionMode === "in_house";
+    if (!productionOrder || !modeMatches) throw new NotFoundException({ code: "FINISHED_GOODS_QC_SOURCE_NOT_FOUND", message: "成品 QC 来源不存在或执行方式不匹配", details: [] });
     if (input.source_type === "outsource_finished_goods_return") {
       const source = await this.prisma.outsourceReturnTransfer.findFirst({ where: { id: input.source_id, productionOrderId: productionOrder.id, transferType: "finished_goods_return", status: "pending_qc", deletedAt: null }, include: { unit: true } });
       if (!source) throw new UnprocessableEntityException({ code: "FINISHED_GOODS_QC_SOURCE_NOT_READY", message: "外加工成品回厂来源尚未进入待 QC", details: [] });
