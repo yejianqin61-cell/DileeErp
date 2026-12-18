@@ -16,7 +16,7 @@ import { ApiClientError, apiGet, apiPost, apiRequest } from "../../../lib/api-cl
 import { downloadFile } from "../../../lib/download";
 // 搜索语义全站统一（空格分词的 AND、忽略大小写与空白、空查询不过滤），见 lib/fuzzy-search.ts。
 import { fuzzyMatch } from "../../../lib/fuzzy-search";
-import { formatBeijingDate } from "../../../lib/audit-time";
+import { formatBeijing, formatBeijingDate } from "../../../lib/audit-time";
 import { shouldRefreshOnVisibility } from "../../../lib/refresh-policy";
 import { useCoalescedLoader, type CoalescedLoadOptions } from "../../../lib/use-coalesced-loader";
 import { auditColumns, type AuditRow } from "../../../components/data/audit-columns";
@@ -26,6 +26,15 @@ import { FinishedGoodsOutboundSlipSheet } from "../../../components/warehouse/fi
 import {
   outboundSlipDocumentPath, outboundSlipExportPath, outboundSlipFileName, type FinishedGoodsOutboundSlip,
 } from "../../../lib/finished-goods-outbound-slip";
+import {
+  FINISHED_GOODS_STORAGE_COLUMNS,
+  finishedGoodsStorageDataUrl,
+  finishedGoodsStorageExportUrl,
+  finishedGoodsStorageFileName,
+  formatFinishedGoodsStorageQuantity,
+  type FinishedGoodsStorageMeta,
+  type FinishedGoodsStorageRow,
+} from "../../../lib/finished-goods-storage-report";
 
 type Balance = { category: string; unit_id: string; production_order_id: string | null; order_no: string | null; product_name: string | null; product_specification: string | null; quantity: string };
 type Notice = AuditRow & { id: string; noticeNo: string; orderNo: string; batchNo?: string | null; noticeDate: string; status: string; noticeQuantity: string; submittedQuantity: string; qcQualifiedQuantity: string; inboundDraftQuantity: string; inboundPostedQuantity: string; availableSubmissionQuantity: string; remainingForInbound: string; operationNameSnapshot: string; unitNameSnapshot: string; productNameSnapshot?: string | null };
@@ -199,6 +208,9 @@ export default function FinishedGoodsStoragePage() {
    */
   const [keyword, setKeyword] = useState("");
   const [finished, setFinished] = useState<Balance[]>([]);
+  const [storageRows, setStorageRows] = useState<FinishedGoodsStorageRow[] | null>(null);
+  const [storageMeta, setStorageMeta] = useState<FinishedGoodsStorageMeta | null>(null);
+  const [exportingStorage, setExportingStorage] = useState(false);
   const [defective, setDefective] = useState<Balance[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [inbounds, setInbounds] = useState<Inbound[]>([]);
@@ -226,13 +238,14 @@ export default function FinishedGoodsStoragePage() {
     fallbackErrorMessage: "成品仓储情况加载失败",
     fetcher: async (targetOrderNo) => {
       const scope = targetOrderNo ? `?order_no=${encodeURIComponent(targetOrderNo)}` : "";
-      const [finishedResult, defectiveResult, noticeResult, inboundResult, outboundResult, outboundNoticeResult] = await Promise.all([
+      const [finishedResult, defectiveResult, noticeResult, inboundResult, outboundResult, outboundNoticeResult, storageReportResult] = await Promise.all([
         apiGet<Balance[]>(`/inventory/balances?category=finished_goods${targetOrderNo ? `&order_no=${encodeURIComponent(targetOrderNo)}` : ""}`),
         apiGet<Balance[]>(`/inventory/balances?category=defective_goods${targetOrderNo ? `&order_no=${encodeURIComponent(targetOrderNo)}` : ""}`),
         apiGet<Notice[]>(`/finished-goods/inbound-notices${scope}`),
         apiGet<Inbound[]>(`/finished-goods/inbounds${scope}`),
         apiGet<Outbound[]>(`/finished-goods/outbounds${scope}`),
         apiGet<OutboundNotice[]>(`/finished-goods/outbound-notices${scope}`),
+        apiGet<FinishedGoodsStorageRow[]>(finishedGoodsStorageDataUrl({ order_no: targetOrderNo })).catch(() => null),
       ]);
       return () => {
         setFinished(finishedResult.data);
@@ -241,6 +254,8 @@ export default function FinishedGoodsStoragePage() {
         setInbounds(inboundResult.data);
         setOutbounds(outboundResult.data);
         setOutboundNotices(outboundNoticeResult.data);
+        setStorageRows(storageReportResult ? storageReportResult.data : null);
+        setStorageMeta((storageReportResult?.meta ?? null) as FinishedGoodsStorageMeta | null);
       };
     },
   });
@@ -500,6 +515,39 @@ export default function FinishedGoodsStoragePage() {
     row.outboundNo, row.orderNo, row.salesOrder?.customer?.name, row.productNameSnapshot, outboundQuantityText(row),
     outboundAmountText(row), outboundShippingText(row), row.outboundNotice?.noticeNo, outboundStatusLabels[row.status] ?? row.status,
   ])) : outbounds, [outbounds, query]);
+  /**
+   * 成品储存情况（屏幕与导出同源）：按当前关键字本地过滤，导出时把同样的筛选条件交给后端。
+   * 接口暂不可用时回退到既有「成品存量」收束表，保证页面不会因新增能力变空。
+   */
+  const visibleStorageRows = useMemo(() => storageRows === null ? [] : (query ? storageRows.filter((row) => fuzzyMatch(query, [
+    row.order_no, row.customer_name, row.product_name, row.unit,
+    row.order_quantity, row.inbound_quantity, row.uninbound_quantity, row.outbound_quantity, row.stock_quantity,
+  ])) : storageRows), [storageRows, query]);
+  const storageColumns = FINISHED_GOODS_STORAGE_COLUMNS.map((column) => ({
+    accessorKey: column.key,
+    header: column.label,
+    meta: { width: column.width },
+    cell: ({ row }: { row: { original: FinishedGoodsStorageRow } }) => {
+      const value = row.original[column.key];
+      if (column.numeric) return formatFinishedGoodsStorageQuantity(value);
+      return value || "-";
+    },
+  }));
+  const stockTotal = storageRows !== null ? storageRows.length : finishedGroups.length;
+  const stockVisible = storageRows !== null ? visibleStorageRows.length : visibleFinishedGroups.length;
+
+  async function exportStorage() {
+    setExportingStorage(true);
+    try {
+      const filters = { order_no: appliedOrderNo, keyword: query };
+      await downloadFile(finishedGoodsStorageExportUrl(filters), finishedGoodsStorageFileName(filters));
+      notifySuccess(`已导出 ${storageRows !== null ? visibleStorageRows.length : visibleFinishedGroups.length} 行成品储存情况`);
+    } catch (cause) {
+      notifyError(cause instanceof Error ? cause.message : "成品储存情况导出失败");
+    } finally {
+      setExportingStorage(false);
+    }
+  }
 
   if (loading && !finished.length && !notices.length) return <LoadingState label="正在加载成品仓储情况" />;
   if (error && !finished.length && !notices.length) return <ErrorState message={error} onRetry={() => void load()} />;
@@ -541,53 +589,77 @@ export default function FinishedGoodsStoragePage() {
       </p>
     </section>
     <section className="panel">
-      <div className="panel-heading"><h2>成品存量</h2><span className="panel-note">按订单号收束（展开到生产单/成品规格），存量口径见下表说明</span>{query ? <span className="panel-note" data-testid="finished-goods-search-count-stock">成品 筛选后 {visibleFinishedGroups.length} / {finishedGroups.length} 条 · 次品 筛选后 {visibleDefective.length} / {defective.length} 条</span> : null}</div>
+      <div className="panel-heading">
+        <h2>成品存量</h2>
+        <span className="panel-note">{storageRows !== null ? "按订单/产品/颜色统计，导出口径与页面一致" : "按订单号收束（展开到生产单/成品规格），存量口径见下表说明"}</span>
+        <Button size="sm" variant="secondary" data-testid="finished-goods-storage-export" disabled={exportingStorage} onClick={() => void exportStorage()}>{exportingStorage ? "导出中…" : "导出 Excel"}</Button>
+        {query ? <span className="panel-note" data-testid="finished-goods-search-count-stock">成品 筛选后 {stockVisible} / {stockTotal} 条 · 次品 筛选后 {visibleDefective.length} / {defective.length} 条</span> : null}
+      </div>
       <div className="panel-body">
-        <h3>成品（按订单号收束，点击条目展开明细）</h3>
-        <p className="panel-note">
-          三个数不是同一个口径，不满足「现存 = 已入库 − 已出库」属正常：
-          现存数量取库存事实余额（入库过账 − 出库过账 + 客户退货回仓 − 转次品/冲销）；
-          已入库 / 已出库是单据口径（只统计已过账的入库单与已过账/已发出/已签收的出库单，
-          不含退货回仓与转次品）。要对账请以「现存数量」为准。
-        </p>
-        {/*
-          这是**手写** `<table>`（有分组展开行，换成 `DataTable` 会丢掉展开能力），拿不到 `meta` 那套，
-          所以照 globals.css 里 `.table-bounded` 那段注释的三件事办：
-          ①表上加 `table-bounded`（= 拿到固定布局 + `overflow: hidden`）；
-          ②每列显式给宽度（fixed 布局下没给宽度的列会被均分），取 `COLUMN_WIDTH.balance*`，总和 100%；
-          ③长文本格自己写 `cell-ellipsis` + `title`（手写表没有 DataTable 那套自动 title）。
-          展开行第一格（`balanceRowText(row)`）是「生产单 / 成品名 / 规格」三个字段的拼串、也是本表最长的一格，
-          所以它带 `cell-ellipsis` + `title`；收束行第一格装的是链接按钮，按 data-table.tsx 的同一口径
-          **不给** `cell-ellipsis`（按钮是原子内联盒，省略号根本不会出现，只会被 `overflow: hidden` 无声裁掉），
-          改为在格子上挂 `title`，悬停看完整订单号。
-        */}
-        <div className="table-wrap"><table className="ui-table table-bounded">
-          <thead><tr><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceOrderNo }}>订单号</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceStock }}>成品现存数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceInbound }}>已入库数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceOutbound }}>已出库数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceDetail }}>明细</th></tr></thead>
-          <tbody>
-            {visibleFinishedGroups.length ? visibleFinishedGroups.map((group) => <Fragment key={group.orderNo}>
-              <tr className="ui-table-row">
-                <td className="ui-table-cell" title={group.orderNo}><Button size="sm" variant="link" aria-expanded={Boolean(expandedOrders[group.orderNo])} onClick={() => toggleGroup(group.orderNo)}>{group.orderNo}</Button></td>
-                <td className="ui-table-cell">{group.stock}</td>
-                <td className="ui-table-cell">{group.inbound}</td>
-                <td className="ui-table-cell">{group.outbound}</td>
-                <td className="ui-table-cell">{group.rows.length} 个成品批次 <Button size="sm" variant="ghost" onClick={() => toggleGroup(group.orderNo)}>{expandedOrders[group.orderNo] ? "收起" : "展开"}</Button></td>
-              </tr>
-              {expandedOrders[group.orderNo] ? group.rows.map((row, index) => <tr className="ui-table-row" key={`${group.orderNo}-${row.production_order_id ?? "none"}-${index}`}>
-                <td className="ui-table-cell cell-ellipsis" title={balanceRowText(row)}>{balanceRowText(row)}</td>
-                <td className="ui-table-cell">{row.quantity}</td>
-                <td className="ui-table-cell">-</td>
-                <td className="ui-table-cell">-</td>
-                <td className="ui-table-cell">{balanceUnitText(row)}</td>
-              </tr>) : null}
-            </Fragment>) : <tr><td className="ui-table-cell" colSpan={5}>
-              {/* 手写表没有 DataTable 的 `empty`，空态由这里给：有查询时说「没有匹配」并给出总数，
-                  没查询时才说「暂无」—— 两句话混用会让用户以为这批成品真的没有数据。 */}
-              {query
-                ? <EmptyState title={`没有匹配“${query}”的成品存量`} description={`共 ${finishedGroups.length} 个订单，换个关键词或点「清除搜索」看全部。`} />
-                : <EmptyState title="暂无成品存量" description="成品入库过账后这里会出现存量。" />}
-            </td></tr>}
-          </tbody>
-        </table></div>
+        {storageRows !== null ? <>
+          <h3>成品储存情况</h3>
+          <p className="panel-note">
+            已入库 / 已出库按单据口径累计（已入库只算已过账入库单；已出库只算已过账/已发出/已签收出库单）；
+            未入库数量 = 订单数量 − 已入库数量，现存数量 = 已入库数量 − 已出库数量；同一产品多个颜色/规格分行独立统计。
+            导出 Excel 与当前页面筛选一致，数值列可直接求和。
+          </p>
+          <div data-testid="finished-goods-storage-report">
+            <DataTable
+              columns={storageColumns}
+              data={visibleStorageRows}
+              empty={query
+                ? <EmptyState title={`没有匹配“${query}”的成品储存情况`} description={`共 ${storageRows.length} 条，换个关键词或点「清除搜索」看全部。`} />
+                : <EmptyState title="暂无成品储存情况" description="成品入库过账后这里会出现储存数据。" />}
+            />
+          </div>
+          {storageMeta?.generated_at ? <span className="panel-note" data-testid="finished-goods-storage-generated-at">统计时间：{formatBeijing(storageMeta.generated_at, { seconds: true })}</span> : null}
+        </> : <>
+          <h3>成品（按订单号收束，点击条目展开明细）</h3>
+          <p className="panel-note">
+            三个数不是同一个口径，不满足「现存 = 已入库 − 已出库」属正常：
+            现存数量取库存事实余额（入库过账 − 出库过账 + 客户退货回仓 − 转次品/冲销）；
+            已入库 / 已出库是单据口径（只统计已过账的入库单与已过账/已发出/已签收的出库单，
+            不含退货回仓与转次品）。要对账请以「现存数量」为准。
+          </p>
+          {/*
+            这是**手写** `<table>`（有分组展开行，换成 `DataTable` 会丢掉展开能力），拿不到 `meta` 那套，
+            所以照 globals.css 里 `.table-bounded` 那段注释的三件事办：
+            ①表上加 `table-bounded`（= 拿到固定布局 + `overflow: hidden`）；
+            ②每列显式给宽度（fixed 布局下没给宽度的列会被均分），取 `COLUMN_WIDTH.balance*`，总和 100%；
+            ③长文本格自己写 `cell-ellipsis` + `title`（手写表没有 DataTable 那套自动 title）。
+            展开行第一格（`balanceRowText(row)`）是「生产单 / 成品名 / 规格」三个字段的拼串、也是本表最长的一格，
+            所以它带 `cell-ellipsis` + `title`；收束行第一格装的是链接按钮，按 data-table.tsx 的同一口径
+            **不给** `cell-ellipsis`（按钮是原子内联盒，省略号根本不会出现，只会被 `overflow: hidden` 无声裁掉），
+            改为在格子上挂 `title`，悬停看完整订单号。
+          */}
+          <div className="table-wrap"><table className="ui-table table-bounded">
+            <thead><tr><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceOrderNo }}>订单号</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceStock }}>成品现存数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceInbound }}>已入库数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceOutbound }}>已出库数量</th><th className="ui-table-head" style={{ width: COLUMN_WIDTH.balanceDetail }}>明细</th></tr></thead>
+            <tbody>
+              {visibleFinishedGroups.length ? visibleFinishedGroups.map((group) => <Fragment key={group.orderNo}>
+                <tr className="ui-table-row">
+                  <td className="ui-table-cell" title={group.orderNo}><Button size="sm" variant="link" aria-expanded={Boolean(expandedOrders[group.orderNo])} onClick={() => toggleGroup(group.orderNo)}>{group.orderNo}</Button></td>
+                  <td className="ui-table-cell">{group.stock}</td>
+                  <td className="ui-table-cell">{group.inbound}</td>
+                  <td className="ui-table-cell">{group.outbound}</td>
+                  <td className="ui-table-cell">{group.rows.length} 个成品批次 <Button size="sm" variant="ghost" onClick={() => toggleGroup(group.orderNo)}>{expandedOrders[group.orderNo] ? "收起" : "展开"}</Button></td>
+                </tr>
+                {expandedOrders[group.orderNo] ? group.rows.map((row, index) => <tr className="ui-table-row" key={`${group.orderNo}-${row.production_order_id ?? "none"}-${index}`}>
+                  <td className="ui-table-cell cell-ellipsis" title={balanceRowText(row)}>{balanceRowText(row)}</td>
+                  <td className="ui-table-cell">{row.quantity}</td>
+                  <td className="ui-table-cell">-</td>
+                  <td className="ui-table-cell">-</td>
+                  <td className="ui-table-cell">{balanceUnitText(row)}</td>
+                </tr>) : null}
+              </Fragment>) : <tr><td className="ui-table-cell" colSpan={5}>
+                {/* 手写表没有 DataTable 的 `empty`，空态由这里给：有查询时说「没有匹配」并给出总数，
+                    没查询时才说「暂无」—— 两句话混用会让用户以为这批成品真的没有数据。 */}
+                {query
+                  ? <EmptyState title={`没有匹配“${query}”的成品存量`} description={`共 ${finishedGroups.length} 个订单，换个关键词或点「清除搜索」看全部。`} />
+                  : <EmptyState title="暂无成品存量" description="成品入库过账后这里会出现存量。" />}
+              </td></tr>}
+            </tbody>
+          </table></div>
+        </>}
         <h3>次品</h3>
         {/*
           次品空态同样分两种：`query` 非空说「没有匹配」，否则说「暂无」。
