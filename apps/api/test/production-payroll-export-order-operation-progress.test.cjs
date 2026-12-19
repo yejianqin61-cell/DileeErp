@@ -13,7 +13,9 @@ const { ProductionPayrollExportService } = require("../dist/modules/production/p
 //   4) 同一订单按工序 sequenceNo 排序；
 //   5) 计划数量为 0 时完成率是「—」，不是 NaN/Infinity；
 //   6) 软删除的日报、已取消的工序/生产单不进表；
-//   7) 计薪合计数按订单号 + 工序名称汇总所有员工的计件/计时薪资（计件=数量×单价，计时=时长×单价），多条累加，无记录为 0。
+//   7) 计薪合计数按订单号 + 工序名称汇总所有员工的计件/计时薪资（计件=数量×单价，计时=时长×单价），多条累加，无记录为 0；
+//   8) 新增「工序月份 / 工序产量」：按报工月份拆行，月份取 yyyy-MM，产量按订单 + 工序 + 月份汇总两源较大者，
+//      行序 订单号 → 工序顺序 → 工序月份升序。
 
 const day = (text) => new Date(`${text}T00:00:00.000Z`);
 
@@ -87,13 +89,15 @@ function createPrisma(state) {
   const groupBy = (rows, { by, where }, sumFields) => {
     const groups = new Map();
     for (const row of rows.filter((item) => matchesReport(item, where))) {
-      const key = row[by[0]];
-      const group = groups.get(key) ?? { key, sums: Object.fromEntries(sumFields.map((field) => [field, new Prisma.Decimal(0)])), min: null };
+      const key = by.map((field) => (row[field] instanceof Date ? row[field].toISOString() : String(row[field]))).join("|");
+      const group = groups.get(key) ?? {
+        fields: Object.fromEntries(by.map((field) => [field, row[field]])),
+        sums: Object.fromEntries(sumFields.map((field) => [field, new Prisma.Decimal(0)])),
+      };
       for (const field of sumFields) group.sums[field] = group.sums[field].plus(row[field] ?? 0);
-      if (!group.min || row.reportDate < group.min) group.min = row.reportDate;
       groups.set(key, group);
     }
-    return [...groups.values()].map((group) => ({ [by[0]]: group.key, _sum: group.sums, _min: { reportDate: group.min } }));
+    return [...groups.values()].map((group) => ({ ...group.fields, _sum: group.sums }));
   };
   return {
     productionOrder: {
@@ -121,12 +125,28 @@ async function exportReport(filters, state = fixture()) {
 
 const cells = (row) => row.slice(0, 8).map((value) => (value === null || value === undefined ? "" : value));
 
-test("全部订单：只列已开工工序，按订单号 + 工序顺序排列，完工数量取两源较大者", async () => {
+test("全部订单：只列已开工工序，按订单号 + 工序顺序排列，完工数量取两源较大者，并带工序月份与工序产量", async () => {
   const { rows, data, audit } = await exportReport({});
   assert.equal(rows[0][0], "订单生产工序进度统计表");
+  const headerIndex = rows.findIndex((row) => Array.isArray(row) && row[0] === "订单号" && row[1] === "工序名称");
+  assert.deepEqual(rows[headerIndex], [
+    "订单号",
+    "工序名称",
+    "生产状态",
+    "开工日期",
+    "计划数量",
+    "完工数量",
+    "完成率",
+    "计薪合计数",
+    "工序月份",
+    "工序产量",
+  ]);
   assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
   assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
   assert.deepEqual(cells(data[2]), ["SO-2026-002", "裁剪", "已完工", "2026-06-05", 200, 250, "125.00%", 0]);
+  assert.deepEqual([data[0][8], data[0][9]], ["2026-06", 60]);
+  assert.deepEqual([data[1][8], data[1][9]], ["2026-06", 50]);
+  assert.deepEqual([data[2][8], data[2][9]], ["2026-06", 250]);
   // 未开工的包装、已取消工序、已取消生产单都不在「全部订单」里
   assert.equal(data.length, 3);
   assert.equal(audit.calls.length, 1);
@@ -139,9 +159,40 @@ test("指定单个订单：保留未开工工序，开工日期留空，计划�
   assert.equal(rows[1][1], "SO-2026-001");
   assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
   assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
-  // 包装：没有报工 → 未开工、开工日期空、计划 0 → 完成率「—」，计薪合计无记录为 0
+  // 包装：没有报工 → 未开工、开工日期空、计划 0 → 完成率「—」，计薪合计无记录为 0；月份留空、当月产量 0
   assert.deepEqual(cells(data[2]), ["SO-2026-001", "包装", "未开工", "", 0, 0, "—", 0]);
+  assert.deepEqual([data[2][8], data[2][9]], ["", 0]);
   assert.equal(data.length, 3, "已取消工序不能混进单订单视图");
+});
+
+test("跨月报工按月份拆分为多行，累计字段重复展示，排序为订单号 → 工序顺序 → 工序月份升序", async () => {
+  const state = fixture();
+  state.orders.push({
+    id: "po-0",
+    orderNo: "SO-2026-000",
+    productionOrderNo: "MO-2026-000",
+    status: "in_progress",
+    deletedAt: null,
+    operations: [
+      { id: "opr-0-sew", operationNameSnapshot: "缝制", sequenceNo: 2, targetQuantity: new Prisma.Decimal("100"), status: "active", deletedAt: null },
+      { id: "opr-0-cut", operationNameSnapshot: "裁剪", sequenceNo: 1, targetQuantity: new Prisma.Decimal("100"), status: "active", deletedAt: null },
+    ],
+  });
+  // 故意先插 8 月再插 7 月：输出仍须按月份升序
+  state.operationReports.push(
+    { productionOrderOperationId: "opr-0-cut", reportDate: day("2026-08-10"), completedQuantity: new Prisma.Decimal("30"), deletedAt: null },
+    { productionOrderOperationId: "opr-0-cut", reportDate: day("2026-07-10"), completedQuantity: new Prisma.Decimal("20"), deletedAt: null },
+    { productionOrderOperationId: "opr-0-sew", reportDate: day("2026-06-10"), completedQuantity: new Prisma.Decimal("10"), deletedAt: null },
+  );
+  const { data } = await exportReport({ order_no: "SO-2026-000" }, state);
+  assert.deepEqual(
+    data.map((row) => [row[0], row[1], row[8], row[9], row[5]]),
+    [
+      ["SO-2026-000", "裁剪", "2026-07", 20, 50],
+      ["SO-2026-000", "裁剪", "2026-08", 30, 50],
+      ["SO-2026-000", "缝制", "2026-06", 10, 10],
+    ],
+  );
 });
 
 test("指定订单只开工了一部分工序：已开工与未开工的工序同时列出，未开工不因空数据被丢掉", async () => {

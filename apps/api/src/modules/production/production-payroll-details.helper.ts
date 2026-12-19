@@ -305,7 +305,11 @@ export function buildMeasurementSummaryRow(rows: StandaloneMeasurementRow[]): Ar
   ];
 }
 
-/** 订单生产工序进度统计表数据行聚合。 */
+/**
+ * 订单生产工序进度统计表数据行聚合：
+ * 一行 = 一张生产单的一道有效工序在一个报工月份内的进度；跨月报工按月份拆行，不合并。
+ * 未开工工序在“指定单个订单”视图中保留一行（工序月份留空、工序产量为 0）。
+ */
 export async function queryOrderOperationProgressRows(prisma: PrismaService, orderNo: string | null) {
   const orders = await prisma.productionOrder.findMany({
     where: { deletedAt: null, NOT: { status: "cancelled" }, ...(orderNo ? { orderNo } : {}) },
@@ -325,50 +329,70 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
   const [operationReports, employeeReports] = operationIds.length
     ? await Promise.all([
         prisma.operationDailyReport.groupBy({
-          by: ["productionOrderOperationId"],
+          by: ["productionOrderOperationId", "reportDate"],
           where: { productionOrderOperationId: { in: operationIds }, deletedAt: null },
           _sum: { completedQuantity: true },
-          _min: { reportDate: true },
         }),
         prisma.employeeDailyReport.groupBy({
-          by: ["productionOrderOperationId"],
+          by: ["productionOrderOperationId", "reportDate"],
           where: { productionOrderOperationId: { in: operationIds }, deletedAt: null },
           _sum: { quantity: true, calculatedAmount: true },
-          _min: { reportDate: true },
         }),
       ])
     : [[], []];
-  type SourceTotals = { quantity: Prisma.Decimal; start: Date | null };
-  const operationTotals = new Map<string, SourceTotals>();
-  for (const row of operationReports) {
-    const current = operationTotals.get(row.productionOrderOperationId) ?? {
-      quantity: new Prisma.Decimal(0),
-      start: null,
-    };
-    current.quantity = current.quantity.plus(row._sum.completedQuantity ?? 0);
-    const date = row._min.reportDate ?? null;
-    if (date && (!current.start || date < current.start)) current.start = date;
-    operationTotals.set(row.productionOrderOperationId, current);
-  }
-  const employeeTotals = new Map<string, SourceTotals & { amount: Prisma.Decimal }>();
-  for (const row of employeeReports) {
-    const current = employeeTotals.get(row.productionOrderOperationId) ?? {
-      quantity: new Prisma.Decimal(0),
-      start: null,
+  type MonthTotals = { operation: Prisma.Decimal; employee: Prisma.Decimal };
+  type OperationTotals = {
+    operationQuantity: Prisma.Decimal;
+    employeeQuantity: Prisma.Decimal;
+    amount: Prisma.Decimal;
+    start: Date | null;
+    months: Map<string, MonthTotals>;
+  };
+  const totalsByOperation = new Map<string, OperationTotals>();
+  const totalsOf = (operationId: string): OperationTotals => {
+    const existing = totalsByOperation.get(operationId);
+    if (existing) return existing;
+    const created: OperationTotals = {
+      operationQuantity: new Prisma.Decimal(0),
+      employeeQuantity: new Prisma.Decimal(0),
       amount: new Prisma.Decimal(0),
+      start: null,
+      months: new Map<string, MonthTotals>(),
     };
-    current.quantity = current.quantity.plus(row._sum.quantity ?? 0);
-    current.amount = current.amount.plus(row._sum.calculatedAmount ?? 0);
-    const date = row._min.reportDate ?? null;
-    if (date && (!current.start || date < current.start)) current.start = date;
-    employeeTotals.set(row.productionOrderOperationId, current);
+    totalsByOperation.set(operationId, created);
+    return created;
+  };
+  const monthTotalsOf = (totals: OperationTotals, date: Date): MonthTotals => {
+    const key = date.toISOString().slice(0, 7);
+    const existing = totals.months.get(key);
+    if (existing) return existing;
+    const created: MonthTotals = { operation: new Prisma.Decimal(0), employee: new Prisma.Decimal(0) };
+    totals.months.set(key, created);
+    return created;
+  };
+  for (const row of operationReports) {
+    const totals = totalsOf(row.productionOrderOperationId);
+    const quantity = row._sum.completedQuantity ?? 0;
+    totals.operationQuantity = totals.operationQuantity.plus(quantity);
+    const month = monthTotalsOf(totals, row.reportDate);
+    month.operation = month.operation.plus(quantity);
+    if (!totals.start || row.reportDate < totals.start) totals.start = row.reportDate;
+  }
+  for (const row of employeeReports) {
+    const totals = totalsOf(row.productionOrderOperationId);
+    const quantity = row._sum.quantity ?? 0;
+    totals.employeeQuantity = totals.employeeQuantity.plus(quantity);
+    totals.amount = totals.amount.plus(row._sum.calculatedAmount ?? 0);
+    const month = monthTotalsOf(totals, row.reportDate);
+    month.employee = month.employee.plus(quantity);
+    if (!totals.start || row.reportDate < totals.start) totals.start = row.reportDate;
   }
   const payrollKeyOf = (orderNo: string, operationName: string) => JSON.stringify([orderNo, operationName]);
   const payrollTotals = new Map<string, Prisma.Decimal>();
   for (const order of orders) {
     for (const operation of order.operations) {
       const key = payrollKeyOf(order.orderNo, operation.operationNameSnapshot);
-      const amount = employeeTotals.get(operation.id)?.amount ?? new Prisma.Decimal(0);
+      const amount = totalsByOperation.get(operation.id)?.amount ?? new Prisma.Decimal(0);
       payrollTotals.set(key, (payrollTotals.get(key) ?? new Prisma.Decimal(0)).plus(amount));
     }
   }
@@ -383,21 +407,19 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
     completedQuantity: Prisma.Decimal;
     completionRate: string;
     payrollTotal: Prisma.Decimal;
+    operationMonth: string | null;
+    operationQuantity: Prisma.Decimal;
   };
   const rows: ProgressRow[] = [];
   const zero = new Prisma.Decimal(0);
   for (const order of orders) {
     for (const operation of order.operations) {
-      const operationSource = operationTotals.get(operation.id);
-      const employeeSource = employeeTotals.get(operation.id);
+      const totals = totalsByOperation.get(operation.id);
       const completedQuantity = Prisma.Decimal.max(
-        operationSource?.quantity ?? zero,
-        employeeSource?.quantity ?? zero,
+        totals?.operationQuantity ?? zero,
+        totals?.employeeQuantity ?? zero,
       );
-      const starts = [operationSource?.start, employeeSource?.start].filter(
-        (date): date is Date => date instanceof Date,
-      );
-      const start = starts.length ? new Date(Math.min(...starts.map((date) => date.valueOf()))) : null;
+      const start = totals?.start ?? null;
       const started = start !== null;
       if (!orderNo && !started) continue;
       const status =
@@ -409,7 +431,7 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
       const completionRate = operation.targetQuantity.eq(0)
         ? "—"
         : `${completedQuantity.div(operation.targetQuantity).times(100).toFixed(2)}%`;
-      rows.push({
+      const base: Omit<ProgressRow, "operationMonth" | "operationQuantity"> = {
         orderNo: order.orderNo,
         productionOrderNo: order.productionOrderNo,
         operationName: operation.operationNameSnapshot,
@@ -420,13 +442,26 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
         completedQuantity,
         completionRate,
         payrollTotal: payrollTotals.get(payrollKeyOf(order.orderNo, operation.operationNameSnapshot)) ?? zero,
-      });
+      };
+      const months = totals ? [...totals.months.entries()].sort(([left], [right]) => byCodeUnit(left, right)) : [];
+      if (!months.length) {
+        rows.push({ ...base, operationMonth: null, operationQuantity: zero });
+        continue;
+      }
+      for (const [month, monthTotals] of months) {
+        rows.push({
+          ...base,
+          operationMonth: month,
+          operationQuantity: Prisma.Decimal.max(monthTotals.operation, monthTotals.employee),
+        });
+      }
     }
   }
   rows.sort(
     (left, right) =>
       byCodeUnit(left.orderNo, right.orderNo) ||
       left.sequenceNo - right.sequenceNo ||
+      byCodeUnit(left.operationMonth ?? "", right.operationMonth ?? "") ||
       byCodeUnit(left.productionOrderNo, right.productionOrderNo) ||
       byCodeUnit(left.operationName, right.operationName),
   );
