@@ -213,19 +213,30 @@ export class ProductionPayrollExportService {
     );
   }
 
-  /** 订单生产工序进度统计表：一行 = 一个订单下的一道有效工序。 */
+  /** 订单生产工序进度统计表：一行 = 一个订单下的一道有效工序在一个报工月份内的进度；跨月按月份拆行。 */
   async exportOrderOperationProgress(filters: { order_no?: string }, user: CurrentUser) {
     const orderNo = filters.order_no?.trim() || null;
     const rows = await queryOrderOperationProgressRows(this.prisma, orderNo);
-    const header = ["订单号", "工序名称", "生产状态", "开工日期", "计划数量", "完工数量", "完成率", "计薪合计数"];
+    const header = [
+      "订单号",
+      "工序名称",
+      "生产状态",
+      "开工日期",
+      "计划数量",
+      "完工数量",
+      "完成率",
+      "计薪合计数",
+      "工序月份",
+      "工序产量",
+    ];
     const sheetRows: Array<Array<string | number | null>> = [
       ["订单生产工序进度统计表"],
       ["订单范围", orderNo ?? "全部订单"],
       [
         "数据范围",
         `${orderNo
-          ? "该订单的全部有效工序；未开工的工序也列出，开工日期留空。"
-          : "全部订单下已开工的工序记录。"}完工数量取工序日报与员工日报累计的较大者；计薪合计数按订单号 + 工序名称汇总该订单该工序所有员工的计件与计时薪资（计件 = 数量 × 单价，计时 = 时长 × 单价），无记录为 0。`,
+          ? "该订单的全部有效工序；未开工的工序也列出，开工日期留空，工序月份留空、工序产量为 0。"
+          : "全部订单下已开工的工序记录。"}同一订单同一工序跨月报工时按报工月份拆分为多行、不合并；工序月份取该工序实际报工日期所在年月（yyyy-MM）；工序产量按订单 + 工序 + 工序月份汇总当月工序日报与员工日报的较大者；完工数量取该工序工序日报与员工日报累计的较大者；计薪合计数按订单号 + 工序名称汇总该订单该工序所有员工的计件与计时薪资（计件 = 数量 × 单价，计时 = 时长 × 单价），无记录为 0。两个新增字段均由系统汇总计算。`,
       ],
       ["生成时间", beijingDateTime(new Date(), { seconds: true })],
       ["导出人", user.username],
@@ -242,6 +253,8 @@ export class ProductionPayrollExportService {
             num(row.completedQuantity),
             row.completionRate,
             num(row.payrollTotal),
+            row.operationMonth ?? "",
+            num(row.operationQuantity),
           ] as Array<string | number | null>,
       ),
     ];
