@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from "@nestjs/common";
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsOptional, IsObject, IsString, IsUUID, MaxLength, ValidateNested } from "class-validator";
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsOptional, IsObject, IsString, IsUUID, Matches, MaxLength, ValidateNested } from "class-validator";
 import { Type } from "class-transformer";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
 import type { CurrentUser as CurrentUserType } from "../../platform/auth/auth.service";
@@ -12,7 +12,7 @@ import { WAREHOUSE_CATALOG } from "./warehouse-catalog";
 
 class ItemDto { @IsUUID() material_id!: string; @IsUUID() unit_id!: string; @IsOptional() @IsUUID() bom_item_id?: string; @IsOptional() @IsUUID() supplier_id?: string; @IsOptional() @IsDateString() expected_date?: string; @IsOptional() @IsString() model?: string; @IsString() quantity!: string; @IsString() unit_price!: string; @IsOptional() @IsString() tax_rate?: string; @IsOptional() @IsString() extra_fee?: string; @IsOptional() @IsObject() extension_data?: Record<string, unknown>; }
 class PurchaseOrderDto { @IsString() order_no!: string; @IsOptional() @IsUUID() bom_id?: string; @IsOptional() bom_version?: number; @IsOptional() @IsUUID() supplier_id?: string; @IsOptional() @IsDateString() purchase_date?: string; @IsOptional() @IsDateString() expected_date?: string; @IsOptional() @IsString() currency?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsObject() extension_data?: Record<string, unknown>; @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ItemDto) items?: ItemDto[]; }
-class ReceiptDto { @IsString() quantity!: string; @IsDateString() received_date!: string; @IsOptional() @IsString() reference_no?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsString() idempotency_key?: string; @IsOptional() @IsString() over_receipt_reason?: string; /** 入库地点：同安仓 / 晋江仓 / 大田仓；不传按历史口径回落同安仓。 */ @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string; }
+class ReceiptDto { @IsString() quantity!: string; @IsDateString() received_date!: string; /** 到货通知发出日期；不传默认北京时间当天。 */ @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "通知日期必须是 YYYY-MM-DD 格式" }) notice_date?: string; @IsOptional() @IsString() reference_no?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsString() idempotency_key?: string; @IsOptional() @IsString() over_receipt_reason?: string; /** 入库地点：同安仓 / 晋江仓 / 大田仓；不传按历史口径回落同安仓。 */ @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string; }
 // 按供应商收束：groups 里每一组生成一张采购单（同供应商的物料合在一张单上）。
 // `supplier_id` 可空 = 这一组是「刚导入、还没定供应商」的行；保存草稿允许，下单时会被 service 拒掉。
 class SplitGroupDto { @IsOptional() @IsUUID() supplier_id?: string; @IsOptional() @IsString() @MaxLength(10) currency?: string; @IsOptional() @IsDateString() expected_date?: string; @IsOptional() @IsString() @MaxLength(1000) remark?: string; @IsArray() @ValidateNested({ each: true }) @Type(() => ItemDto) items!: ItemDto[]; }
@@ -21,7 +21,7 @@ class PurchaseOrderSplitDto { @IsString() order_no!: string; @IsOptional() @IsUU
 class PurchaseOrderSplitExistingDto extends PurchaseOrderSplitDto { @IsOptional() @IsString() @MaxLength(1000) reason?: string; }
 /** BOM 行下单情况的查询入参（新建采购单时给采购员看哪几行已经买过）。 */
 class BomItemOrderStatusQueryDto { @IsUUID() bom_id!: string; }
-class ReceiptUpdateDto { @IsString() quantity!: string; @IsOptional() @IsString() reference_no?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsString() over_receipt_reason?: string; @IsString() reason!: string; /** 修改入库地点；不传保持原值。 */ @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string; }
+class ReceiptUpdateDto { @IsString() quantity!: string; /** 修改通知日期；不传保持原值。 */ @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "通知日期必须是 YYYY-MM-DD 格式" }) notice_date?: string; @IsOptional() @IsString() reference_no?: string; @IsOptional() @IsString() remark?: string; @IsOptional() @IsString() over_receipt_reason?: string; @IsString() reason!: string; /** 修改入库地点；不传保持原值。 */ @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string; }
 class ReasonDto { @IsString() @MaxLength(1000) reason!: string; }
 /**
  * 批量到货（2026-12-07，T-0039）：采购单列表勾选多张单，一次性按每行剩余数量登记到货。
@@ -33,6 +33,8 @@ class ReasonDto { @IsString() @MaxLength(1000) reason!: string; }
 class BatchReceiptDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @IsUUID(undefined, { each: true }) purchase_order_ids!: string[];
   @IsDateString() received_date!: string;
+  /** 到货通知发出日期；不传默认北京时间当天。 */
+  @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "通知日期必须是 YYYY-MM-DD 格式" }) notice_date?: string;
   @IsOptional() @IsString() @MaxLength(30) warehouse_code?: string;
   @IsOptional() @IsString() @MaxLength(1000) reference_no?: string;
   @IsOptional() @IsString() @MaxLength(1000) remark?: string;
