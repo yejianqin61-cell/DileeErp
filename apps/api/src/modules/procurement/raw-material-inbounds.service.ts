@@ -43,6 +43,8 @@ export class RawMaterialInboundsService {
       // 入库地点来自到货批次：入库单不重复存一份，避免两处口径漂移。
       warehouse_code: warehouseOf(row.purchaseReceipt.extensionData).code,
       warehouse_name: warehouseOf(row.purchaseReceipt.extensionData).name,
+      // 到货通知发出日期随到货批次下发（老到货批次没有该字段时为 null）。
+      notice_date: (row.purchaseReceipt.extensionData as { notice_date?: string | null } | null)?.notice_date ?? null,
       batch_sequence: Number((row.purchaseReceipt.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? (row.incomingInspection.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? 1),
       inspection_status: row.incomingInspection.status,
       // 扁平字段（与本接口已有的 purchase_order_no / receipt_no 同风格）：界面直接显示，不用再映射。

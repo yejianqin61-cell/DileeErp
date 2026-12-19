@@ -40,6 +40,7 @@ import { OrderNoWithOrphan } from "../../../components/data/orphan-badge";
 import { paymentTermOptions, printFieldsDefaults, printFieldsPayload } from "../../../lib/purchase-order-print";
 import { DEFAULT_WAREHOUSE_CODE, fetchWarehouseOptions, warehouseOptions, type WarehouseOption } from "../../../lib/warehouse-catalogue";
 import { notifyError, notifySuccess } from "../../../components/ui/toaster";
+import { formatBeijingDate } from "../../../lib/audit-time";
 
 type Receipt = { id: string; receiptNo: string; quantity: string; status?: string };
 type PurchaseItem = { id: string; materialId: string; quantity: string; unitPrice?: string; unit?: { name?: string }; receipts: Receipt[] };
@@ -87,6 +88,7 @@ function canBatchReceive(order: PurchaseOrder) {
  */
 const downloadErrorOf = (cause: unknown, fallback: string) => (cause instanceof Error && cause.message ? cause.message : fallback);
 const statusMap: Record<string, string> = { ordered: "已下单", partially_arrived: "部分到货", arrived_complete: "到货完成" };
+const todayDate = () => formatBeijingDate(new Date());
 
 /**
  * 采购单列表的列宽（2026-10-09：`DataTable` 一律 `table-layout: fixed`，没写宽度的列由浏览器**均分**，
@@ -225,6 +227,7 @@ export default function PurchaseOrdersPage() {
           type: "info",
           label: `将按每行剩余未到货数量一次性登记到货：${selectedOrders.map((order) => order.purchaseOrderNo).join("、")}。${selectedOrders.length} 张单共用下面这一组入库地点/参考号；质检判定后由仓库「通知入库」。`,
         },
+        { name: "notice_date", label: "通知日期", type: "date", required: true, defaultValue: todayDate() },
         // 公司采购的原料会送到同安 / 晋江 / 大田三个仓；历史口径缺省同安仓。
         { name: "warehouse_code", label: "入库地点（整批共用）", type: "select", required: true, defaultValue: DEFAULT_WAREHOUSE_CODE, options: warehouses },
         { name: "reference_no", label: "到货参考号（选填，整批共用）" },
@@ -240,6 +243,7 @@ export default function PurchaseOrdersPage() {
       const result = await apiPost<BatchArrivalResult>("/purchase-orders/batch-receipts", {
         purchase_order_ids: selectedOrders.map((order) => order.id),
         received_date: new Date().toISOString(),
+        notice_date: values.notice_date,
         warehouse_code: values.warehouse_code,
         reference_no: values.reference_no || undefined,
         remark: values.remark || undefined,

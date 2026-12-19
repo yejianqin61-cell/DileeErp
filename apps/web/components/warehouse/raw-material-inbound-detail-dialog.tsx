@@ -54,6 +54,8 @@ export type RawMaterialInboundRow = AuditRow & {
   /** 入库地点（由到货批次的仓库档案派生；历史单缺省同安仓）。 */
   warehouse_code?: string | null;
   warehouse_name?: string | null;
+  /** 到货通知发出日期（由关联到货批次派生；历史到货批次没有该字段时为空）。 */
+  notice_date?: string | null;
   batch_sequence?: number | null;
   inspection_status?: string | null;
   material_code?: string | null;
@@ -139,6 +141,7 @@ function detailFields(inbound: RawMaterialInboundRow): DetailField[] {
     { label: "订单号", value: inbound.orderNo },
     { label: "采购单号", value: inbound.purchase_order_no },
     { label: "到货记录", value: inbound.receipt_no },
+    { label: "通知日期", value: inbound.notice_date },
     { label: "入库地点", value: inbound.warehouse_name ?? inbound.warehouse_code },
     { label: "到货批次", value: `第 ${inbound.batch_sequence ?? "-"} 批` },
     { label: "供应商", value: inbound.supplier_name },

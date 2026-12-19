@@ -47,42 +47,40 @@ const inboundStatusText = (status: string) => inboundStatusLabels[status] ?? sta
  *   - `.ui-table-cell` 是 `padding: 12px`（`globals.css:89`），即**每格左右各吃掉 12px**：
  *     一列定 n% 后真正能放字的宽度是 `n% × 1034 - 24`（8% → 58.7px，与 `components/data/audit-columns.tsx:44`
  *     记的实测值一致）。所以「够不够放」要按这个减完的数看，不是按百分比本身看；
- *   - 本表 13 列 = 11 列业务列 + `auditColumns()` 产出的「创建人 / 最后修改人」。后两列**刻意不在
- *     这里给宽度**（工厂用法不能改，`lib/audit-columns-coverage.test.mjs` 有守卫），所以这 11 列的总和
+ *   - 本表 14 列 = 12 列业务列 + `auditColumns()` 产出的「创建人 / 最后修改人」。后两列**刻意不在
+ *     这里给宽度**（工厂用法不能改，`lib/audit-columns-coverage.test.mjs` 有守卫），所以这 12 列的总和
  *     必须是 **84%**，剩下 16% 由那两列均分（各 8% → 58.7px，正好是工厂注释里记的宽度）。
  */
 const COLUMN_WIDTH = {
-  // ── 四张单号列：内容 14~16 字符 ≈ 110px（需求 10.6%），但 84% 要分给 11 列，
-  //    单号只能落在规则下限 8%（= 58.7px，放得下约 8 个字符）；长出来的部分统一靠
+  // ── 四张单号列：内容 14~16 字符 ≈ 110px（需求 10.6%），但 84% 要分给 12 列，
+  //    单号只能落在规则下限附近（7% = 48.4px 可放约 6 个字符）；长出来的部分统一靠
   //    「cell-ellipsis 省略 + hover 看全文」兜住 —— 这是本次口径下的既定取舍。
-  inboundNo: "8%",
-  orderNo: "8%",
-  purchaseOrderNo: "8%",
-  receiptNo: "8%",
-  // 到货批次是派生串「第 12 批」≈ 5 个字符 ≈ 45px = 4.4%，属短串 → 5%。
-  batch: "5%",
-  // 数量：几位小数的数字串（"1234.0000" ≈ 58px = 5.6%），取规则 4%~6% 的中段 5%。
-  quantity: "5%",
+  inboundNo: "7%",
+  orderNo: "7%",
+  purchaseOrderNo: "7%",
+  receiptNo: "7%",
+  // 通知日期：定长 10 字符（`2026-11-18`）≈ 66.5px + 24px 内边距 = 90.5px ≈ 8.8% → 9%。
+  noticeDate: "9%",
+  // 到货批次是派生串「第 12 批」≈ 5 个字符 ≈ 45px = 4.4%，属短串 → 4%。
+  batch: "4%",
+  // 数量：几位小数的数字串（"1234.0000" ≈ 58px = 5.6%），取规则 4%~6% 下限 4%。
+  quantity: "4%",
   // 质检状态：接口原样下发的状态码（最长 conditionally_accepted = 22 字符 ≈ 158px = 15%），
-  // 远超「短状态 4%~6%」的上限 —— 顶格 6% 也只能放 4 个字符。按 5% 与「入库状态」对齐，
-  // 长码仍然 hover 看全文（这一列只有 accessorKey，title 取的就是屏幕上那串原码，两边一致）。
+  // 远超「短状态 4%~6%」的上限 —— 长码仍然 hover 看全文。
   inspectionStatus: "5%",
   // 入库状态：「待入库登记」5 个汉字 ≈ 65px = 6.3%，但它是固定枚举（三个值）+ 可省略 → 5%。
   status: "5%",
-  // 应付来源是拼接串「金额（状态）」（"12345.6700（待通知财务）" ≈ 170px = 16%）：
-  // 拼接串按规则下限 8% —— 预算也只够给它 8%（58.7px 放得下金额前 8 位），全文 hover 可见。
-  payable: "7%",
+  // 应付来源是拼接串「金额（状态）」，预算只够给它 5%（51.7px），全文 hover 可见。
+  payable: "5%",
   // 财务付款：这一列有的行渲染的是按钮（`ui-button-sm`「通知财务付款」= 6 汉字 × 12px + 左右各 10px
-  // 内边距 ≈ 92px），加本格 24px 内边距 = 116px → 116 ÷ 1034 = 11.2% → 取 12%。
+  // 内边距 ≈ 92px），加本格 24px 内边距 = 116px → 116 ÷ 1034 = 11.2% → 取 11%。
   // 为什么必须给够：这一列下面挂了 `accessorFn`（自动 title 取得到文字），DataTable 会给它加
   // `cell-ellipsis`（`white-space: nowrap` + `overflow: hidden`）—— 放不下时按钮会被**无声裁掉**，
   // 不是换成省略号。
   finance: "11%",
-  // 操作列最多同时两个按钮（「编辑」+ 已过账行的「冲销」）：44px + 间距 4px + 44px = 92px，
-  // 加本格 24px 内边距 = 116px → 11.2% → 12%。同理不能少：`.action-row` 虽会 flex 换行，
-  // 但 92px 挤进更窄的格子会把两个按钮叠成两行、把行高撑起来。
+  // 操作列最多同时两个按钮（「编辑」+ 已过账行的「冲销」），给 13% 并允许 action-row 换行。
   // 编辑 / 冲销保持在同一行，避免入库记录的行高被操作按钮撑开。
-  actions: "14%",
+  actions: "13%",
 } as const;
 
 export default function InboundsPage() {
@@ -208,7 +206,7 @@ export default function InboundsPage() {
   const visibleInbounds = useMemo(() => {
     if (!keyword.trim()) return inbounds;
     return inbounds.filter((row) => fuzzyMatch(keyword, [
-      row.inboundNo, row.orderNo, row.purchase_order_no, row.receipt_no,
+      row.inboundNo, row.orderNo, row.purchase_order_no, row.receipt_no, row.notice_date,
       `第 ${row.batch_sequence ?? "-"} 批`, row.quantity, row.inspection_status,
       inboundStatusText(row.status), payableSourcesOf(row)?.amount,
       payableStatusLabels[(payableSourcesOf(row)?.status ?? "") as keyof typeof payableStatusLabels],
@@ -222,6 +220,7 @@ export default function InboundsPage() {
     { accessorKey: "purchase_order_no", header: "采购单号", meta: { width: COLUMN_WIDTH.purchaseOrderNo } },
     { id: "batch", header: "到货批次", meta: { width: COLUMN_WIDTH.batch }, cell: ({ row }) => `第 ${row.original.batch_sequence ?? "-"} 批` },
     { accessorKey: "receipt_no", header: "到货记录", meta: { width: COLUMN_WIDTH.receiptNo } },
+    { id: "noticeDate", header: "通知日期", meta: { width: COLUMN_WIDTH.noticeDate }, accessorFn: (row) => row.notice_date || "-" },
     { accessorKey: "quantity", header: "数量", meta: { width: COLUMN_WIDTH.quantity } },
     { accessorKey: "inspection_status", header: "质检状态", meta: { width: COLUMN_WIDTH.inspectionStatus } },
     {
@@ -287,7 +286,7 @@ export default function InboundsPage() {
       <section className="panel">
         <div className="panel-body">
           <div className="filter-bar">
-            <label>搜索入库单号、订单号、采购单号、到货记录、状态或应付金额
+            <label>搜索入库单号、订单号、采购单号、到货记录、通知日期、状态或应付金额
               <Input data-testid="inbound-search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="输入关键词，空格分隔多个词" />
             </label>
             {keyword.trim() ? <span className="panel-note" data-testid="inbound-search-count">筛选后 {visibleInbounds.length} / {inbounds.length} 条</span> : null}
