@@ -230,6 +230,9 @@ export function SearchableSelect({
           bottom: chosen.placement === "up" ? window.innerHeight - rect.top + POPOVER_GAP : "auto",
           right: "auto",
           maxHeight: chosen.maxHeight,
+          // Radix 模态 Dialog 打开时会给 body 设 pointer-events: none，只对 DialogContent 子树恢复；
+          // portal 到 body 的弹层必须自己恢复指针事件，否则选项看得见却点不中。
+          pointerEvents: "auto",
         });
       } else {
         setPortalStyle(null);
