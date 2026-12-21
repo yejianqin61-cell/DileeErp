@@ -108,6 +108,8 @@ type StubOptions = {
   reports?: unknown[];
   /** 批量保存 POST /production/employee-reports/batch 的响应。 */
   batch?: () => Response | Promise<Response>;
+  /** 物料主数据（颜色下拉来源）。 */
+  materials?: unknown[];
   /** 单条日报 PATCH / DELETE 的响应。 */
   mutate?: () => Response | Promise<Response>;
 };
@@ -120,6 +122,7 @@ function stubPanel(options: StubOptions = {}) {
     // 具体到 /employee-reports/:id 的变更请求（PATCH / DELETE）
     if (url.includes("/production/employee-reports/")) return (options.mutate ?? (() => apiOk({})))();
     if (url.includes("/production/employee-reports")) return apiOk(options.reports ?? defaultReports);
+    if (url.endsWith("/materials")) return apiOk(options.materials ?? []);
     if (url.includes("/production/orders")) {
       orderCalls += 1;
       if (typeof options.orders === "function") return options.orders(orderCalls);
@@ -348,7 +351,7 @@ describe("工序员工日报面板：草稿行新增与编辑", () => {
     await pickEmployees("e-1");
     await fillDraftRow(0, { quantity: "1", unit_price: "20" });
 
-    await userEvent.click(within(draftRow(0)).getByRole("combobox"));
+    await userEvent.click(within(draftRow(0)).getAllByRole("combobox")[0]);
     await userEvent.click(await screen.findByRole("option", { name: "计时" }));
 
     const spin = within(draftRow(0)).getAllByRole("spinbutton");
@@ -358,6 +361,43 @@ describe("工序员工日报面板：草稿行新增与编辑", () => {
 
     expect(await screen.findByText("计时日报必须填写时长（小时）")).toBeVisible();
     expect(callsTo(calls, "/production/employee-reports/batch")).toHaveLength(0);
+  });
+
+  it("颜色字段：下拉选项来自物料颜色，可选；保存时随批量请求提交", async () => {
+    const calls = await renderPanel({ materials: [{ id: "m-1", color: "红色" }, { id: "m-2", color: "蓝色" }, { id: "m-3", color: "红色" }, { id: "m-4", color: "" }] });
+    await openOperationForm();
+    await pickEmployees("e-1");
+    await fillDraftRow(0, { quantity: "2", unit_price: "10" });
+
+    await userEvent.click(within(screen.getByTestId("operation-report-draft-color-0")).getByRole("combobox"));
+    const options = (await screen.findAllByTestId("searchable-select-option")).map((item) => item.textContent);
+    expect(options).toEqual(["（不选）", "红色", "蓝色"]);
+    fireEvent.click(screen.getAllByTestId("searchable-select-option")[1]);
+
+    await userEvent.click(screen.getByTestId("operation-report-save"));
+    await waitFor(() => expect(callsTo(calls, "/production/employee-reports/batch")).toHaveLength(1));
+    expect(batchRows(calls)[0][0]).toMatchObject({ color: "红色" });
+  });
+
+  it("页面列表与查询筛选按颜色展示和过滤日报", async () => {
+    await renderPanel({
+      materials: [{ id: "m-1", color: "红色" }, { id: "m-2", color: "蓝色" }],
+      reports: [
+        report({ color: "红色" }),
+        report({ id: "rep-2", color: "蓝色", employeeId: "e-2", employeeNameSnapshot: "李四" }),
+      ],
+    });
+    await openOperationForm();
+
+    expect(reportRowCount()).toBe(2);
+    expect(screen.getByTestId("operation-report-color-filter")).toBeInTheDocument();
+    await userEvent.click(within(screen.getByTestId("operation-report-color-filter")).getByRole("combobox"));
+    const blue = (await screen.findAllByTestId("searchable-select-option")).find((item) => item.textContent === "蓝色");
+    expect(blue).toBeTruthy();
+    await userEvent.click(blue!);
+    expect(reportRowCount()).toBe(1);
+    expect(within(screen.getByTestId("employee-report-table")).getByText("李四")).toBeTruthy();
+    expect(within(screen.getByTestId("employee-report-table")).queryByText("张三")).toBeNull();
   });
 
   it("删除草稿行只移除该行", async () => {
@@ -609,18 +649,18 @@ describe("工序员工日报面板：汇总数字与已存日报的数据流", (
 
     // rep-1：2 件 × 10 元 = 20.00。
     // 「当日该员工总薪资」按 员工+日期 跨工序合计（与历史口径一致）：rep-1 20 + rep-2 30 + 另一工序 rep-9 20 = 70.00
-    expect(cellsOf(reportRow(0))[7]).toHaveTextContent("20.00");
-    expect(cellsOf(reportRow(0))[8]).toHaveTextContent("70.00");
-    expect(cellsOf(reportRow(1))[8]).toHaveTextContent("70.00");
+    expect(cellsOf(reportRow(0))[8]).toHaveTextContent("20.00");
+    expect(cellsOf(reportRow(0))[9]).toHaveTextContent("70.00");
+    expect(cellsOf(reportRow(1))[9]).toHaveTextContent("70.00");
 
     const quantity = within(reportRow(0)).getAllByRole("spinbutton")[0];
     await userEvent.clear(quantity);
     await userEvent.type(quantity, "5");
 
     // 行内编辑即时参与本地预览：本行 5 × 10 = 50.00，当日合计 50 + 30 + 20 = 100.00
-    expect(cellsOf(reportRow(0))[7]).toHaveTextContent("50.00");
-    expect(cellsOf(reportRow(0))[8]).toHaveTextContent("100.00");
-    expect(cellsOf(reportRow(1))[8]).toHaveTextContent("100.00");
+    expect(cellsOf(reportRow(0))[8]).toHaveTextContent("50.00");
+    expect(cellsOf(reportRow(0))[9]).toHaveTextContent("100.00");
+    expect(cellsOf(reportRow(1))[9]).toHaveTextContent("100.00");
   });
 
   it("行内更正只提交改动过的计价字段：只改备注时 PATCH body 不含 quantity/unit_price/duration_hours", async () => {

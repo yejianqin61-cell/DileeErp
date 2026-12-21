@@ -157,3 +157,16 @@ test("hoursText: 半值进位必须与后端 decimal.js 完全一致（避免后
   }
 });
 
+
+test("selectVisibleReports: 颜色筛选只保留匹配颜色的条目，留空/all 不过滤", () => {
+  const reports = [
+    row({ reportDate: "2026-02-03", color: "红色" }),
+    row({ reportDate: "2026-02-03", color: "蓝色" }),
+    row({ reportDate: "2026-02-04", color: null }),
+  ];
+  assert.equal(selectVisibleReports(reports, "op-1", "", "").length, 3);
+  assert.equal(selectVisibleReports(reports, "op-1", "", "all").length, 3);
+  assert.deepEqual(selectVisibleReports(reports, "op-1", "", "红色").map((item) => item.color), ["红色"]);
+  assert.equal(selectVisibleReports(reports, "op-1", "2026-02-03", "蓝色").length, 1);
+  assert.equal(selectVisibleReports(reports, "op-1", "", "绿色").length, 0);
+});

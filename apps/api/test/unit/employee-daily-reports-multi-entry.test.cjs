@@ -360,3 +360,49 @@ test("显式修改计时时长/单价时才按 小时 × 元/小时 重算金额
   assert.equal(updated.calculatedAmount.toString(), "60", "1.5 小时 × 40 元/小时 = 60");
   assert.equal(updated.durationMinutes.toString(), "90", "只改单价不得改动时长");
 });
+
+test("颜色可选：新增时去空格写入，空白/未填落库为 null", async () => {
+  const { rows, service } = buildService();
+  const withColor = await service.create(pieceInput({ color: " 红色 " }), { id: "user-1" });
+  assert.equal(withColor.color, "红色");
+  const blank = await service.create(pieceInput({ color: "   " }), { id: "user-1" });
+  assert.equal(blank.color, null);
+  const omitted = await service.create(pieceInput(), { id: "user-1" });
+  assert.equal(omitted.color, null);
+  assert.equal(rows.length, 3);
+});
+
+test("更正颜色可修改与清空，且不得影响金额快照", async () => {
+  const rows = [{
+    id: "report-1", version: 1, productionOrderId: "order-1", productionOrderOperationId: "operation-1", employeeId: "employee-1", orderNo: "SO-1", reportDate: new Date("2026-09-03T00:00:00.000Z"), wageMode: "piece_rate", quantity: new Prisma.Decimal("10"), durationMinutes: null, unitPrice: new Prisma.Decimal("2"), calculatedAmount: new Prisma.Decimal("20"), color: "蓝色", remark: null,
+  }];
+  const client = buildClient(rows);
+  const service = new EmployeeDailyReportsService({ ...client, $transaction: async (fn) => fn(client) }, auditStub(), { recalculateInTransaction: async () => undefined });
+  const changed = await service.update("report-1", { color: " 绿色 ", reason: "颜色录错" }, { id: "user-1" });
+  assert.equal(changed.color, "绿色");
+  assert.equal(changed.calculatedAmount.toString(), "20", "只改颜色不得重算金额");
+  const kept = await service.update("report-1", { remark: "只改备注", reason: "补备注" }, { id: "user-1" });
+  assert.equal(kept.color, "绿色", "未提交颜色时保持原值");
+  const cleared = await service.update("report-1", { color: "", reason: "清空颜色" }, { id: "user-1" });
+  assert.equal(cleared.color, null, "提交空串表示清空颜色");
+});
+
+test("颜色超过物料颜色长度上限必须 422，批量控制器同样兜住非字符串与超长颜色", async () => {
+  const { service } = buildService();
+  await assert.rejects(
+    () => service.create(pieceInput({ color: "色".repeat(101) }), { id: "user-1" }),
+    (error) => error instanceof UnprocessableEntityException && error.getResponse().code === "INVALID_EMPLOYEE_REPORT_COLOR",
+  );
+  let called = 0;
+  const controller = new EmployeeDailyReportsController({ createBatch: async () => { called += 1; return []; } });
+  const body = (row) => ({ production_order_id: "order-1", production_order_operation_id: "operation-1", report_date: "2026-09-03", rows: JSON.stringify([{ employee_id: "employee-1", wage_mode: "piece_rate", ...row }]) });
+  for (const row of [{ color: 123 }, { color: "色".repeat(101) }]) {
+    await assert.rejects(
+      () => controller.createBatch(body(row), { id: "user-1" }),
+      (error) => error instanceof UnprocessableEntityException && error.getResponse().code === "INVALID_EMPLOYEE_DAILY_REPORT_ROW",
+    );
+  }
+  assert.equal(called, 0);
+  await controller.createBatch(body({ color: "红色" }), { id: "user-1" });
+  assert.equal(called, 1);
+});
