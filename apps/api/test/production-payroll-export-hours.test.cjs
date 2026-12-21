@@ -116,13 +116,14 @@ test("当月工序明细总表：汇总时长与明细同口径（回归：曾�
 });
 
 test("订单号盘点表：计时行展示小时，备注列原样输出", async () => {
-  const service = build([reportRow()]);
+  const service = build([reportRow({ color: "红色" })]);
   const rows = sheetRows(await service.exportOrder({ order_no: "DL260001" }, { id: "user-1", username: "admin" }));
   const detailRow = rows.find((row) => Array.isArray(row) && row[0] === "DL260001" && row.length > 13);
   assert.ok(detailRow, "明细行必须存在");
   assert.equal(detailRow[10], 1.5);
-  assert.equal(detailRow[13], "上午班", "备注列必须输出日报备注");
+  assert.equal(detailRow[14], "上午班", "备注列必须输出日报备注");
   assert.equal(detailRow[11], 40, "单价为 元/小时");
+  assert.equal(detailRow[12], "红色", "颜色列紧跟单价，未填时为空");
 });
 
 test("计件行时长留空（只有计时行才输出小时数）", async () => {
@@ -165,7 +166,7 @@ test("工序盘点表：明细的数字列必须是数值单元格，整表不�
   const rows = sheetRows(buffer);
   const detailIndex = rows.findIndex((row) => Array.isArray(row) && row.includes("时长（小时）"));
   const sheet = sheetCells(buffer);
-  for (const column of [9, 10, 11, 12]) {
+  for (const column of [9, 10, 11, 13]) {
     assert.equal(cellType(sheet, detailIndex + 1, column), "n", `明细第 ${column} 列必须是数值单元格`);
   }
   assertNoTextNumbers(buffer, "工序盘点表");
@@ -179,7 +180,7 @@ test("当月工序明细总表 / 订单号盘点表：汇总与明细的数字�
   const rows = sheetRows(order);
   const headerIndex = rows.findIndex((row) => Array.isArray(row) && row.includes("时长（小时）"));
   const sheet = sheetCells(order);
-  for (const column of [9, 10, 11, 12]) {
+  for (const column of [9, 10, 11, 13]) {
     assert.equal(cellType(sheet, headerIndex + 1, column), "n", `订单号盘点表明细第 ${column} 列必须是数值单元格`);
   }
   assertNoTextNumbers(order, "订单号盘点表");

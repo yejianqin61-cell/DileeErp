@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { DAILY_REPORT_COLOR_MAX_LENGTH, normalizeDailyReportColor } from "@dilee/shared";
 import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
@@ -10,8 +11,8 @@ import { ProductionProgressService } from "./production-progress.service";
 // 计时单位口径（全站统一为“小时”）：对外的录入字段是 duration_hours（小时，最多 4 位小数）；
 // duration_minutes 仅作为历史兼容字段保留（按分钟解释）。数据库 duration_minutes 列仍按分钟存储，
 // 历史数据不做迁移；界面与导出一律按小时展示。
-type Input = { production_order_id: string; production_order_operation_id: string; employee_id: string; report_date: string; wage_mode: string; quantity?: string; duration_hours?: string; duration_minutes?: string; unit_price?: string; remark?: string; idempotency_key?: string };
-type Filter = { employee_id?: string; order_no?: string; production_order_id?: string; production_order_operation_id?: string; report_date?: string; from?: string; to?: string; wage_mode?: string };
+type Input = { production_order_id: string; production_order_operation_id: string; employee_id: string; report_date: string; wage_mode: string; quantity?: string; duration_hours?: string; duration_minutes?: string; unit_price?: string; color?: string | null; remark?: string; idempotency_key?: string };
+type Filter = { employee_id?: string; order_no?: string; production_order_id?: string; production_order_operation_id?: string; report_date?: string; from?: string; to?: string; wage_mode?: string; color?: string };
 
 /**
  * “时长是否改动”的判定容差（分钟）。界面按 4 位小数小时展示时长，
@@ -25,7 +26,7 @@ export class EmployeeDailyReportsService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly progress: ProductionProgressService) {}
 
   async list(filter: Filter) {
-    return this.prisma.employeeDailyReport.findMany({ where: { deletedAt: null, ...(filter.employee_id ? { employeeId: filter.employee_id } : {}), ...(filter.order_no ? { orderNo: filter.order_no } : {}), ...(filter.production_order_id ? { productionOrderId: filter.production_order_id } : {}), ...(filter.production_order_operation_id ? { productionOrderOperationId: filter.production_order_operation_id } : {}), ...(filter.wage_mode ? { wageMode: filter.wage_mode } : {}), ...(filter.report_date ? { reportDate: this.date(filter.report_date) } : {}), ...(filter.from || filter.to ? { reportDate: { ...(filter.from ? { gte: this.date(filter.from) } : {}), ...(filter.to ? { lte: this.date(filter.to) } : {}) } } : {}) }, include: { employee: true, productionOrderOperation: true }, orderBy: [{ reportDate: "desc" }, { createdAt: "desc" }] });
+    return this.prisma.employeeDailyReport.findMany({ where: { deletedAt: null, ...(filter.employee_id ? { employeeId: filter.employee_id } : {}), ...(filter.order_no ? { orderNo: filter.order_no } : {}), ...(filter.production_order_id ? { productionOrderId: filter.production_order_id } : {}), ...(filter.production_order_operation_id ? { productionOrderOperationId: filter.production_order_operation_id } : {}), ...(filter.wage_mode ? { wageMode: filter.wage_mode } : {}), ...(filter.color?.trim() ? { color: filter.color.trim() } : {}), ...(filter.report_date ? { reportDate: this.date(filter.report_date) } : {}), ...(filter.from || filter.to ? { reportDate: { ...(filter.from ? { gte: this.date(filter.from) } : {}), ...(filter.to ? { lte: this.date(filter.to) } : {}) } } : {}) }, include: { employee: true, productionOrderOperation: true }, orderBy: [{ reportDate: "desc" }, { createdAt: "desc" }] });
   }
 
   async get(id: string) {
@@ -47,7 +48,7 @@ export class EmployeeDailyReportsService {
       }
       // 业务要求：同一天、同一生产单、同一工序、同一员工可以多次登记（多条日报，各自独立计薪），
       // 因此这里不再做“同一计薪方式合并”或“只能一种计薪方式”的限制，每次提交都新增一条。
-      const row = await tx.employeeDailyReport.create({ data: { idempotencyKey: input.idempotency_key, productionOrderId: refs.order.id, productionOrderOperationId: refs.operation.id, employeeId: refs.employee.id, orderNo: refs.order.orderNo, productionOrderNoSnapshot: refs.order.productionOrderNo, operationNameSnapshot: refs.operation.operationNameSnapshot, employeeNameSnapshot: refs.employee.name, reportDate: refs.reportDate, wageMode: input.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, calculatedAmount: values.amount, remark: input.remark?.trim() ? input.remark.trim() : null, ...this.audit.create(user) } });
+      const row = await tx.employeeDailyReport.create({ data: { idempotencyKey: input.idempotency_key, productionOrderId: refs.order.id, productionOrderOperationId: refs.operation.id, employeeId: refs.employee.id, orderNo: refs.order.orderNo, productionOrderNoSnapshot: refs.order.productionOrderNo, operationNameSnapshot: refs.operation.operationNameSnapshot, employeeNameSnapshot: refs.employee.name, reportDate: refs.reportDate, wageMode: input.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, calculatedAmount: values.amount, color: this.colorValue(input.color), remark: input.remark?.trim() ? input.remark.trim() : null, ...this.audit.create(user) } });
       await reconcileDailyDiscrepancy(tx, refs.order.id, refs.operation.id, refs.reportDate, user);
       await this.syncPayrollSource(tx, refs.employee.id, refs.order.id, refs.order.orderNo, refs.reportDate, input.wage_mode, user);
       await this.progress.recalculateInTransaction(tx, refs.order.id, "employee_daily_report", row.id, user);
@@ -106,7 +107,7 @@ export class EmployeeDailyReportsService {
       if (previous) return { row: previous, inserted: false };
     }
     // 同一员工在同一批里出现多次是允许的（多条目），每条独立成行。
-    const row = await tx.employeeDailyReport.create({ data: { idempotencyKey: input.idempotency_key, productionOrderId: refs.order.id, productionOrderOperationId: refs.operation.id, employeeId: refs.employee.id, orderNo: refs.order.orderNo, productionOrderNoSnapshot: refs.order.productionOrderNo, operationNameSnapshot: refs.operation.operationNameSnapshot, employeeNameSnapshot: refs.employee.name, reportDate: refs.reportDate, wageMode: input.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, calculatedAmount: values.amount, remark: input.remark?.trim() ? input.remark.trim() : null, ...this.audit.create(user) } });
+    const row = await tx.employeeDailyReport.create({ data: { idempotencyKey: input.idempotency_key, productionOrderId: refs.order.id, productionOrderOperationId: refs.operation.id, employeeId: refs.employee.id, orderNo: refs.order.orderNo, productionOrderNoSnapshot: refs.order.productionOrderNo, operationNameSnapshot: refs.operation.operationNameSnapshot, employeeNameSnapshot: refs.employee.name, reportDate: refs.reportDate, wageMode: input.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, calculatedAmount: values.amount, color: this.colorValue(input.color), remark: input.remark?.trim() ? input.remark.trim() : null, ...this.audit.create(user) } });
     return { row, inserted: true };
   }
 
@@ -166,6 +167,8 @@ export class EmployeeDailyReportsService {
     // 备注为可清空字段：显式提交 null 或空串表示清空（存 null），未提交（undefined）则保持原值。
     // 注意 DTO 的 @IsOptional() 会放过 null，因此这里必须对 null 也安全，否则会抛 TypeError 变成 500。
     const nextRemark = input.remark === undefined ? current.remark ?? null : (input.remark?.trim() ? input.remark.trim() : null);
+    // 颜色为可清空的可选字段：显式提交 null/空串表示清空，未提交（undefined）保持原值。
+    const nextColor = input.color === undefined ? current.color ?? null : this.colorValue(input.color);
     // 与新增一致：同时提交两种时长单位属于口径歧义，直接拒绝，避免静默只取其一。
     if (input.duration_hours?.trim() && input.duration_minutes?.trim()) throw new UnprocessableEntityException({ code: "INVALID_EMPLOYEE_REPORT_DURATION", message: "请勿同时提交时长（小时）与时长（分钟），计时单位统一为小时", details: [] });
     // 旧数据的分钟数换算成小时展示后会丢精度（33.333 分钟 -> "0.5556"），客户端还会把展示值整包回传；
@@ -193,7 +196,7 @@ export class EmployeeDailyReportsService {
       if (expectedVersion !== undefined && expectedVersion !== locked.version) throw new UnprocessableEntityException({ code: "DAILY_REPORT_VERSION_CONFLICT", message: "员工日报已被其他操作更新，请刷新后重试", details: [{ expected_version: expectedVersion, actual_version: locked.version }] });
       // 业务要求：同一天、同一生产单、同一工序、同一员工允许存在多条日报（可复选、可混合计薪方式），
       // 因此修改时也不再校验“目标日期+计薪方式是否已存在”或“只能一种计薪方式”。
-      const row = await tx.employeeDailyReport.update({ where: { id }, data: { reportDate: refs.reportDate, wageMode: merged.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, ...(recomputeAmount ? { calculatedAmount: values.amount } : {}), remark: nextRemark, version: { increment: 1 }, ...this.audit.update(user) } });
+      const row = await tx.employeeDailyReport.update({ where: { id }, data: { reportDate: refs.reportDate, wageMode: merged.wage_mode, quantity: values.quantity, durationMinutes: values.durationMinutes, unitPrice: values.unitPrice, ...(recomputeAmount ? { calculatedAmount: values.amount } : {}), color: nextColor, remark: nextRemark, version: { increment: 1 }, ...this.audit.update(user) } });
       await reconcileDailyDiscrepancy(tx, current.productionOrderId, current.productionOrderOperationId, current.reportDate, user);
       if (refs.reportDate.getTime() !== current.reportDate.getTime()) await reconcileDailyDiscrepancy(tx, current.productionOrderId, current.productionOrderOperationId, refs.reportDate, user);
       await this.syncPayrollSource(tx, current.employeeId, current.productionOrderId, current.orderNo, current.reportDate, current.wageMode, user);
@@ -274,6 +277,13 @@ export class EmployeeDailyReportsService {
     } catch {
       return null;
     }
+  }
+
+  /** 颜色可选：空白归一为 null，非空时与物料颜色同宽（最多 100 字），超长在服务层兜底为 422。 */
+  private colorValue(value: string | null | undefined) {
+    const color = normalizeDailyReportColor(value);
+    if (color && color.length > DAILY_REPORT_COLOR_MAX_LENGTH) throw new UnprocessableEntityException({ code: "INVALID_EMPLOYEE_REPORT_COLOR", message: `颜色最多 ${DAILY_REPORT_COLOR_MAX_LENGTH} 字`, details: [] });
+    return color;
   }
 
   /** B6: in correction mode (update/remove) skip employment status and hired/left window checks so departed/deactivated employees can still be corrected or removed. Date legality and order/operation state are still validated (also re-checked inside the transaction). */

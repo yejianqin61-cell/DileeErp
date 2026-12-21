@@ -104,9 +104,10 @@ test("当月工序明细总表：未关联订单计量按计量日期导入明�
   assert.equal(pieceRow[9], 12.5);
   assert.equal(pieceRow[10], null, "计件行不输出时长");
   assert.equal(pieceRow[11], 2.4);
-  assert.equal(pieceRow[12], 30);
-  assert.match(pieceRow[13], /规格型号：50×8K \/ 黑色/);
-  assert.match(pieceRow[13], /无订单返工/);
+  assert.equal(pieceRow[12] ?? "", "", "未关联订单计量没有颜色，颜色格留空");
+  assert.equal(pieceRow[13], 30);
+  assert.match(pieceRow[14], /规格型号：50×8K \/ 黑色/);
+  assert.match(pieceRow[14], /无订单返工/);
   assert.deepEqual(pieceRow.slice(-4), ["王五", "2026-09-05 09:00", "李四", "2026-09-06 10:00"]);
 
   const timeRow = rows.find((row) => Array.isArray(row) && row[0] === "（未关联订单）" && row[3] === "2026-09-06");
@@ -115,7 +116,7 @@ test("当月工序明细总表：未关联订单计量按计量日期导入明�
   assert.equal(timeRow[9], 0);
   assert.equal(timeRow[10], 1.5, "90 分钟必须展示为 1.5 小时");
   assert.equal(timeRow[11], 20);
-  assert.equal(timeRow[12], 30);
+  assert.equal(timeRow[13], 30);
 
   const summary = summaryRow(rows, "未关联订单计量");
   assert.ok(summary, "汇总区必须单列未关联订单计量，不能并进真实工序");

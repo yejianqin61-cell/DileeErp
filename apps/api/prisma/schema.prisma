@@ -3018,7 +3018,8 @@ model EmployeeDailyReport {
   durationMinutes            Decimal?                 @map("duration_minutes") @db.Decimal(18, 4)
   unitPrice                  Decimal                  @map("unit_price") @db.Decimal(18, 4)
   calculatedAmount           Decimal                  @map("calculated_amount") @db.Decimal(18, 4)
-  priceOverrideReason        String?                  @map("price_override_reason") @db.VarChar(1000)
+  // 颜色沿用物料主数据颜色；可选字段。复用历史上未被任何接口读取的 price_override_reason 列存储，避免新增数据库迁移。
+  color                      String?                  @map("price_override_reason") @db.VarChar(1000)
   remark                     String?                  @db.VarChar(1000)
   createdAt                  DateTime                 @default(now()) @map("created_at")
   updatedAt                  DateTime                 @updatedAt @map("updated_at")

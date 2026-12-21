@@ -6,6 +6,7 @@ export type DailyReportRowLike = {
   employeeId: string;
   reportDate: string;
   calculatedAmount: string;
+  color?: string | null;
   productionOrderOperation: { id: string };
 };
 
@@ -15,10 +16,17 @@ export type DailyReportRowLike = {
  * 契约：
  * - viewDate 为空字符串表示“不按日期过滤”：展示该工序所有日期、所有员工的日报条目；
  * - viewDate 非空时：仅展示该工序该日期（按 reportDate 前 10 位归一为 YYYY-MM-DD）的条目；
- * - 两种情况下都始终限定在当前工序（productionOrderOperation.id）内。
+ * - colorFilter 非空且不为 all 时：仅展示该颜色（颜色为空的旧日报不会匹配任何具体颜色）；
+ * - 所有情况下都始终限定在当前工序（productionOrderOperation.id）内。
  */
-export function selectVisibleReports<T extends DailyReportRowLike>(reports: readonly T[], operationId: string | null | undefined, viewDate: string): T[] {
-  return reports.filter((report) => report.productionOrderOperation.id === operationId && (!viewDate || report.reportDate.slice(0, 10) === viewDate));
+export function selectVisibleReports<T extends DailyReportRowLike>(reports: readonly T[], operationId: string | null | undefined, viewDate: string, colorFilter: string | null | undefined = ""): T[] {
+  const color = (colorFilter ?? "").trim();
+  return reports.filter(
+    (report) =>
+      report.productionOrderOperation.id === operationId &&
+      (!viewDate || report.reportDate.slice(0, 10) === viewDate) &&
+      (!color || color === "all" || (report.color ?? "").trim() === color),
+  );
 }
 
 /** “当日该员工总薪资”的聚合键：员工 + 日期（YYYY-MM-DD）。 */

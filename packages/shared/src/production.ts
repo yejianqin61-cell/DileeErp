@@ -81,3 +81,23 @@ export function activeProductionLocations<T extends ProductionLocationLike>(loca
   }
   return merged;
 }
+
+/** 工序员工日报颜色字段：可选、沿用物料主数据的颜色文本，长度上限与 materials.color 一致。 */
+export const DAILY_REPORT_COLOR_MAX_LENGTH = 100;
+
+export function normalizeDailyReportColor(value: string | null | undefined): string | null {
+  const text = String(value ?? "").trim();
+  return text ? text : null;
+}
+
+/**
+ * 从物料列表提取可选颜色：去空、去重、按码位升序，保证同一份物料数据在 API 与 Web 得到相同选项顺序。
+ */
+export function materialColorOptions(materials: ReadonlyArray<{ color?: string | null }>): string[] {
+  const colors = new Set<string>();
+  for (const material of materials) {
+    const color = normalizeDailyReportColor(material?.color);
+    if (color) colors.add(color);
+  }
+  return [...colors].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+}
