@@ -58,6 +58,23 @@ export interface WorkspaceFinish {
   readonly detail: string
 }
 
+export interface RevertImpact {
+  /** 本单合入主干的合并提交，新的在前。空 = 主干历史里找不到。 */
+  readonly merges: readonly string[]
+  readonly files: readonly string[]
+  /** 之后改过同一批文件的主干提交（工单号或提交标题）。 */
+  readonly laterOverlaps: readonly string[]
+  readonly touchesDatabase: boolean
+}
+
+export type RevertOutcome =
+  | { readonly status: 'reverted'; readonly commits: number }
+  | { readonly status: 'empty' }
+  | { readonly status: 'conflict'; readonly files: readonly string[] }
+
+/** 撤销时保持现状的路径：迁移只增不减，已建的列和数据不动。 */
+const DATABASE_PATH = 'apps/api/prisma'
+
 export interface RecoverResult {
   /** 被恢复掉的分支（说明上次进程没正常收尾）。 */
   readonly recoveredBranch: string | null
@@ -670,6 +687,92 @@ export class GitWorkspace {
     const finalDetail = removed ? detail : `${detail}；删除失败：${del.stderr.trim().slice(0, 120)}`
     this.log(`[ws] ${ticketNo} 失败收尾：${finalDetail}`)
     return this.finishResult({ stashed, abandonedTag: tag, detail: finalDetail })
+  }
+
+  private async mustGit(args: readonly string[]): Promise<string> {
+    const result = await this.git(args)
+    if (result.code !== 0) {
+      throw new Error(`git ${args.join(' ')} 失败：${(result.stderr || result.stdout).trim().slice(0, 200)}`)
+    }
+    return result.stdout
+  }
+
+  private lines(text: string): string[] {
+    return text.split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+  }
+
+  /** 撤销预览：只读主干引用，不依赖当前检出的是哪条分支。 */
+  async revertImpact(ticketNo: string): Promise<RevertImpact> {
+    const subject = `merge(${ticketNo}): 工单收尾合入`
+    const history = await this.mustGit(['log', '--first-parent', '--merges', '--format=%H%x09%s', this.mainBranch])
+    const merges = this.lines(history)
+      .map((line) => line.split('\t'))
+      .filter((parts) => parts[1] === subject)
+      .map((parts) => parts[0] ?? '')
+    const files = new Set<string>()
+    for (const sha of merges) {
+      const changed = await this.mustGit(['-c', 'core.quotePath=false', 'diff', '--name-only', `${sha}^1`, sha])
+      for (const file of this.lines(changed)) files.add(file)
+    }
+    const laterOverlaps = new Set<string>()
+    const oldest = merges.at(-1)
+    if (oldest !== undefined) {
+      const later = await this.mustGit([
+        '-c', 'core.quotePath=false', 'log', '--first-parent', '--diff-merges=first-parent',
+        '--name-only', '--format=%x01%s', `${oldest}..${this.mainBranch}`,
+      ])
+      for (const block of later.split('\u0001')) {
+        const [title, ...changed] = this.lines(block)
+        if (title === undefined || title === subject) continue
+        if (changed.some((file) => files.has(file))) {
+          laterOverlaps.add(/^merge\((T-\d+)\)/.exec(title)?.[1] ?? title.slice(0, 40))
+        }
+      }
+    }
+    return {
+      merges,
+      files: [...files],
+      laterOverlaps: [...laterOverlaps],
+      touchesDatabase: [...files].some((file) => file.startsWith(`${DATABASE_PATH}/`)),
+    }
+  }
+
+  /**
+   * 在当前工单分支上逐个反向撤掉合并提交。必须在 `begin()` 之后调用（工作区干净）。
+   * 有任何冲突就整体退回起点，不留半撤销状态。
+   */
+  async revertMerges(ticketNo: string, targetNo: string, merges: readonly string[]): Promise<RevertOutcome> {
+    if ((await this.currentBranch()) !== branchFor(ticketNo)) {
+      throw new Error(`当前不在 ${branchFor(ticketNo)} 上，拒绝撤销`)
+    }
+    const start = (await this.mustGit(['rev-parse', 'HEAD'])).trim()
+    let commits = 0
+    try {
+      for (const sha of merges) {
+        const revert = await this.git(['revert', '-n', '-m', '1', sha])
+        // 没有数据库目录时这条会失败，忽略即可。
+        await this.git(['restore', '--source=HEAD', '--staged', '--worktree', '--', DATABASE_PATH])
+        const unmerged = this.lines(await this.mustGit(['diff', '--name-only', '--diff-filter=U']))
+        await this.git(['revert', '--quit'])
+        if (unmerged.length > 0) {
+          await this.mustGit(['reset', '--hard', start])
+          return { status: 'conflict', files: unmerged }
+        }
+        if (revert.code !== 0 && !/conflict/i.test(`${revert.stdout}${revert.stderr}`)) {
+          throw new Error(`git revert ${shortSha(sha)} 失败：${revert.stderr.trim().slice(0, 200)}`)
+        }
+        if ((await this.git(['diff', '--cached', '--quiet'])).code === 0) continue
+        await this.mustGit([
+          'commit', '-m', `revert(${targetNo}): 由 ${ticketNo} 撤销`, '-m', `This reverts commit ${sha}.`,
+        ])
+        commits += 1
+      }
+    } catch (error) {
+      await this.git(['revert', '--quit'])
+      await this.git(['reset', '--hard', start])
+      throw error
+    }
+    return commits === 0 ? { status: 'empty' } : { status: 'reverted', commits }
   }
 
   /**

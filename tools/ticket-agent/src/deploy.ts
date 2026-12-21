@@ -416,7 +416,7 @@ export async function runDeploy(input: DeployInput): Promise<DeployResult> {
           config.timeouts.gitMs,
           config.repoPath,
         )
-        const syncArgs = behindOnly.code === 0 ? ['merge', '--ff-only', remoteRef] : ['rebase', remoteRef]
+        const syncArgs = behindOnly.code === 0 ? ['merge', '--ff-only', remoteRef] : ['rebase', '--rebase-merges', remoteRef]
         emit('push', '推送 GitHub（先同步远端）')
         log(
           `[deploy] 远端 ${remoteRef}=${shortVersion(remoteHead)} 不在 HEAD 历史里，` +

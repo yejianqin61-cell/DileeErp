@@ -32,6 +32,8 @@ export type DispatchAction =
   | { kind: 'create_ticket'; title?: string; hint?: RequestHint }
   | { kind: 'append_ticket'; ticketNo: string; title?: string; hint?: RequestHint }
   | { kind: 'start_run'; ticketNo: string }
+  /** 只出撤销影响预览；真正执行要用户原话发「确认撤销 T-00XX」。 */
+  | { kind: 'revert_ticket'; ticketNo: string }
   | { kind: 'status'; ticketNo: string | null }
   | { kind: 'ask_more_info'; question: string; ticketNo: string | null }
   | { kind: 'reply'; text: string }
@@ -131,6 +133,18 @@ const TOOLS = [
       parameters: {
         type: 'object',
         properties: { ticketNo: { type: 'string', description: '工单号' } },
+        required: ['ticketNo'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'revert_ticket',
+      description: '用户想收回某张工单做过的改动（撤销、回退、还原、不要了）时用。系统会先列出影响让用户确认。',
+      parameters: {
+        type: 'object',
+        properties: { ticketNo: { type: 'string', description: '要撤销的工单号' } },
         required: ['ticketNo'],
       },
     },
@@ -265,6 +279,7 @@ export function buildSystemPrompt(input: DispatchInput): string {
     '# 怎么选工具',
     '- 提议改动（加字段、改排序、修 bug、调样式）→ create_ticket；用户明确在说同一件事、或指名工单号 → append_ticket。',
     '- 问进度、问某张单怎么样了 → status。',
+    '- 要撤销/回退某张工单整单的改动 → revert_ticket（不要用 create_ticket 让人重写回去）。只撤其中一部分则仍按改动处理。',
     '- 打招呼、致谢、情绪、问系统怎么用、问你能不能做什么 → reply。',
     '- 说要改但完全看不出想变成什么样 → ask_more_info，问一句具体的问题。',
     '- 明确要求部署/上线/发布 → deploy。',
@@ -386,6 +401,12 @@ export function normalizeAction(name: string, args: unknown): DispatchAction | n
     const rawNo = str(record.ticketNo)
     const ticketNo = rawNo === null ? null : normalizeTicketNo(rawNo)
     return ticketNo === null ? null : { kind: 'start_run', ticketNo }
+  }
+
+  if (name === 'revert_ticket') {
+    const rawNo = str(record.ticketNo)
+    const ticketNo = rawNo === null ? null : normalizeTicketNo(rawNo)
+    return ticketNo === null ? null : { kind: 'revert_ticket', ticketNo }
   }
 
   if (name === 'status') {

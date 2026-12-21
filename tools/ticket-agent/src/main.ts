@@ -190,7 +190,7 @@ async function main(): Promise<void> {
     `[main] 看门狗：${config.watchdogEnabled ? `启用（${Math.round(config.watchdogIdleMs / 60000)} 分钟无进展 + CPU 空闲 → 群里申请截断，不自动杀）` : '关闭'}`,
   )
   log(`[main] 问答模型：${config.dispatchModel} @ ${config.dispatchBaseUrl}`)
-  log(`[main] 调度：模型 + 工具（create_ticket / append_ticket / start_run / status / reply / deploy / kill_run / continue_run）`)
+  log(`[main] 调度：模型 + 工具（create_ticket / append_ticket / start_run / revert_ticket / status / reply / deploy / kill_run / continue_run）`)
   log(`[main] 进度播报：${config.progressNoticeMs === 0 ? '关闭（只发开工/收尾/结束三条）' : `${Math.round(config.progressNoticeMs / 1000)} 秒`}；卡片更新：${Math.round(config.cardUpdateMs / 1000)} 秒`)
   log(
     `[main] 工作区分支：${config.branchIsolation ? `启用（每单 ticket/<票号>，成功后 --no-ff 合入 ${config.mainBranch}，失败丢弃）` : '关闭（所有单直接在主干上改）'}`,

@@ -177,7 +177,7 @@ test('远端有本地没有的提交：rebase 后推送，发布版本跟着新 
   withHarness({ remoteAhead: true, remoteHead: REMOTE_AHEAD, headAfterSync: REBASED }, async (h) => {
     const result = await h.run()
     assert.equal(result.ok, true, result.failure ?? '')
-    assert.ok(called(h, 'git rebase origin/main'))
+    assert.ok(called(h, 'git rebase --rebase-merges origin/main'))
     assert.equal(result.release, REBASED)
   }))
 

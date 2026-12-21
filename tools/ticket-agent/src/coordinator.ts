@@ -29,6 +29,13 @@ import {
   type CpuSampler,
   type WatchdogConfig,
 } from './coordinator-watchdog.ts'
+import {
+  parseRevertCommand,
+  revertBlocker,
+  revertFailureDetail,
+  revertPreviewText,
+  revertResultCard,
+} from './coordinator-revert.ts'
 import { runDeploy, type DeployConfig } from './deploy.ts'
 import {
   dispatch,
@@ -219,6 +226,18 @@ export class Coordinator {
   async handle(message: IncomingMessage): Promise<HandleOutcome> {
     const at = this.stamp()
     const route = decideRoute(this.opts.store, message)
+
+    // 撤销指令按原话硬匹配，不问模型。
+    const revert = parseRevertCommand(message.text)
+    if (revert !== null) {
+      const ticketNo = revert.ticketNo ?? (route.kind === 'append' ? route.ticket.no : null)
+      if (ticketNo !== null) {
+        return revert.confirmed
+          ? await this.confirmRevert(ticketNo, message, at)
+          : await this.previewRevert(ticketNo, message)
+      }
+    }
+
     const tickets = this.opts.store.all()
 
     const input: DispatchInput = {
@@ -278,6 +297,9 @@ export class Coordinator {
     }
     if (action.kind === 'start_run') {
       return await this.startRun(action.ticketNo, message, at)
+    }
+    if (action.kind === 'revert_ticket') {
+      return await this.previewRevert(action.ticketNo, message)
     }
     if (action.kind === 'kill_run') {
       return handleKillRun(this.activeRun, action.ticketNo, message, this.watchdogDeps())
@@ -428,6 +450,13 @@ export class Coordinator {
     }
 
     const latestTarget = this.opts.store.get(target.id) ?? target
+    if (latestTarget.revertOf !== undefined) {
+      await this.reply(
+        message.messageId,
+        `${latestTarget.no} 是撤销单，不接追加需求。要改什么，直接发一条新消息（不要回复这张卡片）。`,
+      )
+      return { outcome: 'answered', ticketNo: latestTarget.no, note: 'append-revert' }
+    }
     if (latestTarget.turns.some((turn) => turn.messageId === message.messageId)) {
       this.opts.log(
         `[coord] duplicate append messageId=${message.messageId} ticket=${latestTarget.no}`,
@@ -484,6 +513,136 @@ export class Coordinator {
     await this.reply(ticket.cardMessageId ?? message.messageId, `${ticket.no} 重新排队开工。`)
     this.enqueue(queued)
     return { outcome: 'ran', ticketNo: ticket.no, state: 'queued' }
+  }
+
+  /** 能撤销就返回影响面；否则直接回原因并返回 null。 */
+  private async checkRevert(ticketNo: string, message: IncomingMessage) {
+    const refuse = async (text: string): Promise<null> => {
+      await this.reply(message.messageId, text)
+      return null
+    }
+    const workspace = this.opts.workspace
+    if (workspace === null) return await refuse('这台机器没开工单分支隔离，撤销指令用不了。')
+    const target = this.opts.store.getByNo(ticketNo)
+    if (target === null) return await refuse(`没找到 ${ticketNo}。`)
+    const blocker = revertBlocker(target, this.opts.store.all())
+    if (blocker !== null) return await refuse(blocker)
+    try {
+      const impact = await workspace.revertImpact(target.no)
+      if (impact.merges.length === 0) {
+        return await refuse(`主干历史里找不到 ${target.no} 的合入记录（没合入过，或历史已重置），没法自动撤销。`)
+      }
+      return { target, impact }
+    } catch (error) {
+      this.opts.log(`[coord] revert impact failed ${target.no}: ${String(error)}`)
+      return await refuse(`读取 ${target.no} 的改动记录失败，没有做任何改动。`)
+    }
+  }
+
+  private async previewRevert(ticketNo: string, message: IncomingMessage): Promise<HandleOutcome> {
+    const checked = await this.checkRevert(ticketNo, message)
+    if (checked !== null) {
+      await this.reply(message.messageId, revertPreviewText(checked.target, checked.impact))
+    }
+    return { outcome: 'answered', ticketNo, note: 'revert-preview' }
+  }
+
+  private async confirmRevert(
+    ticketNo: string,
+    message: IncomingMessage,
+    at: string,
+  ): Promise<HandleOutcome> {
+    const duplicate = this.findTicketByMessageId(message.messageId)
+    if (duplicate !== null) return { outcome: 'duplicate', ticketNo: duplicate.no, state: duplicate.state }
+    const checked = await this.checkRevert(ticketNo, message)
+    if (checked === null) return { outcome: 'answered', ticketNo, note: 'revert-refused' }
+
+    const ticket = this.opts.store.create({
+      messageId: message.messageId,
+      chatId: message.chatId,
+      text: message.text,
+      at,
+      state: 'received',
+      revertOf: checked.target.no,
+    })
+    this.opts.store.setConsumedTurns(ticket.id, 0, at)
+    const sent = await this.opts.transport.sendCard(
+      ticket.chatId,
+      createdTicketCard({
+        ticketNo: ticket.no,
+        ahead: this.pendingAhead(),
+        title: `撤销 ${checked.target.no}`,
+        userText: message.text,
+      }),
+    )
+    this.opts.store.bindCard(ticket.id, sent.messageId, at)
+    const queued = this.opts.store.setState(ticket.id, 'queued', at)
+    this.opts.log(`[coord] created revert ${ticket.no} of ${checked.target.no}`)
+    this.enqueue(queued)
+    return { outcome: 'created', ticketNo: ticket.no, state: 'queued' }
+  }
+
+  /** 撤销单的执行：建分支 → git revert → 合入主干，之后和普通工单一样部署。 */
+  private async runRevert(ticket: StoredTicket, targetNo: string): Promise<void> {
+    const startedAtMs = this.nowMs()
+    this.opts.store.setState(ticket.id, 'building', this.stamp())
+
+    let ok = false
+    let detail: string
+    const workspace = this.opts.workspace
+    if (workspace === null) {
+      detail = '这台机器没开工单分支隔离，撤销没有执行。'
+    } else {
+      let begun = false
+      try {
+        const branch = await workspace.begin(ticket.no)
+        begun = true
+        this.opts.store.setBranch(ticket.id, branch.branch, branch.baseSha, this.stamp())
+        const impact = await workspace.revertImpact(targetNo)
+        const outcome = await workspace.revertMerges(ticket.no, targetNo, impact.merges)
+        if (outcome.status === 'reverted') {
+          const finish = await workspace.finishSuccess(ticket.no)
+          ok = finish.merged
+          detail = ok
+            ? `已撤掉 ${targetNo} 的代码改动并合入主干${impact.touchesDatabase ? '；数据库结构和数据保留' : ''}。`
+            : `撤销提交没能合入主干：${finish.detail}`
+        } else {
+          await workspace.finishFailure(ticket.no)
+          detail = revertFailureDetail(targetNo, outcome)
+        }
+      } catch (error) {
+        detail = `撤销出错，主干没有改：${error instanceof Error ? error.message : String(error)}`
+        if (begun) await workspace.finishFailure(ticket.no)
+      }
+    }
+
+    const at = this.stamp()
+    this.opts.store.setResult(
+      ticket.id,
+      { outcome: ok ? 'completed' : 'failed', summary: detail, durationMs: this.nowMs() - startedAtMs, at },
+      at,
+    )
+    this.opts.store.setState(ticket.id, ok ? 'gated' : 'failed', at)
+    if (ok) {
+      this.opts.store.setConsumedTurns(ticket.id, ticket.turns.length, at)
+      const target = this.opts.store.getByNo(targetNo)
+      if (target !== null) this.opts.store.setRevertedBy(target.id, ticket.no, at)
+    }
+    this.scheduleCard(ticket.id, (current) =>
+      revertResultCard({ ticket: current, ok, detail, willDeploy: this.opts.autoDeploy }),
+    )
+    await this.cardChain
+    await this.notify(ticket.turns[0]?.messageId, `${ticket.no}：${detail}`)
+    this.opts.log(`[coord] revert ${ticket.no} of ${targetNo} ok=${String(ok)} ${detail}`)
+
+    if (ok && this.opts.autoDeploy) {
+      this.enqueueDeploy({
+        kind: 'auto',
+        chatId: ticket.chatId,
+        ticketNo: ticket.no,
+        messageId: ticket.turns[0]?.messageId ?? null,
+      })
+    }
   }
 
   private enqueue(ticket: StoredTicket): void {
@@ -553,6 +712,11 @@ export class Coordinator {
   private async runTicket(ticket: StoredTicket): Promise<void> {
     const latest = this.opts.store.get(ticket.id)
     if (latest === null) return
+
+    if (latest.revertOf !== undefined) {
+      this.rerunTicketIds.delete(latest.id)
+      return await this.runRevert(latest, latest.revertOf)
+    }
 
     const isExplicitRerun = this.rerunTicketIds.delete(latest.id)
     const consumedCount = inferConsumedTurns(latest)

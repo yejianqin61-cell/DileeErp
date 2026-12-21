@@ -70,6 +70,10 @@ export interface StoredTicket {
    * （内容不可信），续跑则保留它并切过去。跑完一轮就自动清除，不会一直继承。
    */
   resume?: boolean | null
+  /** 本单是撤销单时，被撤销的票号。这类单只做 git revert，不跑 Coding Agent。 */
+  readonly revertOf?: string
+  /** 本单的改动已被哪张撤销单撤掉。 */
+  revertedBy?: string
   /** 已成功送入 DSH 执行并消费的 turns 游标（防止并发多轮追加丢中间轮次或空跑重复轮次）。 */
   consumedTurns?: number
   readonly createdAt: string
@@ -217,6 +221,7 @@ export class TicketStore {
     at: string
     state: string
     hint?: RequestHint | null
+    revertOf?: string
   }): StoredTicket {
     const id = `tk_${createHash('sha256').update(input.messageId).digest('hex').slice(0, 24)}`
     const existing = this.get(id)
@@ -240,6 +245,7 @@ export class TicketStore {
       ],
       createdAt: input.at,
       updatedAt: input.at,
+      ...(input.revertOf === undefined ? {} : { revertOf: input.revertOf }),
     }
     writeJsonAtomic(this.ticketPath(id), ticket)
     return ticket
@@ -359,6 +365,14 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, state, updatedAt: at }
+    writeJsonAtomic(this.ticketPath(id), next)
+    return next
+  }
+
+  setRevertedBy(id: string, revertedBy: string, at: string): StoredTicket {
+    const ticket = this.get(id)
+    if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
+    const next: StoredTicket = { ...ticket, revertedBy, updatedAt: at }
     writeJsonAtomic(this.ticketPath(id), next)
     return next
   }
