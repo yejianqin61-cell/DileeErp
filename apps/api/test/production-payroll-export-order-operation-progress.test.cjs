@@ -14,8 +14,8 @@ const { ProductionPayrollExportService } = require("../dist/modules/production/p
 //   5) 计划数量为 0 时完成率是「—」，不是 NaN/Infinity；
 //   6) 软删除的日报、已取消的工序/生产单不进表；
 //   7) 计薪合计数按订单号 + 工序名称汇总所有员工的计件/计时薪资（计件=数量×单价，计时=时长×单价），多条累加，无记录为 0；
-//   8) 同一订单同一工序跨月报工：按报工月份拆成多列「工序产量（yyyy-MM）」，不合并、不拆行；
-//      月份列按 yyyy-MM 升序，每月产量按订单 + 工序 + 月份汇总两源较大者，当月无报工为 0。
+//   8) 新增「工序月份 / 工序产量」：按报工月份拆行，月份取 yyyy-MM，产量按订单 + 工序 + 月份汇总两源较大者，
+//      行序 订单号 → 工序顺序 → 工序月份升序。
 
 const day = (text) => new Date(`${text}T00:00:00.000Z`);
 
@@ -125,7 +125,7 @@ async function exportReport(filters, state = fixture()) {
 
 const cells = (row) => row.slice(0, 8).map((value) => (value === null || value === undefined ? "" : value));
 
-test("全部订单：只列已开工工序，按订单号 + 工序顺序排列，完工数量取两源较大者，工序产量按月成列", async () => {
+test("全部订单：只列已开工工序，按订单号 + 工序顺序排列，完工数量取两源较大者，并带工序月份与工序产量", async () => {
   const { rows, data, audit } = await exportReport({});
   assert.equal(rows[0][0], "订单生产工序进度统计表");
   const headerIndex = rows.findIndex((row) => Array.isArray(row) && row[0] === "订单号" && row[1] === "工序名称");
@@ -138,12 +138,15 @@ test("全部订单：只列已开工工序，按订单号 + 工序顺序排列�
     "完工数量",
     "完成率",
     "计薪合计数",
-    "工序产量（2026-06）",
+    "工序月份",
+    "工序产量",
   ]);
   assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
   assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
   assert.deepEqual(cells(data[2]), ["SO-2026-002", "裁剪", "已完工", "2026-06-05", 200, 250, "125.00%", 0]);
-  assert.deepEqual(data.map((row) => row[8]), [60, 50, 250]);
+  assert.deepEqual([data[0][8], data[0][9]], ["2026-06", 60]);
+  assert.deepEqual([data[1][8], data[1][9]], ["2026-06", 50]);
+  assert.deepEqual([data[2][8], data[2][9]], ["2026-06", 250]);
   // 未开工的包装、已取消工序、已取消生产单都不在「全部订单」里
   assert.equal(data.length, 3);
   assert.equal(audit.calls.length, 1);
@@ -156,13 +159,13 @@ test("指定单个订单：保留未开工工序，开工日期留空，计划�
   assert.equal(rows[1][1], "SO-2026-001");
   assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
   assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
-  // 包装：没有报工 → 未开工、开工日期空、计划 0 → 完成率「—」，计薪合计无记录为 0；各月产量为 0
+  // 包装：没有报工 → 未开工、开工日期空、计划 0 → 完成率「—」，计薪合计无记录为 0；月份留空、当月产量 0
   assert.deepEqual(cells(data[2]), ["SO-2026-001", "包装", "未开工", "", 0, 0, "—", 0]);
-  assert.equal(data[2][8], 0);
+  assert.deepEqual([data[2][8], data[2][9]], ["", 0]);
   assert.equal(data.length, 3, "已取消工序不能混进单订单视图");
 });
 
-test("同一订单同一工序跨月报工不拆行，按报工月份拆成多列且月份升序，无报工月份为 0", async () => {
+test("跨月报工按月份拆分为多行，累计字段重复展示，排序为订单号 → 工序顺序 → 工序月份升序", async () => {
   const state = fixture();
   state.orders.push({
     id: "po-0",
@@ -175,20 +178,19 @@ test("同一订单同一工序跨月报工不拆行，按报工月份拆成多�
       { id: "opr-0-cut", operationNameSnapshot: "裁剪", sequenceNo: 1, targetQuantity: new Prisma.Decimal("100"), status: "active", deletedAt: null },
     ],
   });
-  // 故意先插 8 月再插 7 月：月份列仍须按升序排列
+  // 故意先插 8 月再插 7 月：输出仍须按月份升序
   state.operationReports.push(
     { productionOrderOperationId: "opr-0-cut", reportDate: day("2026-08-10"), completedQuantity: new Prisma.Decimal("30"), deletedAt: null },
     { productionOrderOperationId: "opr-0-cut", reportDate: day("2026-07-10"), completedQuantity: new Prisma.Decimal("20"), deletedAt: null },
     { productionOrderOperationId: "opr-0-sew", reportDate: day("2026-06-10"), completedQuantity: new Prisma.Decimal("10"), deletedAt: null },
   );
-  const { rows, data } = await exportReport({ order_no: "SO-2026-000" }, state);
-  const headerIndex = rows.findIndex((row) => Array.isArray(row) && row[0] === "订单号" && row[1] === "工序名称");
-  assert.deepEqual(rows[headerIndex].slice(8), ["工序产量（2026-06）", "工序产量（2026-07）", "工序产量（2026-08）"]);
+  const { data } = await exportReport({ order_no: "SO-2026-000" }, state);
   assert.deepEqual(
-    data.map((row) => [row[0], row[1], row[5], row[8], row[9], row[10]]),
+    data.map((row) => [row[0], row[1], row[8], row[9], row[5]]),
     [
-      ["SO-2026-000", "裁剪", 50, 0, 20, 30],
-      ["SO-2026-000", "缝制", 10, 10, 0, 0],
+      ["SO-2026-000", "裁剪", "2026-07", 20, 50],
+      ["SO-2026-000", "裁剪", "2026-08", 30, 50],
+      ["SO-2026-000", "缝制", "2026-06", 10, 10],
     ],
   );
 });
