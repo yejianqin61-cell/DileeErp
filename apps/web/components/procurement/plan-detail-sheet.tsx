@@ -16,7 +16,7 @@
 //      两个例外：预计到货**可以改**（它是"预期"不是既成事实，而且采购单页的明细编辑已经关掉，
 //      这里是它唯一的通路；保存后服务端会同步进那张采购明细），行序可重排。
 //   3. 地址/联系人是**只读派生**（口径 4）：来自选中的那家供应商主数据，不写进行状态。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { ActionDialog } from "../ui/action-dialog";
 import { Button } from "../ui/button";
@@ -108,6 +108,27 @@ const trimQuantity = trimPlanNumber;
 const toDateInput = (value?: string | null) => (value ? String(value).slice(0, 10) : "");
 
 /**
+ * 保存的请求体：整体替换行。已下单行的内容由服务端锁住（只允许序号与预计到货）。
+ *
+ * 写成纯函数是因为它还兼做「有没有没保存的改动」的判据：拿它和加载时服务端那份比。
+ */
+function planItemsPayload(rows: PlanDraftRow[], outsideBomReason: string) {
+  return rows.map((row) => ({
+    id: row.id,
+    material_id: row.materialId,
+    unit_id: row.unitId,
+    bom_item_id: row.bomItemId ?? undefined,
+    supplier_id: row.supplierId || undefined,
+    model: row.model || undefined,
+    quantity: row.quantity,
+    unit_price: row.unitPrice,
+    expected_date: row.expectedDate ? new Date(row.expectedDate).toISOString() : undefined,
+    // BOM 外的补料/替代料必须带原因（与采购单 `refs()` 同一条规则，服务端也拦）。
+    extension_data: row.bomItemId ? (row.extensionData ?? undefined) : { ...(row.extensionData ?? {}), outside_bom_reason: outsideBomReason.trim() },
+  }));
+}
+
+/**
  * 下单结果的一句话（2026-10-13 自动收束）：落点有两种，必须**分开说**。
  *
  * 「并进了那张单」与「新建了一张单」对采购员是两件不同的事 —— 前者供应商手上那张单会多两行
@@ -141,6 +162,8 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
   const [currencies, setCurrencies] = useState<CurrencyOption[]>([]);
   const [groupCurrency, setGroupCurrency] = useState<Record<string, string>>({});
   const [outsideBomReason, setOutsideBomReason] = useState("");
+  /** 服务端现在存着的那份（请求体形式）。与屏幕上的不一样 = 有没保存的改动。 */
+  const savedPayload = useRef("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -204,7 +227,8 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
     return [{ value: row.unitId, label: `${row.unitName || "单位"}（不在单位池）`, disabled: true }, ...unitOptions];
   }
 
-  const load = useCallback(async () => {
+  /** 返回刚载入的行：「下单前自动保存」要拿保存后的**新行 ID**（服务端保存时会整批换掉未下单行）。 */
+  const load = useCallback(async (): Promise<PlanDraftRow[] | undefined> => {
     setError("");
     try {
       const result = await apiGet<PlanDetail>(`/purchase-plans/${planId}`);
@@ -223,7 +247,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
        * 预填只写进**界面状态**（`priceFromBom` 标记出来源，用户一改就清掉），
        * **点「保存计划」才落库** —— 与"不猜价格"的口径不冲突：这个价是采购员自己填在 BOM 上的。
        */
-      setRows(detail.items.map((item) => {
+      const loaded: PlanDraftRow[] = detail.items.map((item) => {
         const ordered = Boolean(item.purchaseOrderItemId);
         const unitPrice = trimQuantity(item.unitPrice);
         const reference = item.bomReferenceUnitPrice ? trimQuantity(item.bomReferenceUnitPrice) : "";
@@ -252,14 +276,19 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
           supplierContact: item.supplierContact ?? null,
           extensionData: item.extensionData ?? null,
         };
-      }));
+      });
+      setRows(loaded);
       // 默认全选**未下单**的行：采购员多数时候就是"都买"，少数例外才需要取消勾选。
       // 已下单的行不参与（它们已经落在某张单上了）。
       setSelected(detail.items.flatMap((item, index) => (item.purchaseOrderItemId ? [] : [index])));
-      setOutsideBomReason(String((detail.items.find((item) => item.extensionData?.outside_bom_reason)?.extensionData?.outside_bom_reason) ?? ""));
+      const reason = String((detail.items.find((item) => item.extensionData?.outside_bom_reason)?.extensionData?.outside_bom_reason) ?? "");
+      setOutsideBomReason(reason);
+      // 基准要用服务端的单价，不能用预填过的：BOM 带出来的价还没落库，它本身就是一处未保存的改动。
+      savedPayload.current = JSON.stringify(planItemsPayload(loaded.map((row, index) => (row.priceFromBom ? { ...row, unitPrice: trimQuantity(detail.items[index]!.unitPrice) } : row)), reason));
       setConflict("");
       if (detail.bomId) await refreshOrderStatus(detail.bomId);
       await refreshStock(detail.items.map((item) => item.materialId));
+      return loaded;
     } catch (cause) {
       setError(messageOf(cause, "采购计划加载失败"));
     } finally {
@@ -440,22 +469,6 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
   const planAmounts = useMemo(() => sumPlanAmounts(rows), [rows]);
   const unorderedAmounts = useMemo(() => sumPlanAmounts(rows.filter((row) => !row.ordered)), [rows]);
 
-  /** 保存的请求体：整体替换行。已下单行的内容由服务端锁住（只允许序号与预计到货）。 */
-  function itemsPayload() {
-    return rows.map((row) => ({
-      id: row.id,
-      material_id: row.materialId,
-      unit_id: row.unitId,
-      bom_item_id: row.bomItemId ?? undefined,
-      supplier_id: row.supplierId || undefined,
-      model: row.model || undefined,
-      quantity: row.quantity,
-      unit_price: row.unitPrice,
-      expected_date: row.expectedDate ? new Date(row.expectedDate).toISOString() : undefined,
-      // BOM 外的补料/替代料必须带原因（与采购单 `refs()` 同一条规则，服务端也拦）。
-      extension_data: row.bomItemId ? (row.extensionData ?? undefined) : { ...(row.extensionData ?? {}), outside_bom_reason: outsideBomReason.trim() },
-    }));
-  }
   function validate(): string {
     if (!rows.length) return "计划里一行都没有：先在 BOM 表里补明细，或点「添加行」";
     const incomplete = rows.findIndex((row) => !row.materialId || !row.unitId || !row.quantity || row.unitPrice === "");
@@ -464,19 +477,28 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
     return "";
   }
 
-  async function save() {
+  /** 把屏幕上的行写进库。失败时自己把原因摆出来并返回 false。 */
+  async function persist(): Promise<boolean> {
     const invalid = validate();
-    if (invalid) { setError(invalid); return; }
-    setBusy("save"); setError("");
+    if (invalid) { setError(invalid); return false; }
     try {
-      await apiRequest(`/purchase-plans/${planId}`, { method: "PATCH", body: JSON.stringify({ expected_updated_at: plan?.updatedAt, items: itemsPayload() }) });
-      notifySuccess("采购计划已保存");
-      await load();
-      onSaved();
+      await apiRequest(`/purchase-plans/${planId}`, { method: "PATCH", body: JSON.stringify({ expected_updated_at: plan?.updatedAt, items: planItemsPayload(rows, outsideBomReason) }) });
+      return true;
     } catch (cause) {
       const code = errorCodeOf(cause);
       if (code === "PURCHASE_PLAN_UPDATE_CONFLICT") setConflict(messageOf(cause, "这份计划已被他人修改"));
       else setError(messageOf(cause, "采购计划保存失败"));
+      return false;
+    }
+  }
+
+  async function save() {
+    setBusy("save"); setError("");
+    try {
+      if (!(await persist())) return;
+      notifySuccess("采购计划已保存");
+      await load();
+      onSaved();
     } finally { setBusy(""); }
   }
 
@@ -489,7 +511,6 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
    */
   async function order() {
     setError("");
-    if (selectedRows.some((row) => !row.id)) { setError("有还没保存过的新行：请先「保存计划」，再收束下单"); return; }
     if (!selectedRows.length) { setError("还没有勾选任何一行"); return; }
     if (!placedRows.length) {
       // 勾中的行全都没价 —— 这时说清「先去填单价」，而不是报一句"没有选供应商"（那是另一个问题）
@@ -508,6 +529,9 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
 
   /**
    * 真正发下单请求。**请求里只有有单价的行**（0 价的行留在计划里，服务端也会拒）。
+   *
+   * 服务端下单读的是**库里**的单价和数量，不是屏幕上的。所以有未保存的改动时先保存再下单 ——
+   * 否则屏幕上明明填了价，却报「第 N 行还没填单价」（用户 2026-12-21 反馈）。
    */
   async function placeOrder() {
     setError("");
@@ -515,13 +539,26 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
     const assigned = placedGroups.filter((group) => group.supplierId);
     if (!assigned.length) { setError("还没有任何一行选了供应商"); return; }
     setBusy("order");
+    let saved = false;
     try {
+      let lines = rows;
+      if (JSON.stringify(planItemsPayload(rows, outsideBomReason)) !== savedPayload.current) {
+        if (!(await persist())) return;
+        saved = true;
+        const reloaded = await load();
+        onSaved();
+        if (!reloaded) { setError("改动已保存，但重新加载失败：请关掉这份计划再打开，然后下单"); return; }
+        lines = reloaded;
+        // 重新加载会把勾选重置成全选；行序与保存时一致，按原下标还原用户的勾选。
+        setSelected(selected);
+      }
       const result = await apiPost<{ orders: Array<{ purchaseOrderNo: string; merged?: boolean; lineCount?: number }> }>(`/purchase-plans/${planId}/order`, {
         purchase_date: new Date().toISOString(),
         groups: assigned.map((group) => ({
           supplier_id: group.supplierId,
           currency: currencyOf(group.supplierId),
-          items: group.rows.flatMap((row) => (row.id ? [row.id] : [])),
+          // `group.rows` 是保存前的行对象：按下标换成保存后的 ID。
+          items: group.rows.flatMap((row) => { const id = lines[rows.indexOf(row)]?.id; return id ? [id] : []; }),
         })),
       });
       const orders = result.data?.orders ?? [];
@@ -530,7 +567,8 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
       await load();
       onSaved();
     } catch (cause) {
-      setError(messageOf(cause, "收束下单失败"));
+      const reason = messageOf(cause, "收束下单失败");
+      setError(saved ? `改动已保存，但下单没有成功：${reason}` : reason);
     } finally { setBusy(""); }
   }
 
@@ -606,7 +644,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
           <div className="page-actions">
             <Button size="sm" variant="secondary" data-testid="plan-add-row" onClick={addRow}>添加行</Button>
             <Button size="sm" variant="destructive" disabled={!selected.length} onClick={removeSelected}>{selected.length ? `移除选中 ${selected.length} 行` : "移除选中行"}</Button>
-            <Button size="sm" data-testid="plan-save" disabled={busy === "save"} onClick={() => void save()}>保存计划</Button>
+            <Button size="sm" data-testid="plan-save" disabled={busy === "save" || busy === "order"} onClick={() => void save()}>保存计划</Button>
             <Button size="sm" variant="ghost" data-testid="plan-delete" disabled={busy === "delete"} onClick={() => setConfirmDelete(true)}>删除计划</Button>
           </div>
 
@@ -621,7 +659,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
             <span className="panel-note" data-testid="plan-price-bar-note">
               {pendingPriceIndexesOfRows.length
                 ? `共 ${rows.length} 行，还有 ${pendingPriceIndexesOfRows.length} 行是 0 价：逐行手填，或从 BOM 参考单价导入（只补空格、不覆盖已填的价）。0 价的行**不会下单**（收束下单时留在计划里，补价后再下一波）。`
-                : `共 ${rows.length} 行，单价都填好了；要改还是在这里改（点「保存计划」后生效）。`}
+                : `共 ${rows.length} 行，单价都填好了；要改还是在这里改（点「保存计划」后生效，直接收束下单也会先保存）。`}
             </span>
           </div>
 
@@ -636,7 +674,7 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
           {fromBomRows.length > 0 ? (
             <p className="panel-note" data-testid="plan-price-from-bom">
               {fromBomRows.length} 行的单价是按 <strong>BOM 表上的「参考单价」</strong>预填的（那几格带浅黄底）：
-              它是"这个部件通常多少钱"的参考、不是供应商报价；<strong>保存计划后才会写进计划</strong>，逐行都能改。
+              它是"这个部件通常多少钱"的参考、不是供应商报价；<strong>保存计划后才会写进计划</strong>（直接收束下单也会先保存），逐行都能改。
               还空着的行说明 BOM 上也没填参考价 —— 点上面的「填单价」逐行手填，
               或在那个浮层里点「导入 BOM 参考单价」重新导一次（只补空格、不覆盖已填的价）。
             </p>

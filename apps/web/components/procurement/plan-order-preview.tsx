@@ -16,7 +16,7 @@ import { currencyOptionsWithCurrent, type CurrencyOption } from "../../lib/curre
 import { lineAmountText } from "../../lib/purchase-plan-amount";
 
 export type PlanDraftRow = {
-  /** 既有行的 id。空 = 还没保存过的新行（这种行不能直接下单，要先保存）。 */
+  /** 既有行的 id。空 = 还没保存过的新行（下单时会先自动保存拿到 id）。 */
   id?: string;
   materialId: string;
   materialName: string;

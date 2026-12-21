@@ -136,19 +136,66 @@ describe("采购计划明细：保存与冲突（口径 7）", () => {
     expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
   });
 
-  it("新加的行还没保存过就不能下单（后端会拒），提示先保存", async () => {
-    renderSheet({ items: [planItem({ supplierId: "s-1" })] });
-    await screen.findByRole("button", { name: "添加行" });
+  it("新加的行没保存也能直接下单：先保存，再用保存后的新行 ID 下单（0 价的新行留下）", async () => {
+    // 服务端保存时未下单行整批换 ID —— 下单必须用换过之后的那批。
+    let saved = false;
+    const calls = stubApi((url, call) => {
+      if (url.endsWith("/suppliers")) return apiOk(suppliers);
+      if (url.endsWith("/purchase-plans/plan-1/order")) return apiOk({ orders: [{ purchaseOrderNo: "PO-1" }] });
+      if (url.endsWith("/purchase-plans/plan-1") && call.method === "PATCH") { saved = true; return apiOk({}); }
+      if (url.endsWith("/purchase-plans/plan-1")) {
+        return apiOk(planDetail(saved
+          ? [planItem({ id: "i-9", supplierId: "s-1" }), planItem({ id: "i-10", unitPrice: "0.0000", supplierId: "s-1" })]
+          : [planItem({ supplierId: "s-1" })]));
+      }
+      return apiOk([]);
+    });
+    render(<PlanDetailSheet planId="plan-1" materials={materials} units={units} onClose={() => undefined} onSaved={() => undefined} onDeleted={() => undefined} />);
+    await screen.findByRole("button", { name: "保存计划" });
     await userEvent.click(screen.getByRole("button", { name: "添加行" }));
-    // 给新行也选上供应商 —— 否则下单按钮会因为"有行没选供应商"直接禁用，走不到这条校验
     await openSelect("plan-supplier-select-1");
-    await userEvent.type(screen.getByTestId("searchable-select-search"), "宁波");
     await userEvent.click(screen.getAllByTestId("searchable-select-option")[0]);
-    // 选中确实生效（收起态显示供应商名）—— 不然后面那句"下单按钮被禁用"会让本用例误判
-    expect(within(screen.getByTestId("plan-supplier-select-1")).getByText("S-001 / 宁波辅料厂")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("BOM 外新增原因"), "补料");
+    await userEvent.click(screen.getByTestId("plan-order"));
+    await userEvent.click(await screen.findByRole("button", { name: /确定下单/ }));
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/order"))).toBe(true));
+    expect(calls.findIndex((call) => call.method === "PATCH")).toBeLessThan(calls.findIndex((call) => call.url.endsWith("/order")));
+    const body = JSON.parse(String(calls.find((call) => call.url.endsWith("/order"))?.body)) as { groups: Array<{ items: string[] }> };
+    expect(body.groups.flatMap((group) => group.items)).toEqual(["i-9"]);
+  });
+
+  it("填了单价没点保存就下单：先把价保存进去，再下单", async () => {
+    const calls = renderSheet({ items: [planItem({ unitPrice: "0.0000", supplierId: "s-1" })] });
+    await screen.findByRole("button", { name: "保存计划" });
+    await userEvent.clear(screen.getByTestId("plan-price-0"));
+    await userEvent.type(screen.getByTestId("plan-price-0"), "8");
     await userEvent.click(screen.getByTestId("plan-order"));
 
-    expect(await screen.findByTestId("plan-error")).toHaveTextContent("请先「保存计划」");
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/order"))).toBe(true));
+    const patch = calls.find((call) => call.method === "PATCH");
+    expect((JSON.parse(String(patch?.body)) as { items: Array<{ unit_price: string }> }).items[0].unit_price).toBe("8");
+  });
+
+  it("没有任何改动时下单不多发一次保存", async () => {
+    const calls = renderSheet({ items: [planItem({ supplierId: "s-1" })] });
+    await screen.findByRole("button", { name: "保存计划" });
+    await userEvent.click(screen.getByTestId("plan-order"));
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/order"))).toBe(true));
+    expect(calls.some((call) => call.method === "PATCH")).toBe(false);
+  });
+
+  it("自动保存失败就不下单，并把原因摆出来", async () => {
+    const calls = renderSheet({
+      items: [planItem({ unitPrice: "0.0000", supplierId: "s-1", bomReferenceUnitPrice: "12.5000" })],
+      onPatch: () => apiErr(422, "X", "单位不存在"),
+    });
+    await screen.findByRole("button", { name: "保存计划" });
+    await userEvent.click(screen.getByTestId("plan-order"));
+
+    expect(await screen.findByTestId("plan-error")).toHaveTextContent("单位不存在");
+    expect(calls.some((call) => call.url.endsWith("/order"))).toBe(false);
   });
 });
 

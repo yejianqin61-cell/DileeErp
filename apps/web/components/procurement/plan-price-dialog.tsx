@@ -120,7 +120,7 @@ export function PlanPriceDialog({ planNo, rows, importOutcome, importing = false
         <DialogHeader>
           <DialogTitle>填单价{planNo ? `：${planNo}` : ""}</DialogTitle>
           <p className="ui-dialog-description">
-            这里填的就是计划里那一格（第 8 列「单价」）：<strong>改完还要点「保存计划」</strong>才写进计划，
+            这里填的就是计划里那一格（第 8 列「单价」）：<strong>点「保存计划」或直接收束下单时</strong>写进计划，
             关掉本窗口不会丢。单价 0 的行**不会下单**（收束下单时会被留在计划里），要下单就先在这里填上。
           </p>
         </DialogHeader>
