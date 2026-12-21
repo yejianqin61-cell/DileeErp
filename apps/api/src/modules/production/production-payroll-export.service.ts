@@ -7,6 +7,7 @@ import { beijingDateTime } from "../../platform/time/beijing-time";
 import { parseOperationOrder } from "./production-progress-columns.domain";
 import {
   buildPayrollWorkbook,
+  byCodeUnit,
   DETAIL_AUDIT_HEADER,
   hours,
   invalidExportFilter,
@@ -213,10 +214,11 @@ export class ProductionPayrollExportService {
     );
   }
 
-  /** 订单生产工序进度统计表：一行 = 一个订单下的一道有效工序在一个报工月份内的进度；跨月按月份拆行。 */
+  /** 订单生产工序进度统计表：一行 = 一个订单下的一道有效工序；跨月报工的工序产量按报工月份拆成多列。 */
   async exportOrderOperationProgress(filters: { order_no?: string }, user: CurrentUser) {
     const orderNo = filters.order_no?.trim() || null;
     const rows = await queryOrderOperationProgressRows(this.prisma, orderNo);
+    const months = [...new Set(rows.flatMap((row) => [...row.operationQuantities.keys()]))].sort(byCodeUnit);
     const header = [
       "订单号",
       "工序名称",
@@ -226,8 +228,7 @@ export class ProductionPayrollExportService {
       "完工数量",
       "完成率",
       "计薪合计数",
-      "工序月份",
-      "工序产量",
+      ...months.map((month) => `工序产量（${month}）`),
     ];
     const sheetRows: Array<Array<string | number | null>> = [
       ["订单生产工序进度统计表"],
@@ -235,8 +236,8 @@ export class ProductionPayrollExportService {
       [
         "数据范围",
         `${orderNo
-          ? "该订单的全部有效工序；未开工的工序也列出，开工日期留空，工序月份留空、工序产量为 0。"
-          : "全部订单下已开工的工序记录。"}同一订单同一工序跨月报工时按报工月份拆分为多行、不合并；工序月份取该工序实际报工日期所在年月（yyyy-MM）；工序产量按订单 + 工序 + 工序月份汇总当月工序日报与员工日报的较大者；完工数量取该工序工序日报与员工日报累计的较大者；计薪合计数按订单号 + 工序名称汇总该订单该工序所有员工的计件与计时薪资（计件 = 数量 × 单价，计时 = 时长 × 单价），无记录为 0。两个新增字段均由系统汇总计算。`,
+          ? "该订单的全部有效工序；未开工的工序也列出，开工日期留空，各月工序产量均为 0。"
+          : "全部订单下已开工的工序记录。"}同一订单同一工序跨月报工时按报工月份拆分为多列、不合并；工序产量列取全部工序实际报工日期所在年月（yyyy-MM）并升序排列，列名「工序产量（yyyy-MM）」；每月产量按订单 + 工序 + 月份汇总当月工序日报与员工日报的较大者，当月无报工为 0；完工数量取该工序工序日报与员工日报累计的较大者；计薪合计数按订单号 + 工序名称汇总该订单该工序所有员工的计件与计时薪资（计件 = 数量 × 单价，计时 = 时长 × 单价），无记录为 0。`,
       ],
       ["生成时间", beijingDateTime(new Date(), { seconds: true })],
       ["导出人", user.username],
@@ -253,8 +254,7 @@ export class ProductionPayrollExportService {
             num(row.completedQuantity),
             row.completionRate,
             num(row.payrollTotal),
-            row.operationMonth ?? "",
-            num(row.operationQuantity),
+            ...months.map((month) => num(row.operationQuantities.get(month) ?? 0)),
           ] as Array<string | number | null>,
       ),
     ];
