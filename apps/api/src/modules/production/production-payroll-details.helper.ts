@@ -307,8 +307,9 @@ export function buildMeasurementSummaryRow(rows: StandaloneMeasurementRow[]): Ar
 
 /**
  * 订单生产工序进度统计表数据行聚合：
- * 一行 = 一张生产单的一道有效工序在一个报工月份内的进度；跨月报工按月份拆行，不合并。
- * 未开工工序在“指定单个订单”视图中保留一行（工序月份留空、工序产量为 0）。
+ * 一行 = 一张生产单的一道有效工序；同一工序跨月报工的当月产量按报工月份记在行上，
+ * 由导出层按月份拆成多列，不合并为单列，也不拆成多行。
+ * 未开工工序在“指定单个订单”视图中保留一行（各月产量为 0）。
  */
 export async function queryOrderOperationProgressRows(prisma: PrismaService, orderNo: string | null) {
   const orders = await prisma.productionOrder.findMany({
@@ -407,8 +408,7 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
     completedQuantity: Prisma.Decimal;
     completionRate: string;
     payrollTotal: Prisma.Decimal;
-    operationMonth: string | null;
-    operationQuantity: Prisma.Decimal;
+    operationQuantities: Map<string, Prisma.Decimal>;
   };
   const rows: ProgressRow[] = [];
   const zero = new Prisma.Decimal(0);
@@ -431,7 +431,12 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
       const completionRate = operation.targetQuantity.eq(0)
         ? "—"
         : `${completedQuantity.div(operation.targetQuantity).times(100).toFixed(2)}%`;
-      const base: Omit<ProgressRow, "operationMonth" | "operationQuantity"> = {
+      const operationQuantities = new Map<string, Prisma.Decimal>();
+      const months = [...(totals?.months.entries() ?? [])].sort(([left], [right]) => byCodeUnit(left, right));
+      for (const [month, monthTotals] of months) {
+        operationQuantities.set(month, Prisma.Decimal.max(monthTotals.operation, monthTotals.employee));
+      }
+      rows.push({
         orderNo: order.orderNo,
         productionOrderNo: order.productionOrderNo,
         operationName: operation.operationNameSnapshot,
@@ -442,26 +447,14 @@ export async function queryOrderOperationProgressRows(prisma: PrismaService, ord
         completedQuantity,
         completionRate,
         payrollTotal: payrollTotals.get(payrollKeyOf(order.orderNo, operation.operationNameSnapshot)) ?? zero,
-      };
-      const months = totals ? [...totals.months.entries()].sort(([left], [right]) => byCodeUnit(left, right)) : [];
-      if (!months.length) {
-        rows.push({ ...base, operationMonth: null, operationQuantity: zero });
-        continue;
-      }
-      for (const [month, monthTotals] of months) {
-        rows.push({
-          ...base,
-          operationMonth: month,
-          operationQuantity: Prisma.Decimal.max(monthTotals.operation, monthTotals.employee),
-        });
-      }
+        operationQuantities,
+      });
     }
   }
   rows.sort(
     (left, right) =>
       byCodeUnit(left.orderNo, right.orderNo) ||
       left.sequenceNo - right.sequenceNo ||
-      byCodeUnit(left.operationMonth ?? "", right.operationMonth ?? "") ||
       byCodeUnit(left.productionOrderNo, right.productionOrderNo) ||
       byCodeUnit(left.operationName, right.operationName),
   );
