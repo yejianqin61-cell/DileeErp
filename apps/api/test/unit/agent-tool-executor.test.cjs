@@ -33,7 +33,7 @@ function fakeRoleReader(roleKeys) {
 
 const wideRow = (orderNo) => ({
   orderNo, productName: "手机壳", quantity: { toString: () => "100" }, unit: "个", status: "confirmed",
-  deliveryDate: new Date("2026-11-01T00:00:00.000Z"), unitPrice: { toString: () => "9.9" }, totalAmount: { toString: () => "990" }, customerSnapshot: { name: "客户", phone: "13800000000" },
+  deliveryDate: new Date("2026-11-01T00:00:00.000Z"), unitPrice: { toString: () => "9.87654" }, totalAmount: { toString: () => "987654.32" }, customerSnapshot: { name: "客户", phone: "13800000000" },
 });
 
 test("search_orders：宽对象只投影出 6 个允许字段，数量为字符串，来源逐行可追", async () => {
@@ -46,7 +46,7 @@ test("search_orders：宽对象只投影出 6 个允许字段，数量为字符�
   assert.equal(fact.access_level, "operational");
   assert.match(fact.as_of, /^\d{4}-\d{2}-\d{2}T/);
   assert.deepEqual(Object.keys(fact.data[0]).sort(), ["delivery_date", "order_no", "product_name", "quantity", "status", "unit"].sort());
-  assert.ok(!JSON.stringify(fact).includes("9.9"), "单价不得出现在结果里");
+  assert.ok(!JSON.stringify(fact).includes("9.87654"), "单价不得出现在结果里");
   assert.ok(!JSON.stringify(fact).includes("13800000000"), "客户快照不得出现在结果里");
   assert.equal(fact.data[0].quantity, "100");
   assert.deepEqual(fact.sources.map((source) => source.business_no), ["SO-001", "SO-002"]);

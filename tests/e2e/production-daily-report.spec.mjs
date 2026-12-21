@@ -135,7 +135,7 @@ test("production.daily-report.workbench_completes_operation_employee_alert_and_p
 
   // 3) 计时员工日报：1 小时 × 3 元/小时 = 3.00（计时口径以小时录入，不再有 duration_minutes 字段）。
   await addEmployeeDraft(page);
-  await page.getByTestId("operation-report-draft-table").getByRole("combobox").click();
+  await page.getByTestId("operation-report-draft-table").getByRole("combobox").filter({ hasText: "计件" }).click();
   await page.getByRole("option").filter({ hasText: "计时" }).click();
   await page.getByTestId("operation-report-draft-table").getByPlaceholder("必填，如 1.5").fill("1");
   await page.getByTestId("operation-report-draft-table").getByPlaceholder("元/小时").fill(timeUnitPrice);
