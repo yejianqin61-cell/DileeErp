@@ -372,7 +372,11 @@ describe("工序员工日报面板：草稿行新增与编辑", () => {
     await userEvent.click(within(screen.getByTestId("operation-report-draft-color-0")).getByRole("combobox"));
     const options = (await screen.findAllByTestId("searchable-select-option")).map((item) => item.textContent);
     expect(options).toEqual(["（不选）", "红色", "蓝色"]);
-    fireEvent.click(screen.getAllByTestId("searchable-select-option")[1]);
+    await userEvent.type(screen.getByTestId("searchable-select-search"), "红");
+    expect(screen.getAllByTestId("searchable-select-option").map((item) => item.textContent)).toEqual(["红色"]);
+    await userEvent.click(screen.getAllByTestId("searchable-select-option")[0]);
+    expect(screen.getByTestId("operation-report-form")).toBeVisible();
+    expect(screen.getByTestId("operation-report-draft-color-0")).toHaveTextContent("红色");
 
     await userEvent.click(screen.getByTestId("operation-report-save"));
     await waitFor(() => expect(callsTo(calls, "/production/employee-reports/batch")).toHaveLength(1));
