@@ -25,6 +25,7 @@ export type IssueLineInput = {
 export type IssueInput = {
   production_order_id: string;
   business_date?: string;
+  notice_date?: string;
   reason?: string;
   remark?: string;
   lines: IssueLineInput[];

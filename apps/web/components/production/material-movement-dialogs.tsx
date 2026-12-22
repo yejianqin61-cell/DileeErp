@@ -10,12 +10,17 @@ import { RecordDetailDialog } from "../finance/record-detail-dialog";
 import { ApiClientError, apiGet } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { movementRiskLabels } from "../../lib/material-movement-derived";
+import { materialNoticeDateText } from "../../lib/material-slip-api";
 import { MovementVoucherUpload } from "./material-movement-voucher";
 
 export type DialogMovement = {
   id: string;
   movementNo: string;
   orderNo: string;
+  noticeDate?: string | null;
+  notice_date?: string | null;
+  businessDate?: string | null;
+  createdAt?: string | null;
   productionOrder?: { productionOrderNo: string } | null;
   reason?: string | null;
   remark?: string | null;
@@ -108,6 +113,7 @@ export function MovementAuditDialog({ movement, typeLabel, statusLabel, onClose 
       { label: "单据号", value: movement.movementNo },
       { label: "类型", value: typeLabel },
       { label: "状态", value: statusLabel },
+      { label: "通知日期", value: materialNoticeDateText(movement) },
       { label: "订单号", value: movement.orderNo },
       { label: "生产单号", value: movement.productionOrder?.productionOrderNo },
       { label: "明细", value: movement.lines.map((line) => `${line.material?.name ?? line.materialId} × ${line.quantity}${line.unit?.name ?? ""}`).join("、"), wide: true },

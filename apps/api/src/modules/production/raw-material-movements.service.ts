@@ -34,6 +34,41 @@ import {
 } from "./raw-material-derived.helper";
 import { buildRawMaterialPreviewLines } from "./raw-material-preview.helper";
 
+type MovementDateInput = { notice_date?: string; business_date?: string };
+
+/** 领料单/补料单的【通知日期】沿用既有 business_date 日期列存储（仓库不允许新增迁移）。 */
+function resolveMovementDate(input: MovementDateInput): Date {
+  const raw = input.notice_date ?? input.business_date;
+  if (raw === undefined) return new Date();
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    throw new UnprocessableEntityException({ code: "INVALID_NOTICE_DATE", message: "通知日期必须是有效日期", details: [] });
+  }
+  return date;
+}
+
+function optionalMovementDate(input: MovementDateInput): Date | undefined {
+  const raw = input.notice_date ?? input.business_date;
+  if (raw === undefined) return undefined;
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    throw new UnprocessableEntityException({ code: "INVALID_NOTICE_DATE", message: "通知日期必须是有效日期", details: [] });
+  }
+  return date;
+}
+
+function noticeDateText(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  const text = String(value).slice(0, 10);
+  return text || null;
+}
+
+function withNoticeDate<T extends { businessDate?: Date | string | null }>(movement: T): T & { noticeDate: string | null; notice_date: string | null } {
+  const text = noticeDateText(movement.businessDate);
+  return { ...movement, noticeDate: text, notice_date: text };
+}
+
 @Injectable()
 export class RawMaterialMovementsService {
   constructor(
@@ -43,7 +78,7 @@ export class RawMaterialMovementsService {
   ) {}
 
   async list(orderNo?: string, filter?: { productionOrderId?: string; productionOrderOperationId?: string }) {
-    return this.prisma.rawMaterialMovement.findMany({
+    const rows = await this.prisma.rawMaterialMovement.findMany({
       where: {
         deletedAt: null,
         ...(orderNo ? { orderNo } : {}),
@@ -58,6 +93,7 @@ export class RawMaterialMovementsService {
       },
       orderBy: { createdAt: "desc" },
     });
+    return rows.map((row) => withNoticeDate(row));
   }
 
   async get(id: string) {
@@ -71,7 +107,7 @@ export class RawMaterialMovementsService {
       },
     });
     if (!movement) throw new NotFoundException({ code: "MATERIAL_MOVEMENT_NOT_FOUND", message: "原料领料单不存在", details: [] });
-    return movement;
+    return withNoticeDate(movement);
   }
 
   async auditEvents(id: string) {
@@ -105,7 +141,7 @@ export class RawMaterialMovementsService {
         documentType: "issue",
         productionOrderId: order.id,
         orderNo: order.orderNo,
-        businessDate: input.business_date ? new Date(input.business_date) : new Date(),
+        businessDate: resolveMovementDate(input),
         reason: input.reason,
         remark: input.remark,
         idempotencyKey: `draft:${randomUUID()}`,
@@ -119,8 +155,9 @@ export class RawMaterialMovementsService {
       order_no: order.orderNo,
       production_order_id: order.id,
       document_type: "issue",
+      notice_date: noticeDateText(movement.businessDate),
     });
-    return movement;
+    return withNoticeDate(movement);
   }
 
   async createReturn(input: DerivedInput, user: CurrentUser) { return this.createDerived("return", input, user); }
@@ -141,7 +178,7 @@ export class RawMaterialMovementsService {
         documentType: "replenishment",
         productionOrderId: order.id,
         orderNo: order.orderNo,
-        businessDate: input.business_date ? new Date(input.business_date) : new Date(),
+        businessDate: resolveMovementDate(input),
         reason: input.reason.trim(),
         remark: input.remark,
         idempotencyKey: `draft:${randomUUID()}`,
@@ -155,8 +192,9 @@ export class RawMaterialMovementsService {
       production_order_id: order.id,
       document_type: "replenishment",
       reason: input.reason.trim(),
+      notice_date: noticeDateText(movement.businessDate),
     });
-    return movement;
+    return withNoticeDate(movement);
   }
 
   async updateIssue(id: string, input: Partial<IssueInput>, user: CurrentUser) {
@@ -168,6 +206,7 @@ export class RawMaterialMovementsService {
     if (hasCrossOrderLines(input.lines)) await assertCrossOrderPermission(this.prisma, user);
     const preview = input.lines ? await this.previewLines(order, input.lines) : null;
     const crossOrderRisks = preview ? buildCrossOrderSourceRisks(this.audit, preview.lines, user) : [];
+    const noticeDate = optionalMovementDate(input);
     const updated = await this.prisma.$transaction(async (tx) => {
       await lockRowForUpdate(tx, "raw_material_movements", id);
       const current = await tx.rawMaterialMovement.findFirst({ where: { id, deletedAt: null }, select: { status: true } });
@@ -181,7 +220,7 @@ export class RawMaterialMovementsService {
       return tx.rawMaterialMovement.update({
         where: { id },
         data: {
-          ...(input.business_date === undefined ? {} : { businessDate: new Date(input.business_date) }),
+          ...(noticeDate === undefined ? {} : { businessDate: noticeDate }),
           ...(input.reason === undefined ? {} : { reason: input.reason }),
           ...(input.remark === undefined ? {} : { remark: input.remark }),
           ...(preview ? { lines: { create: this.mapPreviewCreateLines(preview.lines, user) } } : {}),
@@ -190,8 +229,8 @@ export class RawMaterialMovementsService {
         },
       });
     });
-    await this.audit.record("raw_material_movement.update", "raw_material_movement", user.id, id, { order_no: movement.orderNo });
-    return updated;
+    await this.audit.record("raw_material_movement.update", "raw_material_movement", user.id, id, { order_no: movement.orderNo, notice_date: noticeDateText(noticeDate ?? movement.businessDate) });
+    return withNoticeDate(updated);
   }
 
   async removeIssue(id: string, user: CurrentUser) {
@@ -224,7 +263,7 @@ export class RawMaterialMovementsService {
   }
 
   async pendingOutbound() {
-    return this.prisma.rawMaterialMovement.findMany({
+    const rows = await this.prisma.rawMaterialMovement.findMany({
       where: { deletedAt: null, status: "pending_outbound", documentType: { in: ["issue", "replenishment"] } },
       include: {
         productionOrder: { select: { productionOrderNo: true, orderNo: true } },
@@ -238,6 +277,7 @@ export class RawMaterialMovementsService {
       },
       orderBy: [{ submittedAt: "asc" }, { createdAt: "asc" }],
     });
+    return rows.map((row) => withNoticeDate(row));
   }
 
   async submitOutbound(id: string, user: CurrentUser) {

@@ -24,6 +24,7 @@ import { Toaster } from "../components/ui/toaster";
 import { MaterialSlipEditor } from "../components/production/material-slip-editor";
 import { SessionContext } from "../lib/session-context";
 import type { SessionProfile } from "../lib/session";
+import { formatBeijingDate } from "../lib/audit-time";
 
 /** ?movement_id= / ?production_order_id= 的桩：每个用例的 beforeEach 会重置为空。 */
 let mockSearchParams = new URLSearchParams();
@@ -104,6 +105,7 @@ const draftMovement = {
   documentType: "issue",
   status: "draft",
   productionOrderId: "po-2",
+  noticeDate: "2026-02-02",
   reason: null as string | null,
   lines: [{ materialId: "m-9", quantity: "3", remark: "首批" }],
 };
@@ -444,6 +446,7 @@ describe("MaterialSlipEditor 领料单：行增删与数量输入", () => {
     await waitFor(() => expect(creates(calls)).toHaveLength(1));
     expect(JSON.parse(String(creates(calls)[0].body))).toEqual({
       production_order_id: "po-1",
+      notice_date: formatBeijingDate(new Date()),
       lines: [{ material_id: "m-1", quantity: "2.5", remark: "首批" }],
     });
   });
@@ -500,10 +503,41 @@ describe("MaterialSlipEditor 领料单：保存草稿与保存并提交仓库", 
     expect(creates(calls)[0].method).toBe("POST");
     expect(JSON.parse(String(creates(calls)[0].body))).toEqual({
       production_order_id: "po-1",
+      notice_date: formatBeijingDate(new Date()),
       lines: [{ material_id: "m-1", quantity: "1" }],
     });
     expect(posts(calls)).toHaveLength(0);
     expect(await screen.findByTestId("toast-item")).toHaveTextContent("领料单草稿已创建");
+  });
+
+  it("新建领料单默认通知日期为当天（北京时间），可修改并随保存提交", async () => {
+    const calls = stub();
+    await renderSlip();
+
+    const dateInput = screen.getByTestId("material-slip-notice-date");
+    expect(dateInput).toHaveValue(formatBeijingDate(new Date()));
+    await userEvent.clear(dateInput);
+    await userEvent.type(dateInput, "2026-03-05");
+    await userEvent.click(screen.getByTestId("material-slip-save-draft"));
+
+    await waitFor(() => expect(creates(calls)).toHaveLength(1));
+    expect(JSON.parse(String(creates(calls)[0].body)).notice_date).toBe("2026-03-05");
+  });
+
+  it("编辑草稿时回显已保存的通知日期，并随 PATCH 一起保存", async () => {
+    mockSearchParams = new URLSearchParams("movement_id=mv-1");
+    const calls = stub({ movement: () => apiOk(draftMovement) });
+    await renderSlip();
+
+    const dateInput = screen.getByTestId("material-slip-notice-date");
+    expect(dateInput).toHaveValue("2026-02-02");
+    await userEvent.clear(dateInput);
+    await userEvent.type(dateInput, "2026-02-09");
+    await userEvent.click(screen.getByTestId("material-slip-save-draft"));
+
+    await waitFor(() => expect(callsTo(calls, "/production/material-movements/mv-1").some((call) => call.method === "PATCH")).toBe(true));
+    const patch = callsTo(calls, "/production/material-movements/mv-1").find((call) => call.method === "PATCH")!;
+    expect(JSON.parse(String(patch.body)).notice_date).toBe("2026-02-09");
   });
 
   it("保存并提交仓库：先创建、再提交给仓库；提交不带幂等键（库存由仓库确认出库时才扣）", async () => {
@@ -627,6 +661,7 @@ describe("MaterialSlipEditor 领料单：深链与草稿编辑", () => {
     const patch = callsTo(calls, "/production/material-movements/mv-1").find((call) => call.method === "PATCH")!;
     expect(JSON.parse(String(patch.body))).toEqual({
       production_order_id: "po-2",
+      notice_date: "2026-02-02",
       lines: [{ material_id: "m-9", quantity: "3", remark: "首批" }],
     });
     expect(creates(calls)).toHaveLength(0);
@@ -687,6 +722,7 @@ describe("MaterialSlipEditor 补料单", () => {
     expect(creates(calls)[0].url).toBe("/api/v1/production/material-movements/replenishments");
     expect(JSON.parse(String(creates(calls)[0].body))).toEqual({
       production_order_id: "po-1",
+      notice_date: formatBeijingDate(new Date()),
       reason: "坏片补料",
       lines: [{ material_id: "m-1", quantity: "1" }],
     });

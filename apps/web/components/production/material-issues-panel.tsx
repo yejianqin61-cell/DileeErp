@@ -22,8 +22,8 @@ import { ApiClientError, apiGet, apiPatch, apiPost, apiRequest } from "../../lib
 // 搜索语义全站统一（空格分词的 AND、忽略大小写与空白、空查询不过滤），见 lib/fuzzy-search.ts。
 import { fuzzyMatch } from "../../lib/fuzzy-search";
 // 时间统一走 lib/audit-time（固定北京时间）：toLocaleString 按运行宿主时区走。
-import { formatBeijingShort } from "../../lib/audit-time";
-import { isMaterialMovementDocumentType, movementEditorHref } from "../../lib/material-slip-api";
+import { formatBeijingDate, formatBeijingShort } from "../../lib/audit-time";
+import { isMaterialMovementDocumentType, materialNoticeDateText, movementEditorHref } from "../../lib/material-slip-api";
 import { MaterialSlipLinesTable, type SlipDocument } from "./material-slip-lines-table";
 import { movementRiskLabels } from "../../lib/material-movement-derived";
 // 打印件（2026-11-02）：与领料单列表页同一个纸面组件、同一份 slip-document。
@@ -32,7 +32,7 @@ import type { MaterialSlipPrint } from "../../lib/material-slip-print";
 import { notifyError, notifySuccess } from "../ui/toaster";
 
 type MovementLine = { id: string; materialId: string; quantity: string; remark?: string | null; unit?: { name: string } | null; material?: { materialCode?: string; name: string; specificationModel?: string | null } | null };
-type Movement = AuditRow & { id: string; movementNo: string; documentType: string; status: string; orderNo?: string | null; productionOrderId?: string | null; businessDate?: string | null; submittedAt?: string | null; createdAt: string; remark?: string | null; reason?: string | null; productionOrder?: { productionOrderNo: string; orderNo: string } | null; lines: MovementLine[] };
+type Movement = AuditRow & { id: string; movementNo: string; documentType: string; status: string; orderNo?: string | null; productionOrderId?: string | null; noticeDate?: string | null; notice_date?: string | null; businessDate?: string | null; submittedAt?: string | null; createdAt: string; remark?: string | null; reason?: string | null; productionOrder?: { productionOrderNo: string; orderNo: string } | null; lines: MovementLine[] };
 type BomItem = { materialId: string; materialName: string; model?: string | null; specificationModel?: string | null; requiredQuantity: string; unit: string; unitId?: string | null };
 type Material = { id: string; materialCode?: string; name: string; materialType?: string; isActive?: boolean };
 type PreviewLine = { material_id: string; material_name?: string; material_code?: string; model?: string | null; unit?: string | null; bom_reference_quantity: string | null; inventory_quantity?: string; available_before: string; available_after: string; cumulative_issued_after: string; production_outstanding_quantity?: string | null;
@@ -41,7 +41,7 @@ type PreviewLine = { material_id: string; material_name?: string; material_code?
 type Preview = { lines: PreviewLine[] };
 type DraftLine = { materialId: string; quantity: string; remark: string };
 // documentType 决定过账走 /post 还是 /post-replenishment：这个面板同时列出领料单与补料单。
-type Draft = { id?: string; documentType: "issue" | "replenishment"; lines: DraftLine[] };
+type Draft = { id?: string; documentType: "issue" | "replenishment"; noticeDate: string; lines: DraftLine[] };
 
 const errorText = (cause: unknown, fallback: string) => cause instanceof ApiClientError ? cause.message : fallback;
 const statusLabels: Record<string, string> = { draft: "草稿", pending_outbound: "待仓库出库", posted: "已过账", reversed: "已冲销" };
@@ -68,8 +68,8 @@ const COLUMN_WIDTH = {
   movementNo: "22%",
   // 类型：只有领料单 / 补料单 / 退料单 / 报废单 / 冲销单（3 个汉字 = 36px + 24px ≈ 5.8%）。
   documentType: "10%",
-  // 业务日期：定长 10 字符（2026-10-09）≈ 66.5px + 24px ≈ 8.8%，给 10% 不截断。
-  businessDate: "10%",
+  // 通知日期：定长 10 字符（2026-10-09）≈ 66.5px + 24px ≈ 8.8%，给 10% 不截断。
+  noticeDate: "10%",
   // 明细：一格塞「N 项 / 合计 X」（约 12 字符），是本表除单号外最长的文本列。
   lines: "18%",
   // 状态：草稿 / 待仓库出库 / 已过账 / 已冲销（2~5 个汉字），给 10%（6 列摊 84% 后的下限余量）。
@@ -110,7 +110,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
    */
   const [keyword, setKeyword] = useState("");
   /**
-   * 过滤后的单据行。只匹配列表里**看得见**的列：单据号 / 类型 / 业务日期 / 状态。
+   * 过滤后的单据行。只匹配列表里**看得见**的列：单据号 / 类型 / 通知日期 / 状态。
    *
    * 不匹配物料名称与编码：「明细」这一列只显示「N 项 / 合计 X」，按物料命中的行看不出为什么命中，
    * 用户会以为搜索坏了。要找「这张单领了哪些料」，双击行打开详情 —— 那张明细表自己带搜索框
@@ -118,7 +118,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
    */
   const visibleMovements = useMemo(() => movements.filter((movement) => fuzzyMatch(keyword, [
     movement.movementNo, typeLabels[movement.documentType] ?? movement.documentType,
-    (movement.businessDate ?? movement.createdAt ?? "").slice(0, 10),
+    materialNoticeDateText(movement),
     statusLabels[movement.status] ?? movement.status,
   ])), [movements, keyword]);
 
@@ -169,13 +169,14 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
   /** 当前草稿是否已经把可选物料都登记完了。 */
   const allMaterialsUsed = Boolean(draft) && materialOptions.length > 0 && materialOptions.every((option) => draft?.lines.some((line) => line.materialId === option.value));
   function openCreate() {
-    const next: Draft = { documentType: "issue", lines: [{ materialId: firstMaterialId, quantity: "1", remark: "" }] };
+    const next: Draft = { documentType: "issue", noticeDate: formatBeijingDate(new Date()), lines: [{ materialId: firstMaterialId, quantity: "1", remark: "" }] };
     setDraft(next); setError(""); void refreshPreview(next);
   }
   function openEdit(movement: Movement) {
     const next: Draft = {
       id: movement.id,
       documentType: isMaterialMovementDocumentType(movement.documentType) ? movement.documentType : "issue",
+      noticeDate: materialNoticeDateText(movement) || formatBeijingDate(new Date()),
       // 每行备注必须带出来：PATCH 会整批替换明细，留空等于把用户之前填的备注清掉。
       lines: movement.lines.map((line) => ({ materialId: line.materialId, quantity: line.quantity, remark: line.remark ?? "" })),
     };
@@ -192,10 +193,11 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
   function addLine() { setDraft((current) => { if (!current) return current; const next = { ...current, lines: [...current.lines, { materialId: firstUnusedMaterial(current.lines), quantity: "1", remark: "" }] }; void refreshPreview(next); return next; }); }
   function removeLine(index: number) { setDraft((current) => { if (!current) return current; const next = { ...current, lines: current.lines.filter((_, lineIndex) => lineIndex !== index) }; void refreshPreview(next); return next; }); }
 
-  function payload(current: Draft) { return { production_order_id: productionOrderId, lines: current.lines.map((line) => ({ material_id: line.materialId, quantity: line.quantity, remark: line.remark || undefined })) }; }
+  function payload(current: Draft) { return { production_order_id: productionOrderId, notice_date: current.noticeDate, lines: current.lines.map((line) => ({ material_id: line.materialId, quantity: line.quantity, remark: line.remark || undefined })) }; }
   /** 面板同时列出领料单与补料单，提示语按当前草稿类型走，避免把补料单说成领料单。 */
   const draftLabel = (current: Draft | null) => typeLabels[current?.documentType ?? "issue"] ?? "领料单";
   async function saveDraft(): Promise<string | null> {
+    if (!draft?.noticeDate) { setError("请填写通知日期"); return null; }
     if (!draft?.lines.length) { setError(`${draftLabel(draft)}至少需要一条物料明细`); return null; }
     // 服务端会拒绝重复物料（422），这里先拦，省得用户填完才失败。
     const materialIds = draft.lines.map((line) => line.materialId);
@@ -223,7 +225,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
     if (id) {
       // 保存后只提交给仓库（draft → pending_outbound），不写库存事实：真正的原料出库由仓库「确认出库」完成。
       try { await apiPost(`/production/material-movements/${id}/submit`, {}); notifySuccess("已提交仓库，等待确认出库"); setDraft(null); setPreview(null); await load(); onChanged?.(); }
-      catch (cause) { setError(errorText(cause, "已保存，但提交失败（可稍后在列表中提交）")); setDraft({ ...(draft ?? { documentType, lines: [] }), id }); await load(); }
+      catch (cause) { setError(errorText(cause, "已保存，但提交失败（可稍后在列表中提交）")); setDraft({ ...(draft ?? { documentType, noticeDate: formatBeijingDate(new Date()), lines: [] }), id }); await load(); }
     }
     setBusy("");
   }
@@ -274,7 +276,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
   const columns = [
     { accessorKey: "movementNo", header: "单据号", meta: { width: COLUMN_WIDTH.movementNo } },
     { id: "documentType", header: "类型", meta: { width: COLUMN_WIDTH.documentType }, cell: ({ row }: { row: { original: Movement } }) => typeLabels[row.original.documentType] ?? row.original.documentType },
-    { id: "businessDate", header: "业务日期", meta: { width: COLUMN_WIDTH.businessDate }, cell: ({ row }: { row: { original: Movement } }) => (row.original.businessDate ?? row.original.createdAt ?? "").slice(0, 10) },
+    { id: "noticeDate", header: "通知日期", meta: { width: COLUMN_WIDTH.noticeDate }, cell: ({ row }: { row: { original: Movement } }) => materialNoticeDateText(row.original) },
     { id: "lines", header: "明细", meta: { width: COLUMN_WIDTH.lines }, cell: ({ row }: { row: { original: Movement } }) => `${row.original.lines.length} 项 / 合计 ${row.original.lines.reduce((sum, line) => sum + Number(line.quantity), 0)}` },
     { id: "status", header: "状态", meta: { width: COLUMN_WIDTH.status }, cell: ({ row }: { row: { original: Movement } }) => statusLabels[row.original.status] ?? row.original.status },
     ...auditColumns<Movement>(),
@@ -292,7 +294,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
     { label: "单据号", value: detail.movementNo },
     { label: "类型", value: typeLabels[detail.documentType] ?? detail.documentType },
     { label: "状态", value: statusLabels[detail.status] ?? detail.status },
-    { label: "业务日期", value: (detail.businessDate ?? detail.createdAt ?? "").slice(0, 10) },
+    { label: "通知日期", value: materialNoticeDateText(detail) },
     { label: "生产单号", value: detail.productionOrder?.productionOrderNo ?? "-" },
     { label: "订单号", value: detail.orderNo ?? detail.productionOrder?.orderNo ?? "-" },
     { label: "提交时间", value: formatBeijingShort(detail.submittedAt) || "-" },
@@ -316,6 +318,11 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
       {error && <div className="panel-body status-error">{error}</div>}
       <ActionDialog open={Boolean(dialog)} onOpenChange={(open) => { if (!open) setDialog(null); }} title={dialog?.title ?? "操作"} fields={dialog?.fields ?? []} onSubmit={(values) => { void dialog?.submit(values); }} />
       {draft && <div className="detail-list">
+        <div className="filter-bar">
+          <label>通知日期
+            <Input type="date" data-testid="material-issues-panel-notice-date" value={draft.noticeDate} onChange={(event) => setDraft((current) => current ? { ...current, noticeDate: event.target.value } : current)} />
+          </label>
+        </div>
         <div className="table-wrap"><table className="ui-table"><thead><tr><th className="ui-table-head">物料</th><th className="ui-table-head">配料数量</th><th className="ui-table-head">实际入库数量</th><th className="ui-table-head">已领数量</th><th className="ui-table-head">本次领料量</th><th className="ui-table-head">余下数量</th><th className="ui-table-head">当前库存</th><th className="ui-table-head">风险</th><th className="ui-table-head">操作</th></tr></thead>
           <tbody>{draft.lines.map((line, index) => { const info = preview?.lines[index]; const remaining = info?.remaining_quantity;
             // 这四列与领料单打印件同名同值（后端 material-slip-quantity 统一口径）：
@@ -343,7 +350,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
       {/* 单据列表的关键字搜索（2026-11-13）：与仓库的「领料单 / 补料单」列表页同一套语义
           （lib/fuzzy-search 的空格分词 AND），两张页面看同一张单据时，搜同一个词的结果必须一致。 */}
       <div className="filter-bar">
-        <label>搜索单据号、类型、业务日期或状态
+        <label>搜索单据号、类型、通知日期或状态
           <Input data-testid="material-issues-panel-search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="输入关键词，空格分隔多个词" />
         </label>
         {keyword.trim() ? <Button variant="secondary" size="sm" onClick={() => setKeyword("")}>清除搜索</Button> : null}

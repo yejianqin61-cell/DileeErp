@@ -33,7 +33,7 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { downloadFile } from "../../../lib/download";
 // 时间统一走 lib/audit-time（固定北京时间）：toLocaleString 按运行宿主时区走。
 import { formatBeijingShort } from "../../../lib/audit-time";
-import { movementEditorHref, postMovementPath } from "../../../lib/material-slip-api";
+import { materialNoticeDateText, movementEditorHref, postMovementPath } from "../../../lib/material-slip-api";
 import { MaterialSlipLinesTable, type SlipDocument } from "../../../components/production/material-slip-lines-table";
 // 打印件（2026-11-02）：纸面版式与导出 xlsx 同一份数据（`slip-document`），只在屏幕上渲染。
 import { MaterialSlipPrintSheet } from "../../../components/production/material-slip-print-sheet";
@@ -54,6 +54,8 @@ type Issue = AuditRow & {
   productionOrderOperationId?: string | null;
   productionOrder?: { productionOrderNo: string; orderNo: string } | null;
   productionOrderOperation?: { operationNameSnapshot: string } | null;
+  noticeDate?: string | null;
+  notice_date?: string | null;
   businessDate?: string;
   submittedAt?: string | null;
   reason?: string | null;
@@ -71,30 +73,29 @@ const messageOf = (cause: unknown, fallback: string) => cause instanceof ApiClie
 const idempotencyKey = () => `web-movement-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * 「领料单 / 补料单」列表（11 列）的声明宽度，**总和 86%**：剩下 14% 留给 `auditColumns()` 的
+ * 「领料单 / 补料单」列表（12 列）的声明宽度，**总和 86%**：剩下 14% 留给 `auditColumns()` 的
  * 「创建人 / 最后修改人」（工厂列不给宽度，浏览器把那 14% 均分给它们，约 7% 一列，够放「姓名 + 时间」两行）。
  *
  * 每个数字的来历（估算基准：1366 屏内容宽 1034px）：
- *   - 物料明细 16%（=165px）：`lines.map(line => \`名称 × 数量单位\`).join("、")`（193 行）把整单物料拼成一条长串，
- *     是全表最长的自由文本 —— 宽度给它，它才不会把别的列挤窄（省略 + hover 看全文）；
- *   - 单据号 9%（=93px）/ 生产单号 9% / 订单号 8%：编号型文本，够显示前缀；
- *   - 操作 18%（=186px）：这一列在 draft 状态下要同时渲染 6 个按钮（导出 / 编辑 / 确认提交 / 删除 /
- *     再建领料单 / 再建补料单，197 行），按「每个小按钮 44px + 间距 4px」估需要 6×44 + 5×4 = 284px，
- *     18% 只放得下 4 个 —— 放不下时按钮折成两行。这是刻意取舍：把宽度让给「物料明细」，
- *     也不让这一格吃掉整张表的 1/3（同一取舍见采购物料清单页的「图片 / 操作」两列）；
- *   - 类型 5% / 数量合计 6% / 登记时间 8% / 状态 7%：短列（领料单·补料单 / 数字 / 日期 / 状态词），
- *     按 4%~8% 区间取值。
+ *   - 物料明细 12%（=124px）：`lines.map(line => \`名称 × 数量单位\`).join("、")` 把整单物料拼成一条长串，
+ *     省略 + hover 看全文；
+ *   - 通知日期 9%（=93px）：定长 10 字符日期不截断；
+ *   - 单据号 8% / 生产单号 9% / 订单号 8%：编号型文本，够显示前缀；
+ *   - 操作 16%（=165px）：这一列在 draft 状态下要同时渲染多个按钮（导出 / 打印 / 编辑 / 确认提交 /
+ *     删除 / 再建领料单 / 再建补料单），放不下时按钮折成两行；
+ *   - 类型 5% / 数量合计 5% / 登记时间 7% / 状态 7%：短列（领料单·补料单 / 数字 / 日期 / 状态词）。
  */
 const ISSUE_COLUMN_WIDTH = {
   orderNo: "8%",
   productionOrder: "9%",
   documentType: "5%",
-  movementNo: "9%",
+  movementNo: "8%",
+  noticeDate: "9%",
   status: "7%",
-  lines: "16%",
-  total: "6%",
-  createdAt: "8%",
-  actions: "18%",
+  lines: "12%",
+  total: "5%",
+  createdAt: "7%",
+  actions: "16%",
 } as const;
 
 /** 「退料 / 报废 / 冲销单」列表（9 列 + 审计两列），业务列总和 86%，与上表同一分配口径。 */
@@ -269,7 +270,7 @@ export default function MaterialIssuesPage() {
     if (orderNo && !item.orderNo.toLowerCase().includes(orderNo.toLowerCase())) return false;    if (productionOrderId !== "all" && item.productionOrderId !== productionOrderId) return false;
     if (status !== "all" && item.status !== status) return false;
     if (documentType !== "all" && item.documentType !== documentType) return false;
-    const businessDate = (item.businessDate ?? item.createdAt ?? "").slice(0, 10);
+    const businessDate = materialNoticeDateText(item);
     if (from && businessDate < from) return false;
     if (to && businessDate > to) return false;
     return fuzzyMatch(keyword, [
@@ -288,7 +289,7 @@ export default function MaterialIssuesPage() {
   const visibleDerived = useMemo(() => derived.filter((item) => {
     if (orderNo && !item.orderNo.toLowerCase().includes(orderNo.toLowerCase())) return false;
     if (productionOrderId !== "all" && item.productionOrderId !== productionOrderId) return false;
-    const businessDate = (item.businessDate ?? item.createdAt ?? "").slice(0, 10);
+    const businessDate = materialNoticeDateText(item);
     if (from && businessDate < from) return false;
     if (to && businessDate > to) return false;
     return fuzzyMatch(keyword, [
@@ -347,6 +348,7 @@ export default function MaterialIssuesPage() {
     { id: "productionOrder", header: "生产单号", meta: { width: ISSUE_COLUMN_WIDTH.productionOrder }, cell: ({ row }) => row.original.productionOrder?.productionOrderNo ?? "-" },
     { id: "documentType", header: "类型", meta: { width: ISSUE_COLUMN_WIDTH.documentType }, cell: ({ row }) => typeLabels[row.original.documentType] ?? row.original.documentType },
     { accessorKey: "movementNo", header: "单据号", meta: { width: ISSUE_COLUMN_WIDTH.movementNo } },
+    { id: "noticeDate", header: "通知日期", meta: { width: ISSUE_COLUMN_WIDTH.noticeDate }, cell: ({ row }) => materialNoticeDateText(row.original) },
     { id: "status", header: "状态", meta: { width: ISSUE_COLUMN_WIDTH.status }, cell: ({ row }) => statusLabels[row.original.status] ?? row.original.status },
     { id: "lines", header: "物料明细", meta: { width: ISSUE_COLUMN_WIDTH.lines }, cell: ({ row }) => row.original.lines.map((line) => `${line.material?.name ?? line.materialId} × ${line.quantity}${line.unit?.name ?? ""}`).join("、") || "-" },
     { id: "total", header: "数量合计", meta: { width: ISSUE_COLUMN_WIDTH.total }, cell: ({ row }) => row.original.lines.reduce((sum, line) => sum + Number(line.quantity), 0) },
@@ -372,7 +374,7 @@ export default function MaterialIssuesPage() {
     { label: "单据号", value: detail.movementNo },
     { label: "类型", value: typeLabels[detail.documentType] ?? detail.documentType },
     { label: "状态", value: statusLabels[detail.status] ?? detail.status },
-    { label: "业务日期", value: (detail.businessDate ?? detail.createdAt ?? "").slice(0, 10) },
+    { label: "通知日期", value: materialNoticeDateText(detail) },
     { label: "生产单号", value: detail.productionOrder?.productionOrderNo ?? "-" },
     { label: "订单号", value: detail.orderNo ?? detail.productionOrder?.orderNo ?? "-" },
     { label: "提交时间", value: formatBeijingShort(detail.submittedAt) || "-" },

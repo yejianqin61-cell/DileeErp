@@ -11,6 +11,7 @@ import {
   crossOrderStockLabel,
   crossOrderStockPath,
   isMaterialMovementDocumentType,
+  materialNoticeDateText,
   movementEditorHref,
   postMovementPath,
 } from "../lib/material-slip-api.ts";
@@ -76,4 +77,12 @@ test("跨订单候选文案：物料、规格、来源生产单/订单号与来�
   assert.match(label, /来源 MO-002（SO-002）/);
   assert.match(label, /可用 6码/);
   assert.match(label, /供应商甲/);
+});
+
+test("通知日期文案：优先 noticeDate / notice_date，旧接口回落到 businessDate / createdAt", () => {
+  assert.equal(materialNoticeDateText({ noticeDate: "2026-04-05T00:00:00.000Z", businessDate: "2026-01-02" }), "2026-04-05");
+  assert.equal(materialNoticeDateText({ notice_date: "2026-04-06", businessDate: "2026-01-02" }), "2026-04-06");
+  assert.equal(materialNoticeDateText({ businessDate: "2026-01-02T00:00:00.000Z" }), "2026-01-02");
+  assert.equal(materialNoticeDateText({ createdAt: "2026-01-03T05:06:07.000Z" }), "2026-01-03");
+  assert.equal(materialNoticeDateText({}), "");
 });
