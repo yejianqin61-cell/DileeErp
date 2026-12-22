@@ -16,7 +16,8 @@ import { SearchableSelect } from "../ui/searchable-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { EmptyState, ErrorState, LoadingState } from "../feedback/states";
 import { ApiClientError, apiGet, apiPatch, apiPost } from "../../lib/api-client";
-import { canCrossOrderIssue, createMovementPath, crossOrderStockLabel, crossOrderStockPath, isMaterialMovementDocumentType, type CrossOrderStockItem } from "../../lib/material-slip-api";
+import { canCrossOrderIssue, createMovementPath, crossOrderStockLabel, crossOrderStockPath, isMaterialMovementDocumentType, materialNoticeDateText, type CrossOrderStockItem } from "../../lib/material-slip-api";
+import { formatBeijingDate } from "../../lib/audit-time";
 import { useSessionProfile } from "../../lib/session-context";
 import { notifyError, notifySuccess } from "../ui/toaster";
 
@@ -49,7 +50,7 @@ type PreviewLine = { material_id: string; material_code?: string; material_name?
   source_production_order_id?: string | null; source_production_order_no?: string | null; source_order_no?: string | null; source_available_quantity?: string | null };
 type Preview = { lines: PreviewLine[]; warnings?: string[] };
 type MovementRisk = { riskType: string; context?: Record<string, unknown> | null };
-type Movement = { id: string; movementNo: string; documentType: string; status: string; productionOrderId: string; reason?: string | null; risks?: MovementRisk[]; lines: Array<{ materialId: string; unitId?: string; quantity: string; remark?: string | null; supplier_id?: string | null; supplier_name?: string | null; material?: { name: string; materialCode?: string } | null; unit?: { name: string } | null }> };
+type Movement = { id: string; movementNo: string; documentType: string; status: string; productionOrderId: string; noticeDate?: string | null; notice_date?: string | null; businessDate?: string | null; createdAt?: string | null; reason?: string | null; risks?: MovementRisk[]; lines: Array<{ materialId: string; unitId?: string; quantity: string; remark?: string | null; supplier_id?: string | null; supplier_name?: string | null; material?: { name: string; materialCode?: string } | null; unit?: { name: string } | null }> };
 
 const messageOf = (cause: unknown, fallback: string) => cause instanceof ApiClientError ? cause.message : fallback;
 
@@ -70,6 +71,8 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
   // 已加载单据的物料名称（跨订单行不在 BOM 里，下拉触发器要能显示名字，不能退回 UUID）。
   const [materialNames, setMaterialNames] = useState<Record<string, string>>({});
   const [productionOrderId, setProductionOrderId] = useState(initialOrderId);
+  // 通知日期（出库通知发出日期）：默认北京时间当天，可修改；领用草稿时回显已保存的值。
+  const [noticeDate, setNoticeDate] = useState(() => formatBeijingDate(new Date()));
   const [reason, setReason] = useState("");
   const [lines, setLines] = useState<SlipLine[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -183,6 +186,7 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
           setEditingId(movement.id);
           setEditingNo(movement.movementNo);
           setProductionOrderId(movement.productionOrderId);
+          setNoticeDate(materialNoticeDateText(movement) || formatBeijingDate(new Date()));
           if (isReplenishment) setReason(movement.reason ?? "");
           const items = await loadBomFor(movement.productionOrderId, orderResult.data);
           setMaterialNames(Object.fromEntries(movement.lines.filter((line) => line.material?.name).map((line) => [line.materialId, line.material!.name])));
@@ -307,6 +311,7 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
 
   function validate(): string {
     if (!productionOrderId) return "请先选择生产单";
+    if (!noticeDate) return "请填写通知日期";
     if (!lines.length) return "请至少添加一行物料";
     if (isReplenishment && !reason.trim()) return "补料必须填写补料原因（坏片/生产失误等）";
     const invalid = lines.find((line) => !line.materialId || !line.quantity || Number(line.quantity) <= 0);
@@ -319,6 +324,7 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
   function payload() {
     return {
       production_order_id: productionOrderId,
+      notice_date: noticeDate,
       ...(isReplenishment ? { reason: reason.trim() } : {}),
       lines: lines.map((line) => ({
         material_id: line.materialId,
@@ -398,6 +404,9 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
             disabled={Boolean(editingId)}
             onChange={(value) => void changeOrder(value)}
           />
+        </label>
+        <label>通知日期
+          <Input type="date" data-testid="material-slip-notice-date" value={noticeDate} onChange={(event) => setNoticeDate(event.target.value)} />
         </label>
         {editingId && <p className="panel-note">该草稿已绑定当前生产单，不能在这里换单；如需给别的生产单领料，请新建一张。</p>}
         {isReplenishment && <label>补料原因<Input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="例如：伞布原始坏片" /></label>}

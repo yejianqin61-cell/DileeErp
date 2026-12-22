@@ -161,6 +161,36 @@ describe("领料单列表页：确认提交（草稿 → 待仓库出库）", ()
   });
 });
 
+describe("领料单列表页：通知日期", () => {
+  it("列表新增【通知日期】列并显示服务端保存的值（兼容旧 businessDate 字段）", async () => {
+    await renderPage({ movements: () => apiOk([
+      issue({ id: "mi-1", movementNo: "MI-001", noticeDate: "2026-04-05", businessDate: "2026-01-02" }),
+      issue({ id: "mi-2", movementNo: "MI-002", noticeDate: undefined, businessDate: "2026-01-03" }),
+    ]) });
+    await screen.findByText("MI-001");
+
+    expect(screen.getByRole("columnheader", { name: "通知日期" })).toBeVisible();
+    expect(rowOf("MI-001").getByText("2026-04-05")).toBeVisible();
+    expect(rowOf("MI-002").getByText("2026-01-03")).toBeVisible();
+  });
+
+  it("双击行的详情弹窗展示【通知日期】", async () => {
+    const detail = issue({ id: "mi-9", movementNo: "MI-009", noticeDate: "2026-04-05" });
+    await renderPage({
+      movements: () => apiOk([issue({ id: "mi-9", movementNo: "MI-009", noticeDate: "2026-04-05" })]),
+      detail: () => apiOk(detail),
+      slipDocument: () => apiOk({ document_type: "issue", document: { lines: [] } }),
+    });
+    await screen.findByText("MI-009");
+
+    await userEvent.dblClick(screen.getByText("MI-009"));
+
+    const dialog = await screen.findByTestId("material-slip-detail");
+    expect(within(dialog).getByText("通知日期")).toBeVisible();
+    expect(within(dialog).getByText("2026-04-05")).toBeVisible();
+  });
+});
+
 describe("领料单列表页：排序", () => {
   it("按创建人操作时间（创建时间）降序排列：最新创建的单据排在最前，即使订单号更大", async () => {
     await renderPage({

@@ -22,6 +22,7 @@ import userEvent from "@testing-library/user-event";
 import { apiErr, apiOk, callsTo, stubApi, type StubbedCall } from "./helpers/api-stub";
 import { MaterialIssuesPanel } from "../components/production/material-issues-panel";
 import { Toaster } from "../components/ui/toaster";
+import { formatBeijingDate } from "../lib/audit-time";
 
 /** 可手动控制兑现时机的 Promise：用于把组件稳定停在"提交中"状态上做禁用断言。 */
 function deferred<T>() {
@@ -182,6 +183,32 @@ describe("MaterialIssuesPanel：加载、入口与权限提示", () => {
     expect(rows[1]).toHaveTextContent("2 项 / 合计 6");
     // 业务日期只显示到天
     expect(rows[0]).toHaveTextContent("2026-01-02");
+  });
+
+  it("列表列头显示【通知日期】，优先使用 noticeDate，旧数据回落到 businessDate", async () => {
+    stubPanelApi({ movements: () => apiOk([
+      movement({ id: "mv-1", movementNo: "MI-001", noticeDate: "2026-04-05", businessDate: "2026-01-02" }),
+    ]) });
+    renderPanel();
+    await screen.findByText("MI-001");
+    expect(screen.getByRole("columnheader", { name: "通知日期" })).toBeVisible();
+    expect(movementRows()[0]).toHaveTextContent("2026-04-05");
+  });
+
+  it("新建领料单默认通知日期为当天，可修改并保存到建单请求", async () => {
+    const calls = stubPanelApi({ movements: () => apiOk([]), create: () => apiOk({ id: "mv-created" }) });
+    renderPanel();
+    await screen.findByTestId("empty-state");
+    await openCreate();
+
+    const dateInput = screen.getByTestId("material-issues-panel-notice-date");
+    expect(dateInput).toHaveValue(formatBeijingDate(new Date()));
+    await userEvent.clear(dateInput);
+    await userEvent.type(dateInput, "2026-05-06");
+    await userEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+
+    await waitFor(() => expect(callsTo(calls, "/production/material-movements")).toHaveLength(1));
+    expect(bodyOf(lastTo(calls, "/production/material-movements")).notice_date).toBe("2026-05-06");
   });
 
   it("没有单据时显示空态（而不是空表格）", async () => {
@@ -414,7 +441,7 @@ describe("MaterialIssuesPanel：保存与出库（含防重复提交）", () => 
     await waitFor(() => expect(callsTo(calls, "/production/material-movements")).toHaveLength(1));
     const created = lastTo(calls, "/production/material-movements");
     expect(created.method).toBe("POST");
-    expect(bodyOf(created)).toEqual({ production_order_id: "MO-1", lines: [{ material_id: "m-1", quantity: "1" }] });
+    expect(bodyOf(created)).toEqual({ production_order_id: "MO-1", notice_date: formatBeijingDate(new Date()), lines: [{ material_id: "m-1", quantity: "1" }] });
 
     // 成功后回到列表态：草稿表格消失、单据重新拉取、上层被通知刷新
     await waitFor(() => expect(screen.queryByRole("button", { name: "保存草稿" })).toBeNull());
@@ -774,7 +801,9 @@ describe("MaterialIssuesPanel：列表行操作", () => {
     expect(detailRows[1]).toHaveTextContent("备损");
     // 超领：与打印件一样显示负数
     expect(detailRows[1]).toHaveTextContent("-6");
-    // 头部字段也要给全（生产单号 / 订单号 / 提交时间）
+    // 头部字段也要给全（通知日期 / 生产单号 / 订单号 / 提交时间）
+    expect(within(dialog).getByText("通知日期")).toBeVisible();
+    expect(within(dialog).getByText("2026-01-02")).toBeVisible();
     expect(within(dialog).getByText("MO-009")).toBeVisible();
     expect(within(dialog).getByText("SO-009")).toBeVisible();
   });
@@ -815,6 +844,7 @@ describe("MaterialIssuesPanel：列表行操作", () => {
     expect(patchCall.url).toBe("/api/v1/production/material-movements/mv-1");
     expect(bodyOf(patchCall)).toEqual({
       production_order_id: "MO-1",
+      notice_date: "2026-01-02",
       lines: [{ material_id: "m-1", quantity: "4", remark: "首批染色" }],
     });
     // 编辑已存在的草稿不得再建新单

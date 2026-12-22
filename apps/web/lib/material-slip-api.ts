@@ -48,6 +48,19 @@ export function crossOrderStockLabel(item: CrossOrderStockItem): string {
   return `${item.material_name}${spec} / 来源 ${item.source_production_order_no}（${item.source_order_no}）/ 可用 ${item.source_available_quantity}${item.unit_name}${supplier}`;
 }
 
+/** 领料单/补料单的【通知日期】：优先读服务端别名字段，旧接口只有 businessDate/createdAt 时兼容回落。 */
+export type MaterialNoticeDateFields = {
+  noticeDate?: string | null;
+  notice_date?: string | null;
+  businessDate?: string | null;
+  createdAt?: string | null;
+};
+
+export function materialNoticeDateText(fields: MaterialNoticeDateFields): string {
+  const raw = fields.noticeDate ?? fields.notice_date ?? fields.businessDate ?? fields.createdAt;
+  return raw ? String(raw).slice(0, 10) : "";
+}
+
 export const materialMovementDocumentTypes: MaterialMovementDocumentType[] = ["issue", "replenishment"];
 
 export function isMaterialMovementDocumentType(value: string | null | undefined): value is MaterialMovementDocumentType {

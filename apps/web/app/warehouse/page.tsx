@@ -14,7 +14,7 @@ import { ApiClientError, apiGet, apiPost, apiRequest } from "../../lib/api-clien
 import { formatBeijingShort } from "../../lib/audit-time";
 // 搜索语义全站统一（空格分词的 AND、忽略大小写与空白、空查询不过滤），见 lib/fuzzy-search.ts。
 import { fuzzyMatch } from "../../lib/fuzzy-search";
-import { postMovementPath } from "../../lib/material-slip-api";
+import { materialNoticeDateText, postMovementPath } from "../../lib/material-slip-api";
 import { auditColumns, type AuditRow } from "../../components/data/audit-columns";
 import { notifyError, notifySuccess } from "../../components/ui/toaster";
 
@@ -27,6 +27,8 @@ type PendingOutbound = AuditRow & {
   status: string;
   orderNo: string;
   productionOrderId: string;
+  noticeDate?: string | null;
+  notice_date?: string | null;
   businessDate?: string | null;
   submittedAt?: string | null;
   reason?: string | null;
@@ -57,7 +59,7 @@ const idempotencyKey = () => `web-outbound-${Date.now()}-${Math.random().toStrin
  * 每个数字的来历：
  *   - 长文本列 ≥8%（通知单号 / 采购·到货拼串 / 物料编码·名称拼串 / 订单号 / 单据号 / 生产单号）：
  *     内容是长度无界的字符串，给窄了就只能看到开头（省略号 + hover 全文兜底）；
- *   - 短列 4%~8%（通知时间 / 业务日期 / 提交时间 / 通知数量 / 状态 / 明细数 / 类型）：
+ *   - 短列 4%~8%（通知时间 / 通知日期 / 提交时间 / 通知数量 / 状态 / 明细数 / 类型）：
  *     内容是固定形状的日期、数字或三字状态，超过 8% 是浪费；
  *   - `materialLines`（「待出库通知」的物料明细）14%：第 139 行把整单物料摊成一格
  *     （`物料名 × 数量单位`，多条用「、」连接），这串文本没有上界，是这张表最该宽的列；
@@ -83,7 +85,7 @@ const COLUMN_WIDTH = {
   movementNo: "12%",
   documentType: "6%",
   productionOrder: "10%",
-  businessDate: "8%",
+  noticeDate: "8%",
   materialLines: "14%",
   lineCount: "6%",
   submittedAt: "8%",
@@ -202,7 +204,7 @@ export default function WarehousePage() {
     () => (keyword.trim() ? pendingOutbounds.filter((row) => fuzzyMatch(keyword, [
       row.movementNo, typeLabels[row.documentType] ?? row.documentType,
       row.productionOrder?.productionOrderNo, row.orderNo ?? row.productionOrder?.orderNo,
-      (row.businessDate ?? row.createdAt ?? "").slice(0, 10),
+      materialNoticeDateText(row),
       row.lines.map((line) => `${line.material?.name ?? line.materialId} × ${line.quantity}${line.unit?.name ?? ""}`).join("、"),
       formatBeijingShort(row.submittedAt),
     ])) : pendingOutbounds),
@@ -226,7 +228,7 @@ export default function WarehousePage() {
     { id: "documentType", header: "类型", meta: { width: COLUMN_WIDTH.documentType }, cell: ({ row }) => typeLabels[row.original.documentType] ?? row.original.documentType },
     { id: "productionOrder", header: "生产单号", meta: { width: COLUMN_WIDTH.productionOrder }, cell: ({ row }) => row.original.productionOrder?.productionOrderNo ?? "-" },
     { id: "orderNo", header: "订单号", meta: { width: COLUMN_WIDTH.orderNo }, cell: ({ row }) => row.original.orderNo ?? row.original.productionOrder?.orderNo ?? "-" },
-    { id: "businessDate", header: "业务日期", meta: { width: COLUMN_WIDTH.businessDate }, cell: ({ row }) => (row.original.businessDate ?? row.original.createdAt ?? "").slice(0, 10) },
+    { id: "noticeDate", header: "通知日期", meta: { width: COLUMN_WIDTH.noticeDate }, cell: ({ row }) => materialNoticeDateText(row.original) },
     // 仓库最关心「出哪些料、各多少」：把整单明细摊平成一格，多条用「、」连接。
     // 这一列是全表唯一没有长度上界的（14%），且 cell 返回字符串 —— 省略号与 hover 全文都成立。
     { id: "lines", header: "物料明细", meta: { width: COLUMN_WIDTH.materialLines }, cell: ({ row }) => row.original.lines.map((line) => `${line.material?.name ?? line.materialId} × ${line.quantity}${line.unit?.name ?? ""}`).join("、") || "-" },
