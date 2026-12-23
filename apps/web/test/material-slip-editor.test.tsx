@@ -92,9 +92,9 @@ const rawBalances = [
 const previewData = {
   lines: [
     // 配料 12、实际入库 12、已领 2、本次 1 → 余下 9；供应商档位结存来自 2026-11 的供应商分档功能
-    { material_id: "m-1", material_code: "RM-001", model: "A-1", color: "米白", unit: "米", approved_usage: "12", bom_reference_quantity: "10", material_quantity: 12, actual_inbound_quantity: "12", issue_reference_quantity: 12, issued_quantity: 2, current_quantity: 1, remaining_quantity: 9, inventory_quantity: "30", available_before: "28", available_by_supplier: [{ supplier_id: null, supplier_name: null, quantity: "30" }], purchase_received_quantity: "12", purchase_outstanding_quantity: "6", cumulative_issued_before: "2", cumulative_issued_after: "3", production_outstanding_quantity: "10" },
-    { material_id: "m-2", material_code: "RM-002", model: "B-2", color: "藏青", unit: "张", approved_usage: "4", bom_reference_quantity: "4", material_quantity: 4, actual_inbound_quantity: "4", issue_reference_quantity: 4, issued_quantity: 0, current_quantity: 1, remaining_quantity: 3, inventory_quantity: "5", available_before: "5", purchase_received_quantity: "4", purchase_outstanding_quantity: "0", cumulative_issued_before: "0", cumulative_issued_after: "1", production_outstanding_quantity: "4" },
-    { material_id: "m-9", material_code: "RM-009", model: "C-9", color: "灰", unit: "米", approved_usage: "2", bom_reference_quantity: "2", material_quantity: 2, actual_inbound_quantity: "2", issue_reference_quantity: 2, issued_quantity: 0, current_quantity: 1, remaining_quantity: 1, inventory_quantity: "9", available_before: "9", purchase_received_quantity: "2", purchase_outstanding_quantity: "0", cumulative_issued_before: "0", cumulative_issued_after: "1", production_outstanding_quantity: "2" },
+    { material_id: "m-1", material_code: "RM-001", model: "A-1", color: "米白", unit: "米", approved_usage: "12", bom_reference_quantity: "10", material_quantity: 12, actual_inbound_quantity: "12", issue_reference_quantity: 12, issued_quantity: 2, current_quantity: 1, current_stock_quantity: 9, remaining_quantity: 9, inventory_quantity: "30", available_before: "28", available_by_supplier: [{ supplier_id: null, supplier_name: null, quantity: "30" }], purchase_received_quantity: "12", purchase_outstanding_quantity: "6", cumulative_issued_before: "2", cumulative_issued_after: "3", production_outstanding_quantity: "10" },
+    { material_id: "m-2", material_code: "RM-002", model: "B-2", color: "藏青", unit: "张", approved_usage: "4", bom_reference_quantity: "4", material_quantity: 4, actual_inbound_quantity: "4", issue_reference_quantity: 4, issued_quantity: 0, current_quantity: 1, current_stock_quantity: 3, remaining_quantity: 3, inventory_quantity: "5", available_before: "5", purchase_received_quantity: "4", purchase_outstanding_quantity: "0", cumulative_issued_before: "0", cumulative_issued_after: "1", production_outstanding_quantity: "4" },
+    { material_id: "m-9", material_code: "RM-009", model: "C-9", color: "灰", unit: "米", approved_usage: "2", bom_reference_quantity: "2", material_quantity: 2, actual_inbound_quantity: "2", issue_reference_quantity: 2, issued_quantity: 0, current_quantity: 1, current_stock_quantity: 1, remaining_quantity: 1, inventory_quantity: "9", available_before: "9", purchase_received_quantity: "2", purchase_outstanding_quantity: "0", cumulative_issued_before: "0", cumulative_issued_after: "1", production_outstanding_quantity: "2" },
   ],
   warnings: [] as string[],
 };
@@ -258,7 +258,8 @@ describe("MaterialSlipEditor 领料单：加载与 BOM 数据流", () => {
     // 已领数量不含本单、余下数量已减本单：12 − 2 − 1 = 9
     expect(columnValues("已领数量")).toEqual(["2"]);
     expect(columnValues("余下数量")).toEqual(["9"]);
-    expect(columnValues("当前库存量")).toEqual(["30"]);
+    // 当前库存量 = 实际入库 12 − 已领 2 − 本次 1 = 9（按单据口径，不是全局结存 30）
+    expect(columnValues("当前库存量")).toEqual(["9"]);
     expect(columnValues("实际入库数量")).toEqual(["12"]);
     expect(columnValues("采购未入库数量")).toEqual(["6"]);
   });
@@ -267,7 +268,7 @@ describe("MaterialSlipEditor 领料单：加载与 BOM 数据流", () => {
     // 桩按请求里的数量算：余下 = 配料 12 − 已领 2 − 本次，模拟后端口径。
     stub({ preview: (call) => {
       const body = JSON.parse(String(call.body)) as { lines: Array<{ quantity: string }> };
-      return apiOk({ lines: body.lines.map((line) => ({ ...previewData.lines[0], current_quantity: Number(line.quantity), remaining_quantity: 12 - 2 - Number(line.quantity) })) });
+      return apiOk({ lines: body.lines.map((line) => ({ ...previewData.lines[0], current_quantity: Number(line.quantity), current_stock_quantity: 12 - 2 - Number(line.quantity), remaining_quantity: 12 - 2 - Number(line.quantity) })) });
     } });
     await renderSlip();
     await waitFor(() => expect(columnValues("余下数量")).toEqual(["9"]));

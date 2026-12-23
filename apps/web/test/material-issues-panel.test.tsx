@@ -93,6 +93,7 @@ function defaultPreview(call: StubbedCall) {
       issue_reference_quantity: 5,
       issued_quantity: 2,
       current_quantity: 1,
+      current_stock_quantity: 2,
       remaining_quantity: 2,
       inventory_quantity: "12",
       available_before: "12",
@@ -294,7 +295,8 @@ describe("MaterialIssuesPanel：新建草稿与 BOM 预估", () => {
     expect(draftColumn("实际入库数量")).toEqual(["5"]);
     expect(draftColumn("已领数量")).toEqual(["2"]);
     expect(draftColumn("余下数量")).toEqual(["2"]);
-    expect(draftColumn("当前库存")).toEqual(["12"]);
+    // 当前库存 = 实际入库 5 − 已领 2 − 本次 1 = 2（不是原料全局结存 12）
+    expect(draftColumn("当前库存")).toEqual(["2"]);
     expect(within(row).getByRole("spinbutton")).toHaveValue(1);
     // 旧列名（含本单的「生产已领累计」等）不能再出现，避免又变成两套口径。
     expect(screen.queryByRole("columnheader", { name: "生产已领累计" })).toBeNull();

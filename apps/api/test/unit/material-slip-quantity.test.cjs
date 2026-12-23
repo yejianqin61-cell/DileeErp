@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { Prisma } = require("@prisma/client");
-const { issuedBeforeQuantity, remainingQuantity } = require("../../dist/modules/production/material-slip-quantity.js");
+const { currentStockQuantity, issuedBeforeQuantity, remainingQuantity } = require("../../dist/modules/production/material-slip-quantity.js");
 const { MaterialSlipExportService } = require("../../dist/modules/production/material-slip-export.service.js");
 const { RawMaterialMovementsService } = require("../../dist/modules/production/raw-material-movements.service.js");
 
@@ -21,6 +21,13 @@ test("已领数量：草稿不扣本单，已过账要扣掉本单自己的数�
   assert.equal(issuedBeforeQuantity(6, 2, true), 4);
   // 净领料为 0（从没领过）：本单之前就是 0，不能因为扣本单变成负数。
   assert.equal(issuedBeforeQuantity(0, 0, true), 0);
+});
+
+test("当前库存 = 实际入库 − 已领 − 本次；严格按实际入库，不回落配料", () => {
+  assert.equal(currentStockQuantity(5, 4, 2), -1);
+  assert.equal(currentStockQuantity(6470, 0, 6470), 0);
+  assert.equal(currentStockQuantity(0, 3, 2), -5, "没有入库记录时实际入库按 0 计");
+  assert.equal(currentStockQuantity(0.3, 0, 0.1), 0.2);
 });
 
 test("余下数量 = 配料 − 已领 − 本次；超领原样返回负数，没有配料数量时留空", () => {
@@ -88,10 +95,10 @@ async function previewLine(overrides = {}) {
 test("同一个业务状态：系统页面预估与导出件的数量列完全一致", async () => {
   const exported = await exportLine();
   const previewed = await previewLine();
-  const printed = [exported.bomQuantity, exported.actualInboundQuantity, exported.issuedQuantity, exported.currentQuantity, exported.remainingQuantity];
-  const shown = [previewed.material_quantity, Number(previewed.actual_inbound_quantity), previewed.issued_quantity, previewed.current_quantity, previewed.remaining_quantity];
-  assert.deepEqual(printed, [5, 5, 4, 2, -1], "导出件：配料 5、实际入库 5、已领 4（不含本单）、本次 2、余下 -1");
-  assert.deepEqual(shown, printed, "页面预估列必须与打印件逐项相等（此前差一个本次领料量）");
+  const printed = [exported.bomQuantity, exported.actualInboundQuantity, exported.issuedQuantity, exported.currentQuantity, exported.currentStockQuantity, exported.remainingQuantity];
+  const shown = [previewed.material_quantity, Number(previewed.actual_inbound_quantity), previewed.issued_quantity, previewed.current_quantity, previewed.current_stock_quantity, previewed.remaining_quantity];
+  assert.deepEqual(printed, [5, 5, 4, 2, -1, -1], "导出件：配料 5、实际入库 5、已领 4（不含本单）、本次 2、当前库存/余下 -1");
+  assert.deepEqual(shown, printed, "页面预估列必须与打印件逐项相等（当前库存按实际入库−已领−本次）");
 });
 
 // 用户工单 T-0012：260136 卡其伞布 BOM 配料 5950，实际到货入库 6470。

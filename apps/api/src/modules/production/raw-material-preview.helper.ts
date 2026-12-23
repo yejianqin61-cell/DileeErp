@@ -22,6 +22,7 @@ import {
 export type SlipQuantityCalculator = {
   issueReferenceQuantity: (actualInboundQuantity: number, bomQuantity: number | null) => number | null;
   issuedBeforeQuantity: (cumulativeIssued: number) => number;
+  currentStockQuantity: (actualInboundQuantity: number, issuedBefore: number, current: number) => number;
   remainingQuantity: (issueReference: number | null, issuedBefore: number, current: number) => number | null;
 };
 
@@ -109,7 +110,13 @@ export async function buildRawMaterialPreviewLines(params: {
       ? await inventory.rawMaterialBalanceBySupplier(client, material.id, resolvedUnitId, line.supplier_id)
       : await inventory.rawMaterialBalance(client, material.id, resolvedUnitId);
     const issued = await client.inventoryFact.aggregate({
-      where: { productionOrderId: order.id, materialId: material.id, unitId: resolvedUnitId, inventoryCategory: "raw_material" },
+      where: {
+        productionOrderId: order.id,
+        materialId: material.id,
+        unitId: resolvedUnitId,
+        inventoryCategory: "raw_material",
+        ...(excludeMovementId ? { NOT: { rawMaterialMovementLine: { is: { movementId: excludeMovementId } } } } : {}),
+      },
       _sum: { quantityDelta: true },
     });
     const cumulativeIssued = (issued._sum.quantityDelta ?? new Prisma.Decimal(0)).negated();
@@ -130,6 +137,7 @@ export async function buildRawMaterialPreviewLines(params: {
     const productionOutstanding = issueReferenceDecimal ? issueReferenceDecimal.minus(cumulativeIssued) : null;
     const issuedQuantity = slipQuantities.issuedBeforeQuantity(cumulativeIssued.toNumber());
     const currentQuantity = quantity.toNumber();
+    const currentStockQuantity = slipQuantities.currentStockQuantity(actualInboundQuantity, issuedQuantity, currentQuantity);
     const remainingQuantity = slipQuantities.remainingQuantity(issueReferenceQuantity, issuedQuantity, currentQuantity);
     const risks = [] as { type: string; context: Prisma.InputJsonValue }[];
     if (!bomItem) risks.push({ type: "MATERIAL_NOT_IN_BOM_WARNING", context: { material_id: material.id, quantity: normalizedQuantity } });
@@ -179,6 +187,7 @@ export async function buildRawMaterialPreviewLines(params: {
       material_quantity: bomQuantity,
       issued_quantity: issuedQuantity,
       current_quantity: currentQuantity,
+      current_stock_quantity: currentStockQuantity,
       remaining_quantity: remainingQuantity,
       requested_replenishment_quantity: "0",
       risks,

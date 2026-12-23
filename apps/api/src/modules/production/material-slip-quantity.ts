@@ -44,6 +44,16 @@ export function issueReferenceQuantity(actualInboundQuantity: number | null | un
 }
 
 /**
+ * 当前库存 = 实际入库数量 − 已领数量（不含本单）− 本次领料量。
+ *
+ * 与「余下数量」的区别只在领料基准：当前库存严格以实际入库数量为准（没有入库记录时
+ * 实际入库按 0 计），不再回落到 BOM 配料数量。负数表示本单实际入库已经被领超。
+ */
+export function currentStockQuantity(actualInboundQuantity: number, issuedBefore: number, currentQuantity: number): number {
+  return round4(actualInboundQuantity - issuedBefore - currentQuantity);
+}
+
+/**
  * 余下数量 = 领料基准数量 − 已领数量 − 本次领料量。
  *
  * 领料基准数量由 `issueReferenceQuantity()` 统一给出（实际入库优先，BOM 兜底）。
