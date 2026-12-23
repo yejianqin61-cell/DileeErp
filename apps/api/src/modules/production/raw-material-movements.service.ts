@@ -7,7 +7,7 @@ import { advisoryXactLock, lockRowForUpdate } from "../../platform/database/pg-l
 import { PrismaService } from "../../platform/database/prisma.service";
 import { InventoryService } from "../../platform/inventory/inventory.service";
 // 预估列要与领取单打印件同名同值，口径与导出服务共用一份实现（material-slip-quantity.ts）。
-import { issueReferenceQuantity as issueReferenceQuantityOf, issuedBeforeQuantity, remainingQuantity as remainingQuantityOf } from "./material-slip-quantity";
+import { currentStockQuantity as currentStockQuantityOf, issueReferenceQuantity as issueReferenceQuantityOf, issuedBeforeQuantity, remainingQuantity as remainingQuantityOf } from "./material-slip-quantity";
 import {
   CROSS_ORDER_SOURCE,
   type DerivedInput,
@@ -675,6 +675,7 @@ export class RawMaterialMovementsService {
       slipQuantities: {
         issueReferenceQuantity: issueReferenceQuantityOf,
         issuedBeforeQuantity: (cumulativeIssued) => issuedBeforeQuantity(cumulativeIssued, 0, false),
+        currentStockQuantity: currentStockQuantityOf,
         remainingQuantity: remainingQuantityOf,
       },
       computeCrossOrderAvailable: (db, source, materialId, unitId, supplierId, excluded) =>

@@ -5,7 +5,7 @@ import { PrismaService } from "../../platform/database/prisma.service";
 import { AuditActorService } from "../../platform/audit/audit-actor.service";
 import { beijingDateTime } from "../../platform/time/beijing-time";
 // 已领 / 余下的口径与系统页面的预估列共用一份实现（见 material-slip-quantity.ts 的说明）。
-import { issueReferenceQuantity as issueReferenceQuantityOf, issuedBeforeQuantity, remainingQuantity as remainingQuantityOf } from "./material-slip-quantity";
+import { currentStockQuantity as currentStockQuantityOf, issueReferenceQuantity as issueReferenceQuantityOf, issuedBeforeQuantity, remainingQuantity as remainingQuantityOf } from "./material-slip-quantity";
 // 规格型号的纸面口径与前端打印件共用同一套规则（T-0023）。
 import { materialSlipSpecification } from "./material-slip-spec";
 
@@ -25,6 +25,8 @@ export type MaterialIssueDocumentLine = {
   issuedQuantity: number;
   /** 本次领料量。 */
   currentQuantity: number;
+  /** 当前库存 = 实际入库数量 − 已领数量（不含本单）− 本次领料量。 */
+  currentStockQuantity: number;
   /** 余下数量 = 实际入库数量 − 已领数量 − 本次领料量（没有入库记录时回落到 BOM；可为负，表示超领）。 */
   remainingQuantity: number | null;
   /** 行备注：打印件不印，但页面详情弹窗要看（与旧版详情一致，不能因为走打印数据就丢掉）。 */
@@ -285,6 +287,7 @@ export class MaterialSlipExportService {
         actualInboundQuantity: actualInbound,
         issuedQuantity: issued,
         currentQuantity: current,
+        currentStockQuantity: currentStockQuantityOf(actualInbound, issued, current),
         remainingQuantity: remainingQuantityOf(reference, issued, current),
         remark: line.remark ?? null,
         sourceProductionOrderNo: source?.productionOrderNo ?? null,

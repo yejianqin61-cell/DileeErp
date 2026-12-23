@@ -41,7 +41,7 @@ type SlipLine = {
 type CrossOrderSource = { source_production_order_id: string; source_production_order_no: string; source_order_no: string; unit_id: string; supplier_id: string | null };
 type PreviewLine = { material_id: string; material_code?: string; material_name?: string; model?: string | null; unit?: string | null; color?: string | null; approved_usage?: string | null; bom_reference_quantity?: string | null; inventory_quantity?: string | null; available_before?: string | null; purchase_received_quantity?: string | null; purchase_outstanding_quantity?: string | null; cumulative_issued_before?: string | number | null; cumulative_issued_after?: string | null; production_outstanding_quantity?: string | null; requested_replenishment_quantity?: string | null;
   /** 与领料单打印件同名的数量：配料 / 实际入库 / 已领 / 本次 / 余下，后端按同一口径算好（material-slip-quantity），页面只显示、不自己换算。 */
-  material_quantity?: number | null; actual_inbound_quantity?: string | null; issue_reference_quantity?: number | null; issued_quantity?: number | null; current_quantity?: number | null; remaining_quantity?: number | null; risks?: Array<{ type?: string; message?: string }>;
+  material_quantity?: number | null; actual_inbound_quantity?: string | null; issue_reference_quantity?: number | null; issued_quantity?: number | null; current_quantity?: number | null; current_stock_quantity?: number | null; remaining_quantity?: number | null; risks?: Array<{ type?: string; message?: string }>;
   /** 同一物料同供应商下的档位结存，供「当前库存量」列 hover 展示各档。 */
   available_by_supplier?: Array<{ supplier_id: string | null; supplier_name: string | null; quantity: string }>;
   supplier_id?: string | null;
@@ -489,8 +489,8 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
                 const remainingText = remainingQuantity === null || remainingQuantity === undefined ? "-" : String(remainingQuantity);
                 const supplierOption = line.supplier_id ? bomItems.find((b) => b.supplierId === line.supplier_id && b.materialId === line.materialId) : null;
                 const supplierLabel = line.supplier_id ? (supplierOption?.supplierName ?? "未指定") : "未指定";
-                // 「当前库存量」优先显示该物料+单位的档位合计（inventory_quantity），旧接口没有时回落 available_before。
-                const availableStock = info?.inventory_quantity ?? info?.available_before ?? "-";
+                // 当前库存 = 实际入库数量 − 已领数量 − 本次领料量，由后端统一算好；旧接口没有新字段时回落余下数量。
+                const availableStock = info?.current_stock_quantity ?? info?.remaining_quantity ?? "-";
                 return <TableRow key={`${line.materialId || "new"}-${line.supplier_id ?? "__none__"}-${index}`}>
                   <TableCell className="slip-col-material" title={materialLabel(line.materialId)}>
                     {/* 原料来自该订单的 BOM 明细，几十个部件时靠滚找同样费劲（用户 2026-11-13：
@@ -532,7 +532,7 @@ export function MaterialSlipEditor({ documentType }: { documentType: "issue" | "
                   <TableCell className="slip-col-qty"><Input type="number" min="0" step="0.0001" data-testid={`material-slip-line-quantity-${index}`} value={line.quantity} onChange={(event) => update({ quantity: event.target.value })} /></TableCell>
                   {/* 余下数量为负 = 超领：跟打印件一样显示负数，并标红提示，不抹成 0。 */}
                   {!isReplenishment && <TableCell className={typeof remainingQuantity === "number" && remainingQuantity < 0 ? "status-danger" : undefined} title="余下数量 = 实际入库数量 − 已领数量 − 本次领料量">{remainingText}</TableCell>}
-                  <TableCell className={short ? "status-danger" : "status-success"} title={supplierStockOf(line.materialId) || (isReplenishment ? balanceOf(line.materialId) : availableStock)}>{isReplenishment ? balanceOf(line.materialId) : availableStock}</TableCell>
+                  <TableCell className={short ? "status-danger" : "status-success"} title={isReplenishment ? (supplierStockOf(line.materialId) || balanceOf(line.materialId)) : ["当前库存 = 实际入库数量 − 已领数量 − 本次领料量", supplierStockOf(line.materialId) ? `供应商结存：${supplierStockOf(line.materialId)}` : ""].filter(Boolean).join("；")}>{isReplenishment ? balanceOf(line.materialId) : availableStock}</TableCell>
                   {!isReplenishment && <><TableCell title="该订单该物料已过账的实际入库数量合计">{actualInboundQuantity}</TableCell><TableCell>{info?.purchase_outstanding_quantity ?? "-"}</TableCell></>}
                   <TableCell className="slip-col-remark"><Input value={line.remark} placeholder="可选" onChange={(event) => update({ remark: event.target.value })} /></TableCell>
                   <TableCell className="slip-col-action"><Button size="sm" variant="ghost" title="删除行" aria-label="删除行" onClick={() => applyLines(lines.filter((_, itemIndex) => itemIndex !== index))}>删除</Button></TableCell>

@@ -28,7 +28,7 @@ export type DialogMovement = {
   lines: Array<{ materialId: string; quantity: string; material?: { name: string } | null; unit?: { name: string } | null }>;
 };
 
-type ImpactLine = { material_id: string; material_name?: string; material_code?: string; unit?: string | null; quantity: string; available_before: string; bom_reference_quantity: string | null };
+type ImpactLine = { material_id: string; material_name?: string; material_code?: string; unit?: string | null; quantity: string; available_before: string; current_stock_quantity?: number | null; remaining_quantity?: number | null; bom_reference_quantity: string | null };
 type AuditEvent = { id: string; action: string; actor_name?: string | null; createdAt: string; details?: { reason?: string } | null };
 
 const actionLabels: Record<string, string> = {
@@ -92,7 +92,7 @@ export function MovementImpactDialog({ movement, onClose }: { movement: DialogMo
             <div className="inventory-impact-metrics">
               <div><span>本单数量</span><strong data-testid="impact-quantity">{line.quantity}{line.unit ?? ""}</strong></div>
               <span className="inventory-impact-arrow">·</span>
-              <div><span>当前库存</span><strong data-testid="impact-stock">{line.available_before}</strong></div>
+              <div><span>当前库存</span><strong data-testid="impact-stock">{line.current_stock_quantity ?? line.remaining_quantity ?? line.available_before}</strong></div>
               <div><span>物料清单参考</span><strong>{line.bom_reference_quantity ?? "未设置"}</strong></div>
             </div>
           </section>)}

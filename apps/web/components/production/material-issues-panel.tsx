@@ -37,7 +37,7 @@ type BomItem = { materialId: string; materialName: string; model?: string | null
 type Material = { id: string; materialCode?: string; name: string; materialType?: string; isActive?: boolean };
 type PreviewLine = { material_id: string; material_name?: string; material_code?: string; model?: string | null; unit?: string | null; bom_reference_quantity: string | null; inventory_quantity?: string; available_before: string; available_after: string; cumulative_issued_after: string; production_outstanding_quantity?: string | null;
   /** 与领料单打印件同名的四个数量（后端统一口径算好，前端只显示）。 */
-  material_quantity?: number | null; actual_inbound_quantity?: string | null; issue_reference_quantity?: number | null; issued_quantity?: number | null; current_quantity?: number | null; remaining_quantity?: number | null; risks: Array<{ type: string }> };
+  material_quantity?: number | null; actual_inbound_quantity?: string | null; issue_reference_quantity?: number | null; issued_quantity?: number | null; current_quantity?: number | null; current_stock_quantity?: number | null; remaining_quantity?: number | null; risks: Array<{ type: string }> };
 type Preview = { lines: PreviewLine[] };
 type DraftLine = { materialId: string; quantity: string; remark: string };
 // documentType 决定过账走 /post 还是 /post-replenishment：这个面板同时列出领料单与补料单。
@@ -324,7 +324,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
           </label>
         </div>
         <div className="table-wrap"><table className="ui-table"><thead><tr><th className="ui-table-head">物料</th><th className="ui-table-head">配料数量</th><th className="ui-table-head">实际入库数量</th><th className="ui-table-head">已领数量</th><th className="ui-table-head">本次领料量</th><th className="ui-table-head">余下数量</th><th className="ui-table-head">当前库存</th><th className="ui-table-head">风险</th><th className="ui-table-head">操作</th></tr></thead>
-          <tbody>{draft.lines.map((line, index) => { const info = preview?.lines[index]; const remaining = info?.remaining_quantity;
+          <tbody>{draft.lines.map((line, index) => { const info = preview?.lines[index]; const remaining = info?.remaining_quantity; const currentStock = info?.current_stock_quantity ?? info?.remaining_quantity;
             // 这四列与领料单打印件同名同值（后端 material-slip-quantity 统一口径）：
             // 已领数量**不含**本次、余下数量**已减**本次，车间拿纸核对系统才能对上。
             return <tr key={`${line.materialId}-${index}`}>
@@ -336,7 +336,7 @@ export function MaterialIssuesPanel({ productionOrderId, bomId, issuable, onChan
             <td>{info?.issued_quantity ?? "-"}</td>
             <td><Input type="number" min="0" step="0.0001" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} /></td>
             <td className={typeof remaining === "number" && remaining < 0 ? "status-danger" : undefined} title="余下数量 = 实际入库数量 − 已领数量 − 本次领料量">{remaining === null || remaining === undefined ? "-" : remaining}</td>
-            <td>{info?.inventory_quantity ?? info?.available_before ?? "-"}</td>
+            <td title="当前库存 = 实际入库数量 − 已领数量 − 本次领料量">{currentStock === null || currentStock === undefined ? "-" : currentStock}</td>
             <td>{info?.risks?.length ? info.risks.map((risk) => riskLabels[risk.type] ?? risk.type).join("、") : "-"}</td>
             <td><Button size="sm" variant="ghost" onClick={() => removeLine(index)}>删除</Button></td>
           </tr>; })}</tbody></table></div>
