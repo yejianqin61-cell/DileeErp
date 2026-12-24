@@ -7,6 +7,14 @@ const { ProductionOrdersService } = require("../dist/modules/production/producti
 const user = { id: "1f7d261d-0089-4d32-9aa1-19942c41cb1d", username: "operator", display_name: "操作员" };
 const audit = { create: () => ({ createdBy: user.id, updatedBy: user.id }), update: () => ({ updatedBy: user.id }), record: async () => {} };
 
+test("operation catalog lists rows ordered by operation code ascending", async () => {
+  let findManyArgs;
+  const prisma = { operationCatalog: { findMany: async (args) => { findManyArgs = args; return []; } } };
+  const service = new ProductionMasterDataService(prisma, audit);
+  await service.listOperations();
+  assert.deepEqual(findManyArgs.orderBy, [{ operationCode: "asc" }, { operationName: "asc" }]);
+});
+
 test("production location only accepts workshop or outsource site", async () => {
   const service = new ProductionMasterDataService({}, audit);
   await assert.rejects(() => service.createLocation({ name: "无效地点", location_type: "warehouse" }, user), (error) => error instanceof UnprocessableEntityException && error.getResponse().code === "INVALID_LOCATION_TYPE");
