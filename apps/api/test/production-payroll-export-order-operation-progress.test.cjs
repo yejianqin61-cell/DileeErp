@@ -123,7 +123,7 @@ async function exportReport(filters, state = fixture()) {
   return { book, rows, audit, data: rows.slice(headerIndex + 1) };
 }
 
-const cells = (row) => row.slice(0, 8).map((value) => (value === null || value === undefined ? "" : value));
+const cells = (row) => row.slice(0, 10).map((value) => (value === null || value === undefined ? "" : value));
 
 test("全部订单：只列已开工工序，按订单号 + 工序顺序排列，完工数量取两源较大者，并带工序月份与工序产量", async () => {
   const { rows, data, audit } = await exportReport({});
@@ -135,18 +135,15 @@ test("全部订单：只列已开工工序，按订单号 + 工序顺序排列�
     "生产状态",
     "开工日期",
     "计划数量",
+    "工序月份",
+    "工序产量",
     "完工数量",
     "完成率",
     "计薪合计数",
-    "工序月份",
-    "工序产量",
   ]);
-  assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
-  assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
-  assert.deepEqual(cells(data[2]), ["SO-2026-002", "裁剪", "已完工", "2026-06-05", 200, 250, "125.00%", 0]);
-  assert.deepEqual([data[0][8], data[0][9]], ["2026-06", 60]);
-  assert.deepEqual([data[1][8], data[1][9]], ["2026-06", 50]);
-  assert.deepEqual([data[2][8], data[2][9]], ["2026-06", 250]);
+  assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, "2026-06", 60, 60, "60.00%", 80]);
+  assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, "2026-06", 50, 50, "100.00%", 60]);
+  assert.deepEqual(cells(data[2]), ["SO-2026-002", "裁剪", "已完工", "2026-06-05", 200, "2026-06", 250, 250, "125.00%", 0]);
   // 未开工的包装、已取消工序、已取消生产单都不在「全部订单」里
   assert.equal(data.length, 3);
   assert.equal(audit.calls.length, 1);
@@ -157,11 +154,10 @@ test("全部订单：只列已开工工序，按订单号 + 工序顺序排列�
 test("指定单个订单：保留未开工工序，开工日期留空，计划为 0 时完成率显示「—」", async () => {
   const { rows, data } = await exportReport({ order_no: "  SO-2026-001  " });
   assert.equal(rows[1][1], "SO-2026-001");
-  assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, 60, "60.00%", 80]);
-  assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, 50, "100.00%", 60]);
+  assert.deepEqual(cells(data[0]), ["SO-2026-001", "裁剪", "进行中", "2026-06-01", 100, "2026-06", 60, 60, "60.00%", 80]);
+  assert.deepEqual(cells(data[1]), ["SO-2026-001", "缝制", "已完工", "2026-06-03", 50, "2026-06", 50, 50, "100.00%", 60]);
   // 包装：没有报工 → 未开工、开工日期空、计划 0 → 完成率「—」，计薪合计无记录为 0；月份留空、当月产量 0
-  assert.deepEqual(cells(data[2]), ["SO-2026-001", "包装", "未开工", "", 0, 0, "—", 0]);
-  assert.deepEqual([data[2][8], data[2][9]], ["", 0]);
+  assert.deepEqual(cells(data[2]), ["SO-2026-001", "包装", "未开工", "", 0, "", 0, 0, "—", 0]);
   assert.equal(data.length, 3, "已取消工序不能混进单订单视图");
 });
 
@@ -186,7 +182,7 @@ test("跨月报工按月份拆分为多行，累计字段重复展示，排序�
   );
   const { data } = await exportReport({ order_no: "SO-2026-000" }, state);
   assert.deepEqual(
-    data.map((row) => [row[0], row[1], row[8], row[9], row[5]]),
+    data.map((row) => [row[0], row[1], row[5], row[6], row[7]]),
     [
       ["SO-2026-000", "裁剪", "2026-07", 20, 50],
       ["SO-2026-000", "裁剪", "2026-08", 30, 50],
@@ -223,9 +219,9 @@ test("计薪合计数按订单号 + 工序名称汇总多条记录（含计件�
   const cutRows = data.filter((row) => row[0] === "SO-2026-001" && row[1] === "裁剪");
   // 原单裁剪 40+40=80，拆单裁剪 30+30=60 → 订单+工序合计 140，两条裁剪行展示同一汇总值
   assert.equal(cutRows.length, 2);
-  for (const row of cutRows) assert.equal(row[7], 140);
+  for (const row of cutRows) assert.equal(row[9], 140);
   const sewRow = data.find((row) => row[0] === "SO-2026-001" && row[1] === "缝制");
-  assert.equal(sewRow[7], 60);
+  assert.equal(sewRow[9], 60);
   const packRow = data.find((row) => row[0] === "SO-2026-001" && row[1] === "包装");
-  assert.equal(packRow[7], 0);
+  assert.equal(packRow[9], 0);
 });

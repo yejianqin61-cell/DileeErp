@@ -225,11 +225,11 @@ export class ProductionPayrollExportService {
       "生产状态",
       "开工日期",
       "计划数量",
+      "工序月份",
+      "工序产量",
       "完工数量",
       "完成率",
       "计薪合计数",
-      "工序月份",
-      "工序产量",
     ];
     const sheetRows: Array<Array<string | number | null>> = [
       ["订单生产工序进度统计表"],
@@ -252,11 +252,11 @@ export class ProductionPayrollExportService {
             row.status,
             row.startDate ?? "",
             num(row.plannedQuantity),
+            row.operationMonth ?? "",
+            num(row.operationQuantity),
             num(row.completedQuantity),
             row.completionRate,
             num(row.payrollTotal),
-            row.operationMonth ?? "",
-            num(row.operationQuantity),
           ] as Array<string | number | null>,
       ),
     ];
