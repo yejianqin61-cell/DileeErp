@@ -765,9 +765,11 @@ button { cursor: pointer; }
   body * { visibility: hidden !important; }
   .voucher-sheet, .voucher-sheet *, .transfer-slip-sheet, .transfer-slip-sheet *,
   .outbound-slip-sheet, .outbound-slip-sheet *, .material-slip-sheet, .material-slip-sheet *,
-  .procurement-warehouse-sheet, .procurement-warehouse-sheet * { visibility: visible !important; }
-  .voucher-sheet, .transfer-slip-sheet, .outbound-slip-sheet, .material-slip-sheet { position: absolute; left: 0; top: 0; width: 100%; border: 0; padding: 0; gap: 8px; }
-  .voucher-print-dialog, .transfer-slip-dialog, .outbound-slip-dialog, .material-slip-dialog, .procurement-warehouse-dialog { position: static !important; transform: none !important; width: auto !important; max-height: none !important; overflow: visible !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
+  .procurement-warehouse-sheet, .procurement-warehouse-sheet *,
+  .warehouse-transfer-sheet, .warehouse-transfer-sheet * { visibility: visible !important; }
+  .voucher-sheet, .transfer-slip-sheet, .outbound-slip-sheet, .material-slip-sheet, .warehouse-transfer-sheet { position: absolute; left: 0; top: 0; width: 100%; border: 0; padding: 0; gap: 8px; }
+  .voucher-print-dialog, .transfer-slip-dialog, .outbound-slip-dialog, .material-slip-dialog, .procurement-warehouse-dialog,
+  .warehouse-transfer-dialog { position: static !important; transform: none !important; width: auto !important; max-height: none !important; overflow: visible !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
   .ui-dialog-header, .ui-dialog-footer, .ui-dialog-close, .ui-dialog-overlay { display: none !important; }
 
   /* 采购与仓储报表的纸面（2026-11-04）：**走文档流**，并且只在这张纸存在时把整份文档切成 A4 横向（命名页）。
@@ -862,6 +864,8 @@ button { cursor: pointer; }
 /* 领料单 / 补料单的**打印件**（components/production/material-slip-print-sheet.tsx，2026-11-02）——
    版式照 docs/samples/领料单-样例.xlsx：标题 + 三行表头 + 明细 + 小计 + 备注，与导出的 xlsx 逐行一致。 */
 .material-slip-dialog { width: min(96vw, 1000px); }
+/* 跨仓调拨单详情/打印：屏幕上是弹窗里的表格，打印时只留 .warehouse-transfer-sheet。 */
+.warehouse-transfer-dialog { width: min(96vw, 1100px); }
 .material-slip-sheet { font-family: "SimSun", "宋体", serif; color: #1a1a1a; max-width: 860px; margin: 0 auto; }
 .material-slip-sheet .material-slip-title { text-align: center; font-size: 20px; letter-spacing: 6px; margin: 0 0 10px; font-family: "SimHei", "黑体", sans-serif; }
 .material-slip-head, .material-slip-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 8px; }

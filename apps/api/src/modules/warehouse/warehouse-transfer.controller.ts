@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from "@nestjs/common";
+import type { Response } from "express";
 import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, ValidateNested } from "class-validator";
 import { Type } from "class-transformer";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
@@ -15,6 +16,8 @@ const TRANSFER_QUANTITY = /^\d+(?:\.\d{1,4})?$/;
 class WarehouseTransferLineDto {
   @IsUUID() material_id!: string;
   @IsString() @Matches(TRANSFER_QUANTITY, { message: "调拨数量必须是大于零、最多 4 位小数的十进制数" }) quantity!: string;
+  @IsOptional() @IsString() @MaxLength(100) order_no?: string;
+  @IsOptional() @IsString() @MaxLength(1000) remark?: string;
 }
 
 class CreateWarehouseTransferDto {
@@ -22,6 +25,7 @@ class CreateWarehouseTransferDto {
   @IsOptional() @IsString() @MaxLength(30) source_warehouse?: string;
   @IsIn([...WAREHOUSE_TRANSFER_TARGET_CODES], { message: "目标仓库只能是晋江仓或大田仓" }) target_warehouse!: string;
   @IsOptional() @IsIn([WAREHOUSE_TRANSFER_PURPOSE], { message: "调拨目的固定为供目标仓库生产使用" }) purpose?: string;
+  @IsOptional() @IsString() @MaxLength(100) order_no?: string;
   @IsOptional() @IsString() @MaxLength(1000) remark?: string;
   @IsOptional() @IsString() @MaxLength(200) idempotency_key?: string;
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(WAREHOUSE_TRANSFER_MAX_LINES) @ValidateNested({ each: true }) @Type(() => WarehouseTransferLineDto) lines!: WarehouseTransferLineDto[];
@@ -46,6 +50,15 @@ export class WarehouseTransferController {
   /** 按仓库汇总原料库存：同安 / 大田 / 晋江三列。 */
   @Get("balances") async balances(@Query("material_id") materialId?: string) {
     return { data: await this.transfers.balances(materialId), meta: {} };
+  }
+
+  /** 单张调拨单导出 xlsx：明细包含颜色、调出/调入仓现存原料数量与本次调拨数量。 */
+  @Get(":id/export.xlsx") async exportTransfer(@Param("id") id: string, @Res() response: Response) {
+    const { buffer, transferNo } = await this.transfers.exportDocument(id);
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(`迪礼ERP-跨仓调拨单-${transferNo}.xlsx`)}`);
+    response.setHeader("Cache-Control", "no-store");
+    return response.send(buffer);
   }
 
   @Post() async create(@Body() body: CreateWarehouseTransferDto, @CurrentUser() user: CurrentUserType) {
