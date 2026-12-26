@@ -9,6 +9,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { Prisma } = require("@prisma/client");
+const { beijingDate } = require("@dilee/shared");
 const { WarehouseTransferService } = require("../../dist/modules/warehouse/warehouse-transfer.service.js");
 
 const user = { id: "00000000-0000-0000-0000-000000000001", username: "tester" };
@@ -114,6 +115,45 @@ test("调拨到晋江仓：写两条库存事实，同安减、晋江加，单�
   assert.equal(inFact.sourceId, header.entityId);
 });
 
+test("新建调拨单：通知日期默认北京时间当天，指定日期原样保存并回显", async () => {
+  const defaultRun = transactionFor({ facts: [inboundFact("10", "tongan")] });
+  const defaultResult = await serviceWith(defaultRun.tx).create({
+    target_warehouse: "daitan",
+    lines: [{ material_id: MATERIAL.id, quantity: "1" }],
+  }, user);
+  const today = beijingDate(new Date());
+  assert.equal(defaultResult.notice_date, today);
+  assert.equal(defaultRun.writes.events[0].details.notice_date, today);
+
+  const chosenRun = transactionFor({ facts: [inboundFact("10", "tongan")] });
+  const chosenResult = await serviceWith(chosenRun.tx).create({
+    target_warehouse: "jinjiang",
+    notice_date: "2026-01-02",
+    lines: [{ material_id: MATERIAL.id, quantity: "1" }],
+  }, user);
+  assert.equal(chosenResult.notice_date, "2026-01-02");
+  assert.equal(chosenRun.writes.events[0].details.notice_date, "2026-01-02");
+});
+
+test("通知日期非法或晚于今天：事务前 422，不写任何单头或库存事实", async () => {
+  const { tx, writes } = transactionFor({ facts: [inboundFact("10", "tongan")] });
+  let transactions = 0;
+  const service = new WarehouseTransferService({
+    $transaction: async (fn) => { transactions += 1; return fn(tx); },
+  });
+
+  for (const notice_date of ["2026-02-31", "not-a-date", "2999-01-01"]) {
+    await assert.rejects(
+      () => service.create({ target_warehouse: "daitan", notice_date, lines: [{ material_id: MATERIAL.id, quantity: "1" }] }, user),
+      (error) => error.getResponse().code === "INVALID_TRANSFER_NOTICE_DATE",
+      `notice_date=${notice_date} 必须被拒绝`,
+    );
+  }
+  assert.equal(transactions, 0);
+  assert.equal(writes.events.length, 0);
+  assert.equal(writes.facts.length, 0);
+});
+
 test("同安仓余量不足：整单 422，一条单头/库存事实都不写", async () => {
   const { tx, writes } = transactionFor({ facts: [inboundFact("1", "tongan")] });
   const service = serviceWith(tx);
@@ -175,6 +215,7 @@ test("调拨记录列表：从不可变审计单头解析并补操作人姓名",
       purpose: "target_production",
       purpose_label: "供目标仓库生产使用",
       status: "posted",
+      notice_date: "2026-11-20",
       remark: null,
       lines: [{ material_id: MATERIAL.id, material_code: "M-001", material_name: "涤纶布", unit_id: MATERIAL.defaultUnitId, unit_name: "米", quantity: "2" }],
     },
@@ -188,6 +229,7 @@ test("调拨记录列表：从不可变审计单头解析并补操作人姓名",
   assert.equal(data.length, 1);
   assert.equal(data[0].transfer_no, "DB-20261124-0001");
   assert.equal(data[0].target_warehouse_name, "大田仓");
+  assert.equal(data[0].notice_date, "2026-11-20");
   assert.equal(data[0].created_by_name, "仓库小王");
   assert.equal(data[0].line_count, 1);
 });

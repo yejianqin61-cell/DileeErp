@@ -25,6 +25,8 @@ class CreateWarehouseTransferDto {
   @IsOptional() @IsString() @MaxLength(30) source_warehouse?: string;
   @IsIn([...WAREHOUSE_TRANSFER_TARGET_CODES], { message: "目标仓库只能是晋江仓或大田仓" }) target_warehouse!: string;
   @IsOptional() @IsIn([WAREHOUSE_TRANSFER_PURPOSE], { message: "调拨目的固定为供目标仓库生产使用" }) purpose?: string;
+  /** 调拨通知发出日期；不传默认北京时间当天。 */
+  @IsOptional() @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "通知日期必须是 YYYY-MM-DD 格式" }) notice_date?: string;
   @IsOptional() @IsString() @MaxLength(100) order_no?: string;
   @IsOptional() @IsString() @MaxLength(1000) remark?: string;
   @IsOptional() @IsString() @MaxLength(200) idempotency_key?: string;
