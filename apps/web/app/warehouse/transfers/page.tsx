@@ -4,7 +4,7 @@
 // 页面只做三件事，与后端口径一一对应（见 warehouse-transfer.service.ts）：
 //   1. 新建：选调入仓 → 加原料明细 → 提交；调出仓固定同安仓，数量按物料默认单位；
 //   2. 看两边库存：三仓原料库存汇总（按物料 + 颜色分行），调拨完成后同安减、目标加；
-//   3. 看记录：不可变调拨单列表（单号 / 日期 / 源 / 目标 / 用途 / 明细 / 操作人），可查看、打印与导出。
+//   3. 看记录：不可变调拨单列表（单号 / 日期 / 通知日期 / 源 / 目标 / 用途 / 明细 / 操作人），可查看、打印与导出。
 //
 // 「现存原料数量」按调出仓 + 物料 + 颜色实时取值，数量超过调出仓现存数量时前端拦截、后端最终校验。
 // 数量按字符串原样提交，前端不做 Number 累加（与全站数量口径一致）；跨单位不合计。
@@ -21,12 +21,13 @@ import { DataTable } from "../../../components/data/data-table";
 import { auditColumns, type AuditRow } from "../../../components/data/audit-columns";
 import { EmptyState, ErrorState, LoadingState } from "../../../components/feedback/states";
 import { ApiClientError, apiGet, apiPost } from "../../../lib/api-client";
-import { formatBeijingShort } from "../../../lib/audit-time";
+import { formatBeijingDate, formatBeijingShort } from "../../../lib/audit-time";
 import { downloadFile } from "../../../lib/download";
 import { fuzzyMatch } from "../../../lib/fuzzy-search";
 import { notifyError, notifySuccess } from "../../../components/ui/toaster";
 import {
   WAREHOUSE_TRANSFER_MAX_LINES,
+  WAREHOUSE_TRANSFER_NOTICE_DATE_LABEL,
   WAREHOUSE_TRANSFER_PURPOSE,
   WAREHOUSE_TRANSFER_PURPOSE_LABEL,
   WAREHOUSE_TRANSFER_SOURCE,
@@ -34,9 +35,11 @@ import {
   WAREHOUSE_TRANSFER_TARGET_OPTIONS,
   isPositiveTransferQuantity,
   isTransferQuantityWithinAvailable,
+  isWarehouseTransferNoticeDate,
   transferLineSummary,
   warehouseTransferExportFileName,
   warehouseTransferExportPath,
+  warehouseTransferNoticeDateText,
   warehouseTransferQuantityOf,
   warehouseTransferTargetLabel,
 } from "../../../lib/warehouse-transfer";
@@ -66,6 +69,8 @@ type Transfer = AuditRow & {
   purpose: string;
   purpose_label: string;
   status: string;
+  notice_date?: string | null;
+  noticeDate?: string | null;
   order_no?: string | null;
   remark: string | null;
   lines: TransferLine[];
@@ -95,10 +100,11 @@ const balanceKey = (row: WarehouseBalance) => `${row.material_id}|${row.unit_id}
 const COLUMN_WIDTH = {
   transferNo: "10%",
   date: "7%",
+  noticeDate: "7%",
   source: "7%",
   target: "7%",
   purpose: "10%",
-  lines: "16%",
+  lines: "14%",
   status: "5%",
   remark: "8%",
   actions: "12%",
@@ -139,6 +145,7 @@ export default function WarehouseTransfersPage() {
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   const [target, setTarget] = useState<string>("daitan");
+  const [noticeDate, setNoticeDate] = useState(() => formatBeijingDate(new Date()));
   const [materialId, setMaterialId] = useState("");
   const [quantity, setQuantity] = useState("");
   const [orderNo, setOrderNo] = useState("");
@@ -231,6 +238,7 @@ export default function WarehouseTransfersPage() {
       transfer.source_warehouse_name,
       transfer.target_warehouse_name,
       transfer.purpose_label,
+      warehouseTransferNoticeDateText(transfer),
       transfer.remark,
       transfer.created_by_name,
       transferLineSummary(transfer.lines),
@@ -265,6 +273,7 @@ export default function WarehouseTransfersPage() {
 
   async function submit() {
     setFormError("");
+    if (!isWarehouseTransferNoticeDate(noticeDate)) { setFormError("请填写有效的通知日期（YYYY-MM-DD）"); return; }
     if (!draftLines.length) { setFormError("请先添加至少一条调拨明细"); return; }
     const invalid = draftLines.find((line) => !isPositiveTransferQuantity(line.quantity));
     if (invalid) { setFormError(`「${invalid.material.name}」的数量不合法`); return; }
@@ -284,6 +293,7 @@ export default function WarehouseTransfersPage() {
         source_warehouse: WAREHOUSE_TRANSFER_SOURCE,
         target_warehouse: target,
         purpose: WAREHOUSE_TRANSFER_PURPOSE,
+        notice_date: noticeDate,
         order_no: draftLines.find((line) => line.orderNo)?.orderNo || undefined,
         remark: trimmedRemark || undefined,
         idempotency_key: idempotencyKey(),
@@ -298,6 +308,7 @@ export default function WarehouseTransfersPage() {
       setDraftLines([]);
       setRemark("");
       setOrderNo("");
+      setNoticeDate(formatBeijingDate(new Date()));
       await load();
     } catch (cause) {
       const message = messageOf(cause, "调拨失败");
@@ -346,6 +357,7 @@ export default function WarehouseTransfersPage() {
   const transferColumns: ColumnDef<Transfer>[] = [
     { accessorKey: "transfer_no", header: "调拨单号", meta: { width: COLUMN_WIDTH.transferNo } },
     { id: "date", header: "调拨时间", meta: { width: COLUMN_WIDTH.date }, cell: ({ row }) => formatBeijingShort(row.original.createdAt ?? row.original.created_at) || "-" },
+    { id: "noticeDate", header: WAREHOUSE_TRANSFER_NOTICE_DATE_LABEL, meta: { width: COLUMN_WIDTH.noticeDate }, cell: ({ row }) => warehouseTransferNoticeDateText(row.original) },
     { id: "source", header: "调出仓库", meta: { width: COLUMN_WIDTH.source }, cell: ({ row }) => row.original.source_warehouse_name || WAREHOUSE_TRANSFER_SOURCE_LABEL },
     { id: "target", header: "调入仓库", meta: { width: COLUMN_WIDTH.target }, cell: ({ row }) => row.original.target_warehouse_name || warehouseTransferTargetLabel(row.original.target_warehouse) },
     { id: "purpose", header: "调拨目的", meta: { width: COLUMN_WIDTH.purpose }, cell: ({ row }) => row.original.purpose_label || WAREHOUSE_TRANSFER_PURPOSE_LABEL },
@@ -405,6 +417,9 @@ export default function WarehouseTransfersPage() {
                   {WAREHOUSE_TRANSFER_TARGET_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
                 </SelectContent>
               </Select>
+            </label>
+            <label>{WAREHOUSE_TRANSFER_NOTICE_DATE_LABEL}
+              <Input type="date" data-testid="transfer-notice-date" value={noticeDate} onChange={(event) => setNoticeDate(event.target.value)} disabled={busy} />
             </label>
             <label>物料名称
               <SearchableSelect
@@ -466,7 +481,7 @@ export default function WarehouseTransfersPage() {
         </div>
         <div className="panel-body">
           <div className="filter-bar">
-            <label>搜索调拨单号、订单号、仓库、用途、物料或操作人
+            <label>搜索调拨单号、通知日期、订单号、仓库、用途、物料或操作人
               <Input data-testid="transfer-search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="输入关键词，空格分隔多个词" />
             </label>
             {keyword.trim() ? <Button variant="secondary" onClick={() => setKeyword("")}>清除搜索</Button> : null}
@@ -493,6 +508,7 @@ export default function WarehouseTransfersPage() {
                   <span>调拨单号：{viewing.transfer_no || "-"}</span>
                   <span>调出仓库：{viewing.source_warehouse_name || WAREHOUSE_TRANSFER_SOURCE_LABEL}</span>
                   <span>调入仓库：{viewing.target_warehouse_name || warehouseTransferTargetLabel(viewing.target_warehouse)}</span>
+                  <span data-testid="transfer-detail-notice-date">{WAREHOUSE_TRANSFER_NOTICE_DATE_LABEL}：{warehouseTransferNoticeDateText(viewing)}</span>
                   <span>订单号：{viewing.order_no || "-"}</span>
                   <span>调拨目的：{viewing.purpose_label || WAREHOUSE_TRANSFER_PURPOSE_LABEL}</span>
                   <span>备注：{viewing.remark || "-"}</span>

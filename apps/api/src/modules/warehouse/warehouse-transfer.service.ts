@@ -19,6 +19,7 @@ import {
   WAREHOUSE_TRANSFER_PURPOSE_LABEL,
   WAREHOUSE_TRANSFER_SOURCE,
   WAREHOUSE_TRANSFER_WAREHOUSES,
+  isWarehouseTransferNoticeDate,
   isWarehouseTransferTarget,
   transferRoute,
   warehouseCodeOfFact,
@@ -55,6 +56,7 @@ type WarehouseTransferDetails = {
   purpose: string;
   purpose_label: string;
   status: "posted";
+  notice_date: string;
   order_no: string | null;
   remark: string | null;
   lines: WarehouseTransferLineSnapshot[];
@@ -179,6 +181,7 @@ export class WarehouseTransferService {
     source_warehouse?: string;
     target_warehouse: string;
     purpose?: string;
+    notice_date?: string;
     order_no?: string;
     remark?: string;
     idempotency_key?: string;
@@ -192,6 +195,14 @@ export class WarehouseTransferService {
     if (!isWarehouseTransferTarget(target)) throw this.invalid("INVALID_TRANSFER_TARGET", "目标仓库只能是晋江仓或大田仓");
     const purpose = (input.purpose ?? "").trim() || WAREHOUSE_TRANSFER_PURPOSE;
     if (purpose !== WAREHOUSE_TRANSFER_PURPOSE) throw this.invalid("INVALID_TRANSFER_PURPOSE", "调拨目的固定为供目标仓库生产使用");
+    const today = beijingDate(new Date());
+    const noticeDate = (input.notice_date ?? "").trim() || today;
+    if (!isWarehouseTransferNoticeDate(noticeDate)) {
+      throw this.invalid("INVALID_TRANSFER_NOTICE_DATE", "通知日期必须是有效日期（YYYY-MM-DD）");
+    }
+    if (noticeDate > today) {
+      throw this.invalid("INVALID_TRANSFER_NOTICE_DATE", "通知日期不能晚于今天");
+    }
     const rawLines = input.lines ?? [];
     if (!rawLines.length) throw this.invalid("TRANSFER_LINES_REQUIRED", "调拨单至少需要一条物料明细");
     if (rawLines.length > WAREHOUSE_TRANSFER_MAX_LINES) throw this.invalid("TRANSFER_LINES_EXCEEDED", `一张调拨单最多 ${WAREHOUSE_TRANSFER_MAX_LINES} 行`);
@@ -284,6 +295,7 @@ export class WarehouseTransferService {
         purpose: WAREHOUSE_TRANSFER_PURPOSE,
         purpose_label: WAREHOUSE_TRANSFER_PURPOSE_LABEL,
         status: POSTED,
+        notice_date: noticeDate,
         order_no: (input.order_no ?? "").trim() || null,
         remark: (input.remark ?? "").trim() || null,
         lines,
@@ -337,6 +349,7 @@ export class WarehouseTransferService {
         purpose: WAREHOUSE_TRANSFER_PURPOSE,
         purpose_label: WAREHOUSE_TRANSFER_PURPOSE_LABEL,
         status: POSTED,
+        notice_date: noticeDate,
         order_no: details.order_no,
         remark: details.remark,
         lines,
@@ -401,9 +414,10 @@ export class WarehouseTransferService {
     sheet.getRow(1).height = 30;
 
     const headerRows: Array<Array<[string, string]>> = [
-      [["调拨单号：", transfer.transfer_no], ["调出仓库：", transfer.source_warehouse_name], ["调入仓库：", transfer.target_warehouse_name]],
-      [["调拨时间：", beijingDateTime(new Date(transfer.createdAt ?? Date.now()), { seconds: true })], ["订单号：", transfer.order_no ?? ""], ["状态：", transfer.status === "posted" ? "已完成" : transfer.status]],
-      [["调拨目的：", transfer.purpose_label], ["操作人：", transfer.created_by_name ?? ""], ["备注：", transfer.remark ?? ""]],
+      [["调拨单号：", transfer.transfer_no], ["调拨时间：", beijingDateTime(new Date(transfer.createdAt ?? Date.now()), { seconds: true })], ["通知日期：", transfer.notice_date]],
+      [["调出仓库：", transfer.source_warehouse_name], ["调入仓库：", transfer.target_warehouse_name], ["订单号：", transfer.order_no ?? ""]],
+      [["调拨目的：", transfer.purpose_label], ["操作人：", transfer.created_by_name ?? ""], ["状态：", transfer.status === "posted" ? "已完成" : transfer.status]],
+      [["备注：", transfer.remark ?? ""]],
     ];
     headerRows.forEach((fields, rowIndex) => {
       const row = sheet.getRow(3 + rowIndex);
@@ -421,7 +435,8 @@ export class WarehouseTransferService {
     });
 
     const detailHeaders = ["序号", "订单号", "物料名称", "颜色", "单位", "调出仓库", "调入仓库", "现存原料数量", "调入仓现存数量", "本次调拨数量", "备注"];
-    const headerRow = sheet.getRow(7);
+    const detailHeaderRow = 3 + headerRows.length + 1;
+    const headerRow = sheet.getRow(detailHeaderRow);
     detailHeaders.forEach((label, index) => {
       const cell = headerRow.getCell(index + 1);
       cell.value = label;
@@ -430,7 +445,7 @@ export class WarehouseTransferService {
       cell.border = border;
     });
     transfer.lines.forEach((line, index) => {
-      const row = sheet.getRow(8 + index);
+      const row = sheet.getRow(detailHeaderRow + 1 + index);
       const values = [
         index + 1,
         line.order_no ?? transfer.order_no ?? "",
@@ -486,6 +501,9 @@ export class WarehouseTransferService {
       purpose: details.purpose ?? WAREHOUSE_TRANSFER_PURPOSE,
       purpose_label: details.purpose_label ?? WAREHOUSE_TRANSFER_PURPOSE_LABEL,
       status: details.status ?? POSTED,
+      notice_date: (typeof details.notice_date === "string" && details.notice_date.trim()
+        ? details.notice_date.trim().slice(0, 10)
+        : beijingDate(row.createdAt)),
       order_no: details.order_no ?? null,
       remark: details.remark ?? null,
       lines,

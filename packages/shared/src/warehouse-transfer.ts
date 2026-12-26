@@ -9,8 +9,18 @@ export const WAREHOUSE_TRANSFER_SOURCE_LABEL = "同安仓";
 export const WAREHOUSE_TRANSFER_TARGET_CODES = ["daitan", "jinjiang"] as const;
 export const WAREHOUSE_TRANSFER_PURPOSE = "target_production";
 export const WAREHOUSE_TRANSFER_PURPOSE_LABEL = "供目标仓库生产使用";
+/** 调拨通知发出日期（YYYY-MM-DD）。 */
+export const WAREHOUSE_TRANSFER_NOTICE_DATE_LABEL = "通知日期";
 /** 一张调拨单最多行数，与后端 DTO / 服务共用。 */
 export const WAREHOUSE_TRANSFER_MAX_LINES = 100;
+
+/** 通知日期必须是真实存在的 `YYYY-MM-DD`（回读一致，拒绝 2026-02-31 这类归一化日期）。 */
+export function isWarehouseTransferNoticeDate(value: string | null | undefined): boolean {
+  const text = (value ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const parsed = new Date(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === text;
+}
 
 /** 仓库固定列（顺序即页面展示顺序）。 */
 export const WAREHOUSE_TRANSFER_WAREHOUSE_OPTIONS: ReadonlyArray<{ code: string; name: string }> = [
