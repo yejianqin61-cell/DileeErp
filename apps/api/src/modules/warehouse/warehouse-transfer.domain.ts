@@ -26,7 +26,17 @@
  * 上的正式仓库列（属于需要人工处理的后续项，见设计文档）。
  */
 
-import { DEFAULT_WAREHOUSE_CODE, WAREHOUSE_CATALOG, warehouseByCode, warehouseOf, type Warehouse } from "../procurement/warehouse-catalog";
+import {
+  WAREHOUSE_TRANSFER_MAX_LINES,
+  WAREHOUSE_TRANSFER_PURPOSE,
+  WAREHOUSE_TRANSFER_PURPOSE_LABEL,
+  WAREHOUSE_TRANSFER_SOURCE,
+  WAREHOUSE_TRANSFER_TARGET_CODES,
+  WAREHOUSE_TRANSFER_WAREHOUSE_OPTIONS,
+  isWarehouseTransferTarget,
+  warehouseTransferWarehouseLabel,
+} from "@dilee/shared";
+import { warehouseByCode, warehouseOf, type Warehouse } from "../procurement/warehouse-catalog";
 
 /** 调拨单在 `audit_events` 里的实体类型；列表与幂等查询都认它。 */
 export const WAREHOUSE_TRANSFER_ENTITY = "warehouse_transfer";
@@ -36,34 +46,28 @@ export const WAREHOUSE_TRANSFER_POSTED_ACTION = "warehouse_transfer.posted";
 export const WAREHOUSE_TRANSFER_OUT = "warehouse_transfer_out";
 export const WAREHOUSE_TRANSFER_IN = "warehouse_transfer_in";
 
-/** 源仓库固定同安仓。 */
-export const WAREHOUSE_TRANSFER_SOURCE = DEFAULT_WAREHOUSE_CODE;
-/** 目标仓库只允许大田仓、晋江仓（顺序即页面展示顺序）。 */
-export const WAREHOUSE_TRANSFER_TARGET_CODES = ["daitan", "jinjiang"] as const;
 export type WarehouseTransferTarget = (typeof WAREHOUSE_TRANSFER_TARGET_CODES)[number];
-
-/** 调拨目的固定为「供目标仓库生产使用」，不接受自由文本，避免口径漂移。 */
-export const WAREHOUSE_TRANSFER_PURPOSE = "target_production";
-export const WAREHOUSE_TRANSFER_PURPOSE_LABEL = "供目标仓库生产使用";
+export {
+  WAREHOUSE_TRANSFER_MAX_LINES,
+  WAREHOUSE_TRANSFER_PURPOSE,
+  WAREHOUSE_TRANSFER_PURPOSE_LABEL,
+  WAREHOUSE_TRANSFER_SOURCE,
+  WAREHOUSE_TRANSFER_TARGET_CODES,
+  isWarehouseTransferTarget,
+};
 
 /** 单据号前缀：DB-YYYYMMDD-0001，与盘点/物料/供应商共用同一套自动编码规则。 */
 export const WAREHOUSE_TRANSFER_CODE_CATEGORY = "DB";
-/** 一张调拨单最多多少行（与生产领料单的 100 行上限同一量级）。 */
-export const WAREHOUSE_TRANSFER_MAX_LINES = 100;
 
 const ROUTE_SEPARATOR = ">";
 
 export type WarehouseTransferRoute = { from: string; to: string };
 
-export function isWarehouseTransferTarget(code: string | null | undefined): code is WarehouseTransferTarget {
-  return WAREHOUSE_TRANSFER_TARGET_CODES.includes((code ?? "").trim() as WarehouseTransferTarget);
-}
-
 /** 源/目标仓的中文名；未知编码原样返回，避免历史单据显示成空白。 */
 export function warehouseNameOf(code: string | null | undefined): string {
   const key = (code ?? "").trim();
   if (!key) return warehouseByCode(WAREHOUSE_TRANSFER_SOURCE)?.name ?? WAREHOUSE_TRANSFER_SOURCE;
-  return warehouseByCode(key)?.name ?? key;
+  return warehouseByCode(key)?.name ?? warehouseTransferWarehouseLabel(key);
 }
 
 /** 目标仓下拉选项（后端校验与前端展示同源）。 */
@@ -106,4 +110,4 @@ export function warehouseCodeOfFact(fact: {
 }
 
 /** 三个仓库的固定列，页面与接口共用，顺序不随档案增删漂移。 */
-export const WAREHOUSE_TRANSFER_WAREHOUSES: ReadonlyArray<{ code: string; name: string }> = WAREHOUSE_CATALOG.map((item) => ({ code: item.code, name: item.name }));
+export const WAREHOUSE_TRANSFER_WAREHOUSES: ReadonlyArray<{ code: string; name: string }> = WAREHOUSE_TRANSFER_WAREHOUSE_OPTIONS;
