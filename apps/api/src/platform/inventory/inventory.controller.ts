@@ -1,16 +1,24 @@
-import { Controller, Get, Query, UseGuards } from "@nestjs/common";
+import { Controller, Get, Query, Res, UseGuards } from "@nestjs/common";
+import type { Response } from "express";
 import { PrismaService } from "../database/prisma.service";
 import { AuthenticationGuard } from "../authorization/authentication.guard";
 import { ModulePermissionGuard } from "../authorization/module-permission.guard";
 import { RequireModules } from "../authorization/require-modules.decorator";
 import { RequireAnyModules } from "../authorization/require-any-modules.decorator";
 import { InventoryService } from "./inventory.service";
+import { RawMaterialStockReportExportService } from "./raw-material-stock-report-export.service";
+import { RawMaterialStockReportService } from "./raw-material-stock-report.service";
 
 @Controller("inventory")
 @UseGuards(AuthenticationGuard, ModulePermissionGuard)
 @RequireAnyModules("warehouse", "procurement")
 export class InventoryController {
-  constructor(private readonly inventory: InventoryService, private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly inventory: InventoryService,
+    private readonly prisma: PrismaService,
+    private readonly stockReport: RawMaterialStockReportService,
+    private readonly stockReportExports: RawMaterialStockReportExportService,
+  ) {}
   @Get("balances") async balances(@Query("category") category?: "finished_goods" | "defective_goods", @Query("order_no") orderNo?: string, @Query("production_order_id") productionOrderId?: string, @Query("unit_id") unitId?: string) { return { data: await this.inventory.finishedGoodsBalances({ category, orderNo, productionOrderId, unitId }), meta: {} }; }
   /**
    * 原料库存余额。
@@ -32,6 +40,17 @@ export class InventoryController {
       return { data, meta: {} };
     }
     return { data: await this.inventory.rawMaterialBalances(ids), meta: {} };
+  }
+  /** 物料库存情况明细表：只读实时库存，筛选口径与页面搜索一致。 */
+  @Get("raw-material-stock-report") async rawMaterialStockReport(@Query("keyword") keyword?: string, @Query("order_no") orderNo?: string) {
+    return this.stockReport.report({ keyword, order_no: orderNo });
+  }
+  @Get("raw-material-stock-report/export.xlsx") async exportRawMaterialStockReport(@Query("keyword") keyword: string | undefined, @Query("order_no") orderNo: string | undefined, @Res() response: Response) {
+    const result = await this.stockReportExports.exportWorkbook({ keyword, order_no: orderNo });
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`);
+    response.setHeader("Cache-Control", "no-store");
+    return response.send(result.buffer);
   }
   @Get("order-summary") async orderSummary(@Query("order_no") orderNo?: string) { if (!orderNo) return { data: [], meta: {} }; return { data: await this.inventory.finishedGoodsOrderSummary(orderNo), meta: {} }; }
 }
