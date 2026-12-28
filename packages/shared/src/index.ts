@@ -8,3 +8,4 @@ export * from "./sales-order-list";
 export * from "./production";
 export * from "./finished-goods-storage";
 export * from "./warehouse-transfer";
+export * from "./raw-material-stock-report";

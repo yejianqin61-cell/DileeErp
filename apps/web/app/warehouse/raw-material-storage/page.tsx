@@ -12,6 +12,15 @@ import { Input } from "../../../components/ui/input";
 import { EmptyState, ErrorState, LoadingState } from "../../../components/feedback/states";
 import { RawMaterialInboundDetailDialog, type RawMaterialInboundRow } from "../../../components/warehouse/raw-material-inbound-detail-dialog";
 import { ApiClientError, apiGet, apiPatch, apiPost, apiRequest } from "../../../lib/api-client";
+import { downloadFile } from "../../../lib/download";
+import {
+  RAW_MATERIAL_STOCK_REPORT_COLUMNS,
+  buildRawMaterialStockReportRows,
+  filterRawMaterialStockReportRows,
+  rawMaterialStockReportExportUrl,
+  rawMaterialStockReportFileName,
+  type RawMaterialStockReportRow,
+} from "../../../lib/raw-material-stock-report";
 import { currentOnHandQuantity, mergeMaterialBalances } from "../../../lib/wms-balances";
 import { shouldAutoOpenDraft } from "../../../lib/auto-open";
 import { shouldRefreshOnVisibility } from "../../../lib/refresh-policy";
@@ -21,7 +30,7 @@ import { auditColumns } from "../../../components/data/audit-columns";
 
 // specificationModel / color 由 GET /materials 返回（listMaterials 返回物料全字段），
 // 库存汇总的「规格型号」列与搜索都依赖它们。
-type Material = { id: string; materialCode: string; name: string; defaultUnitId: string; specificationModel?: string | null; color?: string | null };
+type Material = { id: string; materialCode: string; name: string; defaultUnitId: string; specificationModel?: string | null; color?: string | null; remark?: string | null };
 type Unit = { id: string; name: string };
 type Inspection = { id: string; orderNo: string; inspectedQuantity: string; status: string };
 /**
@@ -32,10 +41,10 @@ type Inspection = { id: string; orderNo: string; inspectedQuantity: string; stat
  * 库存汇总与搜索要靠 `materialId` / `unitId` 把物料名与单位名映射出来。
  */
 type Inbound = RawMaterialInboundRow & { materialId: string; unitId: string; inboundNoticeId?: string | null; incomingInspectionId?: string };
-type Balance = { material_id: string; unit_id: string | null; unit_name: string; order_no: string | null; quantity: string; material?: Material };
+type Balance = { material_id: string; unit_id: string | null; unit_name: string; order_no: string | null; order_nos?: string[] | null; quantity: string; material?: Material };
 type DialogState = { title: string; fields: ActionField[]; submit: (values: Record<string, string>) => void };
 
-const messageOf = (cause: unknown, fallback: string) => cause instanceof ApiClientError ? cause.message : fallback;
+const messageOf = (cause: unknown, fallback: string) => cause instanceof ApiClientError ? cause.message : cause instanceof Error ? cause.message : fallback;
 
 /**
  * 库存余额接口。**刻意不带 `material_ids`**（接口支持这个筛选，但这里不能用）。
@@ -141,6 +150,7 @@ export default function RawMaterialStoragePage() {
    * 列表与详情是同一份数据 —— 再开一个详情接口只会多一个「详情和列表不一致」的分叉。
    */
   const [detail, setDetail] = useState<Inbound | null>(null);
+  const [exportingReport, setExportingReport] = useState(false);
   const [query, setQuery] = useState("");
   const [orderQuery, setOrderQuery] = useState("");
   const searchParams = useSearchParams();
@@ -203,6 +213,20 @@ export default function RawMaterialStoragePage() {
       await load({ silent: true, afterMutation: true });
     } catch (cause) {
       setError(messageOf(cause, "操作失败"));
+    }
+  }
+
+  async function exportStockReport() {
+    setExportingReport(true);
+    setError("");
+    try {
+      const filters = { keyword: query, order_no: orderQuery };
+      await downloadFile(rawMaterialStockReportExportUrl(filters), rawMaterialStockReportFileName(filters));
+      setMessage(`已导出 ${visibleStockReportRows.length} 行物料库存情况明细表`);
+    } catch (cause) {
+      setError(messageOf(cause, "物料库存情况明细表导出失败"));
+    } finally {
+      setExportingReport(false);
     }
   }
 
@@ -304,11 +328,12 @@ export default function RawMaterialStoragePage() {
   const materialMap = useMemo(() => new Map(materials.map((item) => [item.id, item])), [materials]);
   const filteredBalances = useMemo(() => balances.filter((row) => {
     const ok = fuzzyMatch(query, [
-      row.material?.materialCode, row.material?.name, row.material?.specificationModel, row.material?.color, row.unit_name, row.order_no,
+      row.material?.materialCode, row.material?.name, row.material?.specificationModel, row.material?.color,
+      row.material?.remark, row.unit_name, row.order_no, ...(row.order_nos ?? []),
     ]);
     if (!ok) return false;
     if (!orderQuery) return true;
-    return fuzzyMatch(orderQuery, [row.order_no]);
+    return fuzzyMatch(orderQuery, [row.order_no, ...(row.order_nos ?? [])]);
   }), [balances, query, orderQuery]);
   const filteredInbounds = useMemo(() => inbounds.filter((row) => {
     const material = materialMap.get(row.materialId);
@@ -321,6 +346,32 @@ export default function RawMaterialStoragePage() {
     if (!orderQuery) return true;
     return fuzzyMatch(orderQuery, [row.orderNo, row.purchase_order_no]);
   }), [inbounds, materialMap, query, orderQuery]);
+
+  const stockReportRows = useMemo(() => buildRawMaterialStockReportRows({
+    materials,
+    units,
+    balances: balances.map((row) => ({ ...row, material: row.material ?? materialMap.get(row.material_id) })),
+    pending: inbounds.filter((inbound) => inbound.status === "draft").map((inbound) => ({
+      material_id: inbound.materialId,
+      unit_id: inbound.unitId,
+      quantity: inbound.quantity,
+    })),
+  }), [materials, units, balances, inbounds, materialMap]);
+
+  const visibleStockReportRows = useMemo(
+    () => filterRawMaterialStockReportRows(stockReportRows, { keyword: query, order_no: orderQuery }),
+    [stockReportRows, query, orderQuery],
+  );
+
+  const stockReportColumns: ColumnDef<RawMaterialStockReportRow>[] = RAW_MATERIAL_STOCK_REPORT_COLUMNS.map((column) => ({
+    accessorKey: column.key,
+    header: column.label,
+    meta: { width: column.width },
+    cell: ({ row }) => {
+      const value = row.original[column.key];
+      return column.numeric ? value : (value || "-");
+    },
+  }));
 
   // ---------------------------------------------------------------- 双击详情
 
@@ -366,7 +417,7 @@ export default function RawMaterialStoragePage() {
           <label>按订单号搜索<Input data-testid="raw-material-order-search" value={orderQuery} onChange={(event) => setOrderQuery(event.target.value)} placeholder="输入订单号或采购单号" /></label>
           {(query || orderQuery) && <Button variant="secondary" onClick={() => { setQuery(""); setOrderQuery(""); }}>清除搜索</Button>}
         </div>
-        <p className="panel-note">模糊搜索：按空格分词，所有词都要命中才算匹配（大小写与空格不敏感）。同时过滤「库存汇总」与「原料入库单」两张表，匹配物料编码、名称、规格型号、颜色、单位，以及入库单号、订单号、采购单号、到货记录、备注。</p>
+        <p className="panel-note">模糊搜索：按空格分词，所有词都要命中才算匹配（大小写与空格不敏感）。同时过滤「库存汇总」「物料库存情况明细表」与「原料入库单」三张表，匹配物料编码、名称、规格型号、颜色、单位、备注，以及入库单号、订单号、采购单号、到货记录。</p>
       </section>
       <section className="panel">
         <div className="panel-heading"><h2>库存汇总</h2>{query ? <span className="panel-note">筛选后 {filteredBalances.length} / {balances.length} 条</span> : null}</div>
@@ -379,6 +430,25 @@ export default function RawMaterialStoragePage() {
           {balanceError
             ? <ErrorState message={`库存汇总没取到：${balanceError}`} onRetry={() => void load()} />
             : <DataTable columns={balanceColumns} data={filteredBalances} empty={<EmptyState title={query ? "没有匹配的原料库存" : "暂无原料库存"} description={query ? "换个关键词，或点「清除搜索」看全部。" : undefined} />} />}
+        </div>
+      </section>
+      <section className="panel" data-testid="raw-material-stock-report">
+        <div className="panel-heading">
+          <h2>物料库存情况明细表</h2>
+          {query || orderQuery ? <span className="panel-note">筛选后 {visibleStockReportRows.length} / {stockReportRows.length} 条</span> : null}
+          <Button size="sm" variant="secondary" data-testid="raw-material-stock-report-export" disabled={exportingReport} onClick={() => void exportStockReport()}>{exportingReport ? "导出中…" : "导出 Excel"}</Button>
+        </div>
+        <div className="panel-body">
+          <p className="panel-note">按物料 + 颜色分行展示实时库存，同一物料不同单位分行；「现存原料数量」= 已过账库存 + 待入库（未过账），与「库存汇总」同口径。导出 Excel 与当前筛选条件一致。</p>
+          {balanceError
+            ? <ErrorState message={`物料库存情况明细表没取到：${balanceError}`} onRetry={() => void load()} />
+            : <DataTable
+              columns={stockReportColumns}
+              data={visibleStockReportRows}
+              empty={query || orderQuery
+                ? <EmptyState title="没有匹配的物料库存" description="换个关键词或订单号，或点「清除搜索」看全部。" />
+                : <EmptyState title="暂无物料库存" description="物料主数据维护后这里会按物料 + 颜色显示实时库存。" />}
+            />}
         </div>
       </section>
       <section className="panel">
