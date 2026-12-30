@@ -37,14 +37,6 @@ function localizedOperation(tool: string, operation: string, t: ReturnType<typeo
   return toolOperationLabel(tool, operation);
 }
 
-function aggregateStatus(steps: ToolStepView[]): AgentToolStepStatus {
-  const statuses = steps.map((step) => normalizeToolStatus(step.status));
-  if (statuses.some((status) => status === "running")) return "running";
-  if (statuses.length > 0 && statuses.every((status) => status === "error")) return "error";
-  if (statuses.some((status) => status === "success")) return "success";
-  return "pending";
-}
-
 function intakeOnlyPresentation(steps: ToolStepView[], t: ReturnType<typeof useTranslate>): { status: AgentToolStepStatus; label: string } {
   const runningStep = [...steps].reverse().find((step) => normalizeToolStatus(step.status) === "running");
   if (runningStep) return { status: "running", label: t("toolIntakeRunning") };
@@ -86,9 +78,11 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
     const hasRunning = steps.some((step) => normalizeToolStatus(step.status) === "running");
     const querySteps = steps.filter((step) => step.tool !== TICKET_INTAKE_TOOL);
     const hasQuerySuccess = querySteps.some((step) => normalizeToolStatus(step.status) === "success");
+    const hasQueryError = querySteps.some((step) => normalizeToolStatus(step.status) === "error");
     const intakeSteps = steps.filter((step) => step.tool === TICKET_INTAKE_TOOL);
     const lastIntake = intakeSteps[intakeSteps.length - 1];
     const lastIntakeStatus = lastIntake ? normalizeToolStatus(lastIntake.status) : "pending";
+    const isAsk = lastIntake?.operation === "ask";
     if (hasRunning) {
       status = "running";
       label = t("toolMixedRunning");
@@ -98,9 +92,15 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
     } else if (lastIntakeStatus !== "success") {
       status = "pending";
       label = t("toolIntakePending");
+    } else if (hasQuerySuccess && !hasQueryError) {
+      status = "success";
+      label = t("toolMixedSummary");
+    } else if (hasQuerySuccess) {
+      status = "success";
+      label = isAsk ? t("toolMixedPartialQueryAskDone") : t("toolMixedPartialQueryDraftDone");
     } else {
-      status = aggregateStatus(steps);
-      label = status === "error" ? t("toolMixedFailed") : t("toolMixedSummary");
+      status = "error";
+      label = isAsk ? t("toolMixedQueryFailedAskDone") : t("toolMixedQueryFailedDraftDone");
     }
   }
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>

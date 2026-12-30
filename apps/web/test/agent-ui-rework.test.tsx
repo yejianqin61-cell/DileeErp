@@ -261,71 +261,92 @@ describe("agent-tool-steps ticket_intake", () => {
     expect(screen.getByTestId("agent-tool-step-toggle")).not.toHaveTextContent("Queried business data");
   });
 
-  const queryCases = [
-    { name: "成功", steps: [{ tool: "order_query", operation: "search_orders", status: "completed" as const }], hasSuccess: true },
-    { name: "失败", steps: [{ tool: "order_query", operation: "search_orders", status: "failed" as const }], hasSuccess: false },
-    {
-      name: "部分失败",
-      steps: [
-        { tool: "order_query", operation: "search_orders", status: "completed" as const },
-        { tool: "order_query", operation: "get_order", status: "failed" as const },
-      ],
-      hasSuccess: true,
-    },
+  const querySuccess = [{ tool: "order_query", operation: "search_orders", status: "completed" as const }];
+  const queryFailed = [{ tool: "order_query", operation: "search_orders", status: "failed" as const }];
+  const queryPartial = [
+    { tool: "order_query", operation: "search_orders", status: "completed" as const },
+    { tool: "order_query", operation: "get_order", status: "failed" as const },
   ];
 
-  const intakeCases = [
-    { name: "成功", steps: [{ tool: "ticket_intake", operation: "draft", status: "completed" as const }], expected: "success" as const },
-    { name: "失败", steps: [{ tool: "ticket_intake", operation: "draft", status: "failed" as const }], expected: "error" as const },
-    { name: "等待", steps: [{ tool: "ticket_intake", operation: "draft", status: "pending" as const }], expected: "pending" as const },
-    { name: "运行", steps: [{ tool: "ticket_intake", operation: "draft", status: "running" as const }], expected: "running" as const },
-    {
-      name: "失败后成功",
-      steps: [
-        { tool: "ticket_intake", operation: "draft", status: "failed" as const },
-        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
-      ],
-      expected: "success" as const,
-    },
-    {
-      name: "失败后等待",
-      steps: [
-        { tool: "ticket_intake", operation: "draft", status: "failed" as const },
-        { tool: "ticket_intake", operation: "draft", status: "pending" as const },
-      ],
-      expected: "pending" as const,
-    },
+  const intakeDraftDone = [{ tool: "ticket_intake", operation: "draft", status: "completed" as const }];
+  const intakeAskDone = [{ tool: "ticket_intake", operation: "ask", status: "completed" as const }];
+  const intakeFailed = [{ tool: "ticket_intake", operation: "draft", status: "failed" as const }];
+  const intakePending = [{ tool: "ticket_intake", operation: "draft", status: "pending" as const }];
+  const intakeRunning = [{ tool: "ticket_intake", operation: "draft", status: "running" as const }];
+  const intakeFailedThenDone = [
+    { tool: "ticket_intake", operation: "draft", status: "failed" as const },
+    { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+  ];
+  const intakeFailedThenPending = [
+    { tool: "ticket_intake", operation: "draft", status: "failed" as const },
+    { tool: "ticket_intake", operation: "draft", status: "pending" as const },
   ];
 
-  const matrix = queryCases.flatMap((q) =>
-    intakeCases.map((intake) => ({
-      name: `查询${q.name} × 需求整理${intake.name}`,
-      steps: [...q.steps, ...intake.steps],
-      hasQuerySuccess: q.hasSuccess,
-      expectedStatus: intake.expected,
-    })),
-  );
+  const matrix = [
+    { name: "查询成功 × 需求整理成功", steps: [...querySuccess, ...intakeDraftDone], expectedStatus: "success", expectedText: "已查询业务数据" },
+    { name: "查询成功 × 需求整理失败", steps: [...querySuccess, ...intakeFailed], expectedStatus: "error", expectedText: "已查询业务数据，但需求整理未完成" },
+    { name: "查询成功 × 需求整理等待", steps: [...querySuccess, ...intakePending], expectedStatus: "pending", expectedText: "等待整理需求" },
+    { name: "查询成功 × 需求整理运行", steps: [...querySuccess, ...intakeRunning], expectedStatus: "running", expectedText: "正在查询业务数据" },
+    { name: "查询成功 × 需求整理失败后成功", steps: [...querySuccess, ...intakeFailedThenDone], expectedStatus: "success", expectedText: "已查询业务数据" },
+    { name: "查询成功 × 需求整理失败后等待", steps: [...querySuccess, ...intakeFailedThenPending], expectedStatus: "pending", expectedText: "等待整理需求" },
 
-  it.each(matrix)("matrix: $name", ({ steps, hasQuerySuccess, expectedStatus }) => {
+    { name: "查询失败 × 需求整理成功", steps: [...queryFailed, ...intakeDraftDone], expectedStatus: "error", expectedText: "数据没有查到，需求已整理" },
+    { name: "查询失败 × 需求整理失败", steps: [...queryFailed, ...intakeFailed], expectedStatus: "error", expectedText: "查询和需求整理都没有完成" },
+    { name: "查询失败 × 需求整理等待", steps: [...queryFailed, ...intakePending], expectedStatus: "pending", expectedText: "等待整理需求" },
+    { name: "查询失败 × 需求整理运行", steps: [...queryFailed, ...intakeRunning], expectedStatus: "running", expectedText: "正在查询业务数据" },
+    { name: "查询失败 × 需求整理失败后成功", steps: [...queryFailed, ...intakeFailedThenDone], expectedStatus: "error", expectedText: "数据没有查到，需求已整理" },
+    { name: "查询失败 × 需求整理失败后等待", steps: [...queryFailed, ...intakeFailedThenPending], expectedStatus: "pending", expectedText: "等待整理需求" },
+
+    { name: "查询部分失败 × 需求整理成功", steps: [...queryPartial, ...intakeDraftDone], expectedStatus: "success", expectedText: "部分数据没有查到，需求已整理" },
+    { name: "查询部分失败 × 需求整理失败", steps: [...queryPartial, ...intakeFailed], expectedStatus: "error", expectedText: "已查询业务数据，但需求整理未完成" },
+    { name: "查询部分失败 × 需求整理等待", steps: [...queryPartial, ...intakePending], expectedStatus: "pending", expectedText: "等待整理需求" },
+    { name: "查询部分失败 × 需求整理运行", steps: [...queryPartial, ...intakeRunning], expectedStatus: "running", expectedText: "正在查询业务数据" },
+    { name: "查询部分失败 × 需求整理失败后成功", steps: [...queryPartial, ...intakeFailedThenDone], expectedStatus: "success", expectedText: "部分数据没有查到，需求已整理" },
+    { name: "查询部分失败 × 需求整理失败后等待", steps: [...queryPartial, ...intakeFailedThenPending], expectedStatus: "pending", expectedText: "等待整理需求" },
+
+    { name: "查询部分失败 × 需求整理追问成功", steps: [...queryPartial, ...intakeAskDone], expectedStatus: "success", expectedText: "部分数据没有查到，需要你补充信息" },
+    { name: "查询失败 × 需求整理追问成功", steps: [...queryFailed, ...intakeAskDone], expectedStatus: "error", expectedText: "数据没有查到，需要你补充信息" },
+  ];
+
+  it.each(matrix)("matrix: $name", ({ steps, expectedStatus, expectedText }) => {
     renderWithLocale("zh-CN", <AgentToolSteps steps={steps} />);
     const container = screen.getByTestId("agent-tool-step");
     const toggle = screen.getByTestId("agent-tool-step-toggle");
     expect(container).toHaveAttribute("data-status", expectedStatus);
-    if (expectedStatus === "error") {
-      if (hasQuerySuccess) {
-        expect(toggle).toHaveTextContent("已查询业务数据，但需求整理未完成");
-      } else {
-        expect(toggle).toHaveTextContent("查询和需求整理都没有完成");
-        expect(toggle).not.toHaveTextContent("已查询业务数据");
-      }
-    } else if (expectedStatus === "pending") {
-      expect(toggle).not.toHaveTextContent("已查询业务数据");
-      expect(toggle).not.toHaveTextContent("已完成");
-    } else if (expectedStatus === "running") {
-      expect(toggle).toHaveTextContent("正在查询业务数据");
-    } else {
-      expect(toggle).toHaveTextContent("已查询业务数据");
-    }
+    expect(toggle.textContent).toBe(expectedText);
+  });
+
+  it("shows synced en-US labels for partial query and failed query with intake success", () => {
+    const { rerender } = renderWithLocale(
+      "en-US",
+      <AgentToolSteps steps={[...queryPartial, ...intakeDraftDone]} />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("Some data could not be retrieved, request organized");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[...queryPartial, ...intakeAskDone]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("Some data could not be retrieved, more details needed");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[...queryFailed, ...intakeDraftDone]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("Data could not be retrieved, request organized");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[...queryFailed, ...intakeAskDone]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("Data could not be retrieved, more details needed");
   });
 });
 
