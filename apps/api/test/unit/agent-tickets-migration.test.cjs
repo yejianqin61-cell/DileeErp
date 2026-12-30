@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { PrismaClient } = require("@prisma/client");
-const { liveUniqueGuards } = require("../helpers/migration-guards.cjs");
+const { liveUniqueGuards, columnsOf } = require("../helpers/migration-guards.cjs");
 
 const prismaRoot = join(__dirname, "..", "..", "prisma");
 const migrationPath = join(prismaRoot, "migrations", "20261230210000_agent_tickets", "migration.sql");
@@ -64,6 +64,78 @@ test("schema 与迁移包含全部六个模型和唯一索引", () => {
     "agent_tickets:requester_id+client_request_id",
     "agent_tickets:ticket_no",
   ]);
+});
+
+test("迁移 SQL 不含 TRUNCATE", () => {
+  assert.doesNotMatch(read(migrationPath), /\bTRUNCATE\b/i);
+});
+
+test("visibility 默认值为 normal", () => {
+  const sql = read(migrationPath);
+  const schema = read(join(prismaRoot, "schema.prisma"));
+  const block = /model AgentTicket \{[\s\S]*?\n\}/.exec(schema)?.[0] ?? "";
+  assert.match(sql, /"visibility"\s+VARCHAR\(10\)\s+NOT NULL\s+DEFAULT\s+'normal'/);
+  assert.match(block, /visibility\s+String\s+@default\("normal"\)\s+@db\.VarChar\(10\)/);
+});
+
+test("schema 与迁移包含全部普通索引", () => {
+  const sql = read(migrationPath);
+  const schema = read(join(prismaRoot, "schema.prisma"));
+  const sqlIndexes = [];
+  for (const stmt of sql.split(";")) {
+    const match = /CREATE INDEX(?: IF NOT EXISTS)?\s+"?([\w.]+)"?\s+ON\s+"?([\w.]+)"?\s*\(([^)]*)\)/i.exec(stmt);
+    if (!match) continue;
+    sqlIndexes.push(`${match[2].replace(/"/g, "")}:${columnsOf(match[3]).join("+")}`);
+  }
+  sqlIndexes.sort();
+  assert.deepEqual(sqlIndexes, [
+    "agent_notifications:ticket_id+read_at",
+    "agent_notifications:user_id+created_at",
+    "agent_notifications:user_id+read_at",
+    "agent_ticket_commands:state+order_no",
+    "agent_ticket_commands:ticket_id+order_no",
+    "agent_ticket_events:type+created_at",
+    "agent_ticket_messages:ticket_id+created_at",
+    "agent_tickets:exec_state",
+    "agent_tickets:requester_id+updated_at",
+    "agent_tickets:revert_of_ticket_id",
+    "agent_tickets:updated_at+id",
+  ]);
+  const models = [
+    ["AgentTicket", "agent_tickets"],
+    ["AgentTicketMessage", "agent_ticket_messages"],
+    ["AgentTicketCommand", "agent_ticket_commands"],
+    ["AgentTicketEvent", "agent_ticket_events"],
+    ["AgentNotification", "agent_notifications"],
+    ["AgentTicketWorker", "agent_ticket_workers"],
+  ];
+  const schemaIndexes = [];
+  for (const [modelName, tableName] of models) {
+    const block = new RegExp(`model ${modelName} \\{[\\s\\S]*?\\n\\}`).exec(schema)?.[0] ?? "";
+    for (const m of block.matchAll(/@@index\(\[([^\]]+)\]\)/g)) {
+      schemaIndexes.push(`${tableName}:${m[1].split(",").map((s) => s.trim()).join("+")}`);
+    }
+  }
+  schemaIndexes.sort();
+  assert.deepEqual(schemaIndexes, [
+    "agent_notifications:ticketId+readAt",
+    "agent_notifications:userId+createdAt",
+    "agent_notifications:userId+readAt",
+    "agent_ticket_commands:state+orderNo",
+    "agent_ticket_commands:ticketId+orderNo",
+    "agent_ticket_events:type+createdAt",
+    "agent_ticket_messages:ticketId+createdAt",
+    "agent_tickets:execState",
+    "agent_tickets:requesterId+updatedAt",
+    "agent_tickets:revertOfTicketId",
+    "agent_tickets:updatedAt+id",
+  ]);
+});
+
+test("脱敏脚本一并清空六张表", () => {
+  const script = read(join(__dirname, "..", "..", "..", "..", "scripts", "snapshot", "desensitize.sql"));
+  const truncates = script.split("\n").filter((line) => line.startsWith("TRUNCATE")).join("\n");
+  for (const table of TABLES) assert.ok(truncates.includes(table), table);
 });
 
 test("六张表在真实 PostgreSQL 中存在", { skip: !testDbUrl }, async () => {
