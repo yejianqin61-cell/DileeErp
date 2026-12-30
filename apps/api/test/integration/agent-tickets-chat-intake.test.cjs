@@ -21,7 +21,9 @@ const attachmentDir = mkdtempSync(join(tmpdir(), "dilee-t13-att-"));
 process.env.ATTACHMENT_STORAGE_PATH = attachmentDir;
 
 const { AppModule } = require("../../dist/app.module.js");
-const { createSimilarTicketFinder } = require("../../dist/modules/business-query-agent/similar-tickets.js");
+const { AgentOrchestrator } = require("../../dist/modules/business-query-agent/agent-orchestrator.js");
+const { AgentStateManager } = require("../../dist/modules/business-query-agent/state-manager.js");
+const { TicketIntakeReadService } = require("../../dist/modules/agent-tickets/ticket-intake-read.service.js");
 const { ResponseEnvelopeInterceptor } = require("../../dist/platform/http/response-envelope.interceptor.js");
 const { ApiExceptionFilter } = require("../../dist/platform/http/api-exception.filter.js");
 const { validationExceptionFactory } = require("../../dist/platform/http/validation-exception.factory.js");
@@ -328,7 +330,7 @@ test("用例9：有新草稿后提交旧草稿返回 409 DRAFT_SUPERSEDED", asyn
   assert.equal(res.json.error.code, "DRAFT_SUPERSEDED");
 });
 
-test("用例10：相似工单中有他人的财务工单时，不出现在 similar", async () => {
+test("用例10：相似工单中有他人的财务工单时，经真实编排与 TicketIntakeReadService 不出现在 similar", async () => {
   await prisma.agentTicket.create({
     data: {
       source: "web",
@@ -350,16 +352,59 @@ test("用例10：相似工单中有他人的财务工单时，不出现在 simil
     },
   });
 
-  const finder = createSimilarTicketFinder(prisma, {
+  const ticketRead = app.get(TicketIntakeReadService);
+  const state = new AgentStateManager(prisma);
+  const roleReader = {
     async readActiveRoleKeys(userId) {
       return userId === users.finance.id ? ["caiwu"] : ["qita"];
     },
-  });
+  };
+  const draftViaOrchestrator = async (question, title) => {
+    const session = await state.createSession(users.a.id);
+    const run = await state.createRun({
+      sessionId: session.id,
+      userId: users.a.id,
+      clientMessageId: `cm-${randomUUID().slice(0, 12)}`,
+      question,
+      accessLevel: "operational",
+    });
+    let step = 0;
+    const provider = {
+      name: "fake-case10",
+      async plan() {
+        step += 1;
+        if (step === 1) {
+          return {
+            toolCalls: [{
+              id: "d1",
+              tool: "ticket_intake",
+              operation: "draft",
+              args: { title, goal: question, acceptance: ["能下载 Excel"], module: "sales" },
+            }],
+          };
+        }
+        return { toolCalls: [] };
+      },
+      async *streamAnswer() {
+        yield { type: "text", text: "请核对草稿" };
+      },
+    };
+    await new AgentOrchestrator(state, { async execute() { throw new Error("unused"); } }, provider, roleReader, undefined, {
+      intakeEnabled: true,
+      ticketRead,
+      similarTickets: async (userId, draftTitle, originalText) => {
+        const roleKeys = await roleReader.readActiveRoleKeys(userId);
+        return ticketRead.findSimilarTickets(userId, roleKeys, draftTitle, originalText);
+      },
+    }).run(run, { user: { id: users.a.id, username: "a", display_name: "A" }, accessLevel: "operational" }, new AbortController().signal);
+    const events = await state.eventsAfter(run.id, 0);
+    return events.find((e) => e.type === "ticket_draft").payload.similar;
+  };
 
-  const similarForA = await finder(users.a.id, "应收金额导出 Excel", "希望应收金额列表页导出 Excel");
+  const similarForA = await draftViaOrchestrator("希望应收金额列表页导出 Excel", "应收金额导出 Excel");
   assert.equal(similarForA.some((item) => item.ticket_no === "T-FIN-01"), false);
 
-  const similarForOrder = await finder(users.a.id, "销售订单导出 Excel", "希望销售订单列表页导出 Excel");
+  const similarForOrder = await draftViaOrchestrator("希望销售订单列表页导出 Excel", "销售订单导出 Excel");
   assert.equal(similarForOrder.some((item) => item.ticket_no === "T-PUB-01"), true);
 });
 

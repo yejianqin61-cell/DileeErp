@@ -74,10 +74,10 @@ export class BusinessQueryAgentController {
     await this.requireSession(sessionId, principal.user.id);
     const runs = await this.state.listRuns(sessionId, principal.user.id);
     const visible = runs.filter((run) => isReadableAt(principal, run));
-    const draftEvents = await this.state.listTicketDraftEvents(runs.map((run) => run.id));
+    const draftEvents = await this.state.listTicketDraftEvents(visible.map((run) => run.id));
     const draftByRunId = new Map<string, (typeof draftEvents)[number]>();
     let latestDraftRunCreatedAt: number | null = null;
-    const runCreatedAtById = new Map(runs.map((run) => [run.id, run.createdAt.getTime()]));
+    const runCreatedAtById = new Map(visible.map((run) => [run.id, run.createdAt.getTime()]));
     for (const event of draftEvents) {
       draftByRunId.set(event.runId, event);
       const createdAt = runCreatedAtById.get(event.runId) ?? 0;

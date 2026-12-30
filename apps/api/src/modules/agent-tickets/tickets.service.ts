@@ -13,6 +13,7 @@ import { Prisma } from "@prisma/client";
 import { AttachmentsService } from "../../platform/attachments/attachments.service";
 import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
+import { resolveAccessLevel } from "../../platform/authorization/agent-access-level";
 import { PrismaService } from "../../platform/database/prisma.service";
 import { resolveDisplayStatus } from "./display-status";
 import { formatTicketBrief, normalizePagePath } from "./ticket-intake-utils";
@@ -540,13 +541,14 @@ export class TicketsService {
 
   async createTicketFromDraft(user: CurrentUser, dto: CreateTicketFromDraftDto) {
     this.assertEnabled();
-    await this.readActiveRoleKeys(user.id);
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const accessLevel = resolveAccessLevel(roleKeys);
 
     const run = await this.prisma.agentRun.findFirst({
       where: { id: dto.run_id, userId: user.id },
-      select: { id: true, sessionId: true, createdAt: true },
+      select: { id: true, sessionId: true, createdAt: true, accessLevel: true },
     });
-    if (!run) {
+    if (!run || (run.accessLevel === "full" && accessLevel !== "full")) {
       throw new NotFoundException({ code: "DRAFT_NOT_FOUND", message: "草稿不存在" });
     }
     const draftEvent = await this.prisma.agentRunEvent.findFirst({
@@ -562,32 +564,49 @@ export class TicketsService {
     const existing = await this.findExistingFromDraft(user.id, clientRequestId);
     if (existing) return existing;
 
-    const newerRuns = dto.context_run_ids !== undefined
-      ? dto.context_run_ids.length === 0
-        ? []
-        : await this.prisma.agentRun.findMany({
-            where: {
-              sessionId: run.sessionId,
-              userId: user.id,
-              id: { in: dto.context_run_ids, not: run.id },
-              createdAt: { gt: run.createdAt },
-            },
-            select: { id: true },
-          })
-      : await this.prisma.agentRun.findMany({
-          where: {
-            sessionId: run.sessionId,
-            userId: user.id,
-            id: { not: run.id },
-            createdAt: { gt: run.createdAt },
-          },
-          select: { id: true },
-        });
-    if (newerRuns.length > 0) {
+    let newerRunIds: string[];
+    if (dto.context_run_ids !== undefined) {
+      const uniqueContextIds = [...new Set(dto.context_run_ids)];
+      if (uniqueContextIds.length === 0 || !uniqueContextIds.includes(run.id)) {
+        throw new BadRequestException({ code: "CONTEXT_INVALID", message: "上下文轮次无效" });
+      }
+      const contextRuns = await this.prisma.agentRun.findMany({
+        where: {
+          sessionId: run.sessionId,
+          userId: user.id,
+          id: { in: uniqueContextIds },
+        },
+        select: { id: true, createdAt: true, accessLevel: true },
+      });
+      if (contextRuns.length !== uniqueContextIds.length) {
+        throw new BadRequestException({ code: "CONTEXT_INVALID", message: "上下文轮次无效" });
+      }
+      newerRunIds = contextRuns
+        .filter(
+          (item) =>
+            item.id !== run.id &&
+            item.createdAt > run.createdAt &&
+            (accessLevel === "full" || item.accessLevel !== "full"),
+        )
+        .map((item) => item.id);
+    } else {
+      const newerRuns = await this.prisma.agentRun.findMany({
+        where: {
+          sessionId: run.sessionId,
+          userId: user.id,
+          id: { not: run.id },
+          createdAt: { gt: run.createdAt },
+          ...(accessLevel === "full" ? {} : { accessLevel: { not: "full" } }),
+        },
+        select: { id: true },
+      });
+      newerRunIds = newerRuns.map((item) => item.id);
+    }
+    if (newerRunIds.length > 0) {
       const newerDraft = await this.prisma.agentRunEvent.findFirst({
         where: {
           type: "ticket_draft",
-          runId: { in: newerRuns.map((item) => item.id) },
+          runId: { in: newerRunIds },
         },
         select: { id: true },
       });
@@ -599,16 +618,32 @@ export class TicketsService {
       }
     }
 
+    const title = dto.title.trim();
+    const goal = dto.goal.trim();
+    if (!title) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "标题不能为空" });
+    }
+    if (!goal) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "目标不能为空" });
+    }
+    if (dto.acceptance.some((item) => item.trim().length === 0)) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "验收方法不能为空" });
+    }
+    if (dto.open_questions?.some((item) => item.trim().length === 0)) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "待确认事项不能为空" });
+    }
+
     const payload = asRecord(draftEvent.payload);
     const originalText = typeof payload?.original_text === "string" ? payload.original_text : "";
-    const title = dto.title.trim();
     const pagePath = normalizePagePath(dto.page_path);
     const brief = formatTicketBrief({
-      goal: dto.goal,
+      goal,
       acceptance: dto.acceptance,
       open_questions: dto.open_questions,
     });
-    const financeRelated = dto.finance_related !== undefined ? dto.finance_related : payload?.finance_related === true;
+    const draftFinanceRelated = payload?.finance_related === true;
+    const financeRelated = dto.finance_related !== undefined ? dto.finance_related : draftFinanceRelated;
+    const financeDowngraded = draftFinanceRelated && dto.finance_related === false;
     const visibility = resolveTicketVisibility({
       financeRelated,
       module: dto.module,
@@ -679,6 +714,7 @@ export class TicketsService {
             visibility,
             module: dto.module ?? null,
             attachment_count: ownedAttachments.length,
+            ...(financeDowngraded ? { finance_downgraded: true } : {}),
           },
           tx,
         );

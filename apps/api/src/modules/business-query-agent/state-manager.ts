@@ -150,6 +150,14 @@ export class AgentStateManager {
     });
   }
 
+  async listTicketIntakeEvents(runIds: readonly string[]) {
+    if (runIds.length === 0) return [];
+    return this.prisma.agentRunEvent.findMany({
+      where: { runId: { in: [...runIds] }, type: { in: ["ticket_ask", "ticket_draft"] } },
+      orderBy: { seq: "asc" },
+    });
+  }
+
   /**
    * 取消本人的 run。查不到（他人/不存在）返回 null；已是终态返回原状态（无害空操作）；
    * 与「正常完成」竞争时条件更新失败抛 AgentStateTransitionError，由控制器转成当前状态。
