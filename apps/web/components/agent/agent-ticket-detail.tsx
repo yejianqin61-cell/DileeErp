@@ -220,6 +220,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [editDirty, setEditDirty] = useState<EditDirtyState>(EMPTY_EDIT_DIRTY);
   const [editCanEdit, setEditCanEdit] = useState(true);
   const [editNeedsReload, setEditNeedsReload] = useState(false);
+  const [editReloading, setEditReloading] = useState(false);
 
   const mountedRef = useRef(true);
   const ticketIdRef = useRef(ticketId);
@@ -234,6 +235,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const acceptLockRef = useRef(false);
   const actionLockRef = useRef(false);
   const editLockRef = useRef(false);
+  const editReloadLockRef = useRef(false);
   const editOpenRef = useRef(false);
   const editInitialRef = useRef<EditInitialState | null>(null);
   const editDirtyRef = useRef<EditDirtyState>(EMPTY_EDIT_DIRTY);
@@ -263,6 +265,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     editInitialRef.current = null;
     editDirtyRef.current = EMPTY_EDIT_DIRTY;
     editNeedsReloadRef.current = false;
+    editReloadLockRef.current = false;
     setEditOpen(false);
     setEditInitial(null);
     setEditTitle("");
@@ -276,6 +279,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setEditDirty(EMPTY_EDIT_DIRTY);
     setEditCanEdit(true);
     setEditNeedsReload(false);
+    setEditReloading(false);
   }, []);
 
   const handleAccessLost = useCallback(() => {
@@ -571,6 +575,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     acceptLockRef.current = false;
     actionLockRef.current = false;
     editLockRef.current = false;
+    editReloadLockRef.current = false;
 
     setDetail(null);
     setLoading(true);
@@ -933,6 +938,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     editDirtyRef.current = EMPTY_EDIT_DIRTY;
     editOpenRef.current = true;
     editNeedsReloadRef.current = false;
+    editReloadLockRef.current = false;
     setEditInitial(initial);
     setEditTitle(detail.title);
     setEditModule(detail.module ?? "");
@@ -944,6 +950,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setEditDirty(EMPTY_EDIT_DIRTY);
     setEditCanEdit(true);
     setEditNeedsReload(false);
+    setEditReloading(false);
     setEditOpen(true);
   }
 
@@ -1058,6 +1065,67 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       endWrite();
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setEditSaving(false);
+      }
+    }
+  }
+
+  async function handleEditReload() {
+    if (editReloadLockRef.current || !editOpenRef.current || !editNeedsReloadRef.current) return;
+    const targetTicketId = ticketId;
+    editReloadLockRef.current = true;
+    setEditReloading(true);
+    const seq = ++detailSeqRef.current;
+    abortDetailLoads();
+    const controller = new AbortController();
+    inFlightGetsRef.current.add(controller);
+    try {
+      const latestResp = await apiRequest<TicketDetail>(
+        `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
+        { method: "GET", signal: controller.signal },
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        ticketIdRef.current !== targetTicketId ||
+        seq !== detailSeqRef.current
+      ) {
+        return;
+      }
+      const latest = normalizeTicketDetail(latestResp.data);
+      setDetail(latest);
+      editNeedsReloadRef.current = false;
+      setEditNeedsReload(false);
+      setEditError("");
+      applyLatestToEdit(latest, "conflict");
+    } catch (refreshErr) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        ticketIdRef.current !== targetTicketId ||
+        seq !== detailSeqRef.current
+      ) {
+        return;
+      }
+      const isAccessLost =
+        refreshErr instanceof ApiClientError &&
+        (refreshErr.status === 403 ||
+          refreshErr.status === 404 ||
+          refreshErr.code === "FORBIDDEN" ||
+          refreshErr.code === "TICKET_NOT_FOUND");
+      if (isAccessLost) {
+        handleAccessLost();
+        return;
+      }
+      editNeedsReloadRef.current = true;
+      setEditNeedsReload(true);
+      setEditError("暂时取不到最新内容，请稍后重试");
+    } finally {
+      inFlightGetsRef.current.delete(controller);
+      if (ticketIdRef.current === targetTicketId) {
+        editReloadLockRef.current = false;
+      }
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setEditReloading(false);
       }
     }
   }
@@ -1579,9 +1647,23 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
               )}
 
               {editError && (
-                <p className={styles.errorText} role="alert" data-testid="ticket-edit-error">
-                  {editError}
-                </p>
+                <div className={styles.buttonRow}>
+                  <p className={styles.errorText} role="alert" data-testid="ticket-edit-error">
+                    {editError}
+                  </p>
+                  {editNeedsReload && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={editReloading}
+                      onClick={() => void handleEditReload()}
+                      data-testid="ticket-edit-reload"
+                    >
+                      {editReloading ? "获取中..." : "重新获取"}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           )}

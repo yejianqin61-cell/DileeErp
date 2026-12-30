@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -490,5 +490,170 @@ describe("工单编辑弹窗对抗补充", () => {
     expect(await screen.findByText("你已无法查看这张工单")).toBeVisible();
     expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull();
     expect(screen.queryByText("工单A原话")).toBeNull();
+  });
+
+  it("409 后取最新内容失败时点击重新获取：进行中禁用且连点只发 1 次请求，成功后清除提示并恢复保存", async () => {
+    let getCount = 0;
+    let resolveReload!: (value: Response) => void;
+    const reloadPromise = new Promise<Response>((resolve) => {
+      resolveReload = resolve;
+    });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        if (getCount === 2) {
+          return HttpResponse.error();
+        }
+        return reloadPromise;
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "已被修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "我的输入内容");
+    await user.click(screen.getByTestId("ticket-edit-save"));
+
+    expect(await screen.findByTestId("ticket-edit-error")).toHaveTextContent("暂时取不到最新内容，请稍后重试");
+    expect(screen.getByTestId("ticket-edit-save")).toBeDisabled();
+    const reloadBtn = screen.getByTestId("ticket-edit-reload");
+    expect(reloadBtn).toHaveTextContent("重新获取");
+    expect(reloadBtn).toBeEnabled();
+
+    fireEvent.click(reloadBtn);
+    fireEvent.click(reloadBtn);
+
+    await waitFor(() => expect(reloadBtn).toBeDisabled());
+    expect(getCount).toBe(3);
+
+    await act(async () => {
+      resolveReload(
+        HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "别人改的标题", brief: "别人改的整理稿" }),
+          meta: {},
+        }),
+      );
+    });
+
+    await waitFor(() => expect(screen.getByTestId("ticket-edit-save")).toBeEnabled());
+    expect(screen.queryByTestId("ticket-edit-error")).toBeNull();
+    expect(screen.queryByTestId("ticket-edit-reload")).toBeNull();
+    expect(screen.getByTestId("ticket-edit-conflict")).toHaveTextContent("别人改的标题");
+    expect(screen.getByTestId("ticket-edit-title")).toHaveValue("我的输入内容");
+    expect(screen.getByTestId("ticket-edit-brief")).toHaveValue("别人改的整理稿");
+  });
+
+  it("409 后点击重新获取仍失败时保留错误提示与按钮并继续禁用保存", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        return HttpResponse.error();
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "已被修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "我的输入内容");
+    await user.click(screen.getByTestId("ticket-edit-save"));
+
+    expect(await screen.findByTestId("ticket-edit-error")).toHaveTextContent("暂时取不到最新内容，请稍后重试");
+    await user.click(screen.getByTestId("ticket-edit-reload"));
+
+    await waitFor(() => expect(getCount).toBe(3));
+    expect(screen.getByTestId("ticket-edit-error")).toHaveTextContent("暂时取不到最新内容，请稍后重试");
+    expect(screen.getByTestId("ticket-edit-reload")).toBeEnabled();
+    expect(screen.getByTestId("ticket-edit-save")).toBeDisabled();
+  });
+
+  it("409 后点击重新获取返回 403 或 404 时走失去权限处理", async () => {
+    for (const status of [403, 404] as const) {
+      let getCount = 0;
+      server.use(
+        http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+          getCount += 1;
+          if (getCount === 1) {
+            return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+          }
+          if (getCount === 2) {
+            return HttpResponse.error();
+          }
+          return HttpResponse.json(
+            {
+              error: {
+                code: status === 403 ? "FORBIDDEN" : "TICKET_NOT_FOUND",
+                message: status === 403 ? "无权查看" : "工单不存在",
+              },
+            },
+            { status },
+          );
+        }),
+        http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+          HttpResponse.json(
+            { error: { code: "TICKET_CHANGED", message: "已被修改" } },
+            { status: 409 },
+          ),
+        ),
+      );
+
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <SessionContext.Provider value={profile}>
+          <AgentTicketDetailPage />
+        </SessionContext.Provider>,
+      );
+
+      await screen.findByText("T-0088");
+      await user.click(screen.getByTestId("ticket-edit-button"));
+      const titleInput = screen.getByTestId("ticket-edit-title");
+      await user.clear(titleInput);
+      await user.type(titleInput, "我的输入内容");
+      await user.click(screen.getByTestId("ticket-edit-save"));
+
+      expect(await screen.findByTestId("ticket-edit-error")).toHaveTextContent("暂时取不到最新内容，请稍后重试");
+      await user.click(screen.getByTestId("ticket-edit-reload"));
+
+      expect(await screen.findByText("你已无法查看这张工单")).toBeVisible();
+      expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull();
+      expect(screen.queryByText("工单A原话")).toBeNull();
+      unmount();
+      server.resetHandlers();
+    }
   });
 });
