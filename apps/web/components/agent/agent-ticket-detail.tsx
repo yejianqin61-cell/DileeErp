@@ -26,9 +26,11 @@ import {
   type TicketRevertPreviewData,
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
-import { apiRequest } from "../../lib/api-client";
+import { apiPost, apiRequest } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
+import { canVisitPath } from "../../lib/surface-permission";
+import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { ErrorState, LoadingState } from "../feedback/states";
 import {
   Dialog,
@@ -81,6 +83,8 @@ function readNoticeText(data: Record<string, unknown> | null): string {
 
 export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const session = useContext(SessionContext);
+  const ticketSummaryCtx = useTicketSummary();
+  const canVisitAgent = session ? canVisitPath(session.surface_sections, "/agent") : false;
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -114,8 +118,11 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const acceptLockRef = useRef(false);
   const actionLockRef = useRef(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markedReadTicketIdRef = useRef<string | null>(null);
+  const ticketSummaryCtxRef = useRef(ticketSummaryCtx);
 
   ticketIdRef.current = ticketId;
+  ticketSummaryCtxRef.current = ticketSummaryCtx;
 
   const loadDetail = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
     const targetTicketId = ticketId;
@@ -138,6 +145,16 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       }
       setDetail(normalizeTicketDetail(response.data));
       setError("");
+      if (!opts?.silent && canVisitAgent && markedReadTicketIdRef.current !== targetTicketId) {
+        markedReadTicketIdRef.current = targetTicketId;
+        void apiPost("/notifications/read", { ticket_id: targetTicketId })
+          .then(() => {
+            if (mountedRef.current) {
+              void ticketSummaryCtxRef.current?.refresh();
+            }
+          })
+          .catch(() => {});
+      }
       return true;
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
@@ -152,7 +169,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         setLoading(false);
       }
     }
-  }, [ticketId]);
+  }, [ticketId, canVisitAgent]);
 
   async function handleIdempotencyConflict(
     action: string,
@@ -180,6 +197,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       if (!mountedRef.current) return;
       if (typeof document !== "undefined" && document.hidden) return;
       void loadDetail({ silent: true });
+      void ticketSummaryCtxRef.current?.refresh();
     }, SSE_COALESCE_MS);
   }, [loadDetail]);
 

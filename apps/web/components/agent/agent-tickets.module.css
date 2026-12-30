@@ -619,6 +619,126 @@
   padding-top: 4px;
 }
 
+.notifButton {
+  gap: 6px;
+}
+
+.notifBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.notifSheet {
+  width: min(420px, 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.notifToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.notifBody {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.notifList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notifItem {
+  margin: 0;
+}
+
+.notifLink {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.notifLink:hover {
+  background: var(--surface-muted);
+}
+
+.notifLink:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.notifLinkUnread {
+  border-color: #bfd1ea;
+  background: #f2f6fc;
+}
+
+.notifMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notifKind {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.notifUnreadTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid #bfd1ea;
+  background: var(--surface);
+  color: var(--info);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.notifTitleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.notifTitle {
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
 @media (max-width: 720px) {
   .page {
     padding: 12px 12px max(24px, env(safe-area-inset-bottom));

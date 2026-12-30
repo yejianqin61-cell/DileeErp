@@ -21,10 +21,12 @@ import { followTicketsStream } from "../../lib/agent-tickets-stream";
 import { apiGet } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
+import { canVisitPath } from "../../lib/surface-permission";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { EmptyState, ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { TicketNotificationsPanel } from "./ticket-notifications-panel";
 import { TicketStatusBadge } from "./ticket-status-badge";
 import styles from "./agent-tickets.module.css";
 
@@ -47,7 +49,9 @@ export function AgentTicketsList() {
   const session = useContext(SessionContext);
   const ticketSummaryCtx = useTicketSummary();
   const summary = ticketSummaryCtx?.summary ?? null;
+  const canVisitAgent = session ? canVisitPath(session.surface_sections, "/agent") : false;
   const [scope, setScope] = useState<TicketScope>("action_required");
+  const [notificationsRefreshSeq, setNotificationsRefreshSeq] = useState(0);
   const [statusFilter, setStatusFilter] = useState("");
   const [moduleFilter, setModuleFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");
@@ -266,6 +270,7 @@ export function AgentTicketsList() {
       if (typeof document !== "undefined" && document.hidden) return;
       void runSilentRefresh();
       void loadSummary();
+      setNotificationsRefreshSeq((prev) => prev + 1);
     }, SSE_COALESCE_MS);
   }, [runSilentRefresh, loadSummary]);
 
@@ -313,6 +318,7 @@ export function AgentTicketsList() {
       }
       void runSilentRefresh();
       void loadSummary();
+      setNotificationsRefreshSeq((prev) => prev + 1);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
@@ -352,6 +358,12 @@ export function AgentTicketsList() {
             <span>返回对话</span>
           </Link>
           <h1 className={styles.title}>工单</h1>
+          <TicketNotificationsPanel
+            unreadCount={summary?.unread ?? 0}
+            canLoad={canVisitAgent}
+            refreshSignal={notificationsRefreshSeq}
+            onAfterRead={loadSummary}
+          />
           {summary && (
             <span className={styles.subtitle}>
               {summary.worker.online ? "执行服务在线" : "执行服务离线"}

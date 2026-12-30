@@ -59,6 +59,51 @@ export type TicketSummary = {
   can_create: boolean;
 };
 
+export type TicketNotificationItem = {
+  id: string;
+  ticket_id: string;
+  ticket_no: string | null;
+  title: string;
+  redacted: boolean;
+  kind: string;
+  display_status: string;
+  read_at: string | null;
+  created_at: string;
+};
+
+export type TicketNotificationsResponse = {
+  items: TicketNotificationItem[];
+};
+
+export const NOTIFICATION_KIND_LABELS: Record<string, string> = {
+  needs_info: "需要你补充",
+  stalled: "处理时间较长，请决定继续或终止",
+  awaiting_acceptance: "已上线，请验收",
+  failed: "未成功",
+  not_live: "未上线",
+};
+
+export function formatNotificationKind(kind: string | null | undefined): string {
+  if (!kind) return "有新动态";
+  return NOTIFICATION_KIND_LABELS[kind] ?? "有新动态";
+}
+
+export function normalizeNotificationsResponse(
+  raw: { items?: Array<Partial<TicketNotificationItem>> | null } | null | undefined,
+): TicketNotificationItem[] {
+  return asArray<Partial<TicketNotificationItem>>(raw?.items).map((item) => ({
+    id: asString(item?.id),
+    ticket_id: asString(item?.ticket_id),
+    ticket_no: asNullableString(item?.ticket_no),
+    title: asString(item?.title),
+    redacted: Boolean(item?.redacted),
+    kind: asString(item?.kind),
+    display_status: asString(item?.display_status, "unknown"),
+    read_at: asNullableString(item?.read_at),
+    created_at: asString(item?.created_at),
+  }));
+}
+
 export type TicketListItem = {
   id: string;
   ticket_no: string | null;
