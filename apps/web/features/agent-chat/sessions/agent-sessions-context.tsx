@@ -35,6 +35,7 @@ export type AgentSessionsContextValue = {
   busy: boolean;
   reload: () => Promise<void>;
   upsertSession: (session: AgentSessionSummary) => void;
+  touchSession: (sessionId: string, updatedAt?: string) => void;
   patchSessionTitle: (sessionId: string, title: string) => void;
   renameSession: (sessionId: string, title: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
@@ -75,9 +76,26 @@ export function groupSessionsByBeijingDay(
   return result;
 }
 
+let activeUserId: string | null | undefined = undefined;
+let userGeneration = 0;
+
+export function syncActiveUser(userId: string | null): number {
+  if (activeUserId !== userId) {
+    activeUserId = userId;
+    userGeneration += 1;
+  }
+  return userGeneration;
+}
+
+export function getUserGeneration(): number {
+  return userGeneration;
+}
+
 export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   const profile = useSessionProfile();
-  const userKey = profile?.id ?? "__anon__";
+  const userId = profile?.id ?? null;
+  syncActiveUser(userId);
+  const userKey = userId ?? "__anon__";
   return <AgentSessionsProviderInner key={userKey}>{children}</AgentSessionsProviderInner>;
 }
 
@@ -147,6 +165,15 @@ function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const touchSession = useCallback((sessionId: string, updatedAt = new Date().toISOString()) => {
+    if (!aliveRef.current) return;
+    setAllSessions((prev) => {
+      const existing = prev.find((item) => item.session_id === sessionId);
+      if (!existing) return prev;
+      return [{ ...existing, updated_at: updatedAt }, ...prev.filter((item) => item.session_id !== sessionId)];
+    });
+  }, []);
+
   const patchSessionTitle = useCallback((sessionId: string, title: string) => {
     if (!aliveRef.current) return;
     setAllSessions((prev) => prev.map((item) => (
@@ -206,6 +233,7 @@ function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
     busy,
     reload,
     upsertSession,
+    touchSession,
     patchSessionTitle,
     renameSession,
     deleteSession,
@@ -226,6 +254,7 @@ function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
     busy,
     reload,
     upsertSession,
+    touchSession,
     patchSessionTitle,
     renameSession,
     deleteSession,

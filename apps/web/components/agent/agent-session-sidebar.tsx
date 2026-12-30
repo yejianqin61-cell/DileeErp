@@ -295,9 +295,7 @@ export function AgentSessionSidebar() {
                           <DialogPrimitive.Portal>
                             <DialogPrimitive.Content
                               ref={menuContentRef}
-                              role="menu"
-                              aria-label={t("sessionActions")}
-                              aria-describedby={deleteDisabled ? `busy-delete-hint-${session.session_id}` : undefined}
+                              aria-describedby={undefined}
                               className={cn("agent-sidebar-menu", themeStyles.root)}
                               data-agent-theme={theme}
                               data-testid="agent-sidebar-menu"
@@ -323,38 +321,45 @@ export function AgentSessionSidebar() {
                                 setMenuOpenId(null);
                               }}
                             >
-                              <DialogPrimitive.Title className="sr-only">{t("sessionActions")}</DialogPrimitive.Title>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="agent-sidebar-menu-item"
-                                onClick={() => {
-                                  menuActionChosenRef.current = true;
-                                  setMenuOpenId(null);
-                                  setEditing({ sessionId: session.session_id, title: label });
-                                }}
+                              <DialogPrimitive.Title id={`session-menu-title-${session.session_id}`} className="sr-only">{t("sessionActions")}</DialogPrimitive.Title>
+                              <div
+                                role="menu"
+                                className="agent-sidebar-menu-list"
+                                aria-labelledby={`session-menu-title-${session.session_id}`}
+                                aria-describedby={deleteDisabled ? `busy-delete-hint-${session.session_id}` : undefined}
                               >
-                                <Pencil size={13} strokeWidth={1.6} aria-hidden="true" />
-                                <span>{t("rename")}</span>
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="agent-sidebar-menu-item agent-sidebar-menu-item-danger"
-                                disabled={deleteDisabled}
-                                aria-disabled={deleteDisabled ? "true" : undefined}
-                                title={deleteDisabled ? t("busyDeleteCurrentHint") : undefined}
-                                onClick={() => {
-                                  if (deleteDisabled) return;
-                                  menuActionChosenRef.current = true;
-                                  pendingDeleteReturnFocusRef.current = session.session_id;
-                                  setMenuOpenId(null);
-                                  setRemoving(session.session_id);
-                                }}
-                              >
-                                <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
-                                <span>{t("remove")}</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="agent-sidebar-menu-item"
+                                  onClick={() => {
+                                    menuActionChosenRef.current = true;
+                                    setMenuOpenId(null);
+                                    setEditing({ sessionId: session.session_id, title: label });
+                                  }}
+                                >
+                                  <Pencil size={13} strokeWidth={1.6} aria-hidden="true" />
+                                  <span>{t("rename")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="agent-sidebar-menu-item agent-sidebar-menu-item-danger"
+                                  disabled={deleteDisabled}
+                                  aria-disabled={deleteDisabled ? "true" : undefined}
+                                  title={deleteDisabled ? t("busyDeleteCurrentHint") : undefined}
+                                  onClick={() => {
+                                    if (deleteDisabled) return;
+                                    menuActionChosenRef.current = true;
+                                    pendingDeleteReturnFocusRef.current = session.session_id;
+                                    setMenuOpenId(null);
+                                    setRemoving(session.session_id);
+                                  }}
+                                >
+                                  <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
+                                  <span>{t("remove")}</span>
+                                </button>
+                              </div>
                               {deleteDisabled && (
                                 <p
                                   id={`busy-delete-hint-${session.session_id}`}

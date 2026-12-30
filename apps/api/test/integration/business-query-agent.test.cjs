@@ -183,6 +183,41 @@ test("firstQuestionsBySession 真实库：10 个会话各 20 条仅返回 10 行
   }
 });
 
+test("firstQuestionsBySession 跳过 JS trim 定义的全部 Unicode 空白字符", async () => {
+  const state = new AgentStateManager(prisma);
+  const ownerId = randomUUID();
+  const wsChars = [
+    "\ufeff",
+    "\u1680",
+    "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005",
+    "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+    "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+    "\u00a0", " \t\n\r\v\f",
+  ];
+  const sessionIds = wsChars.map(() => randomUUID());
+  try {
+    for (let i = 0; i < wsChars.length; i += 1) {
+      const sid = sessionIds[i];
+      await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, sid, ownerId);
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+           ($6::uuid, $2::uuid, $3::uuid, $7, $8, 'operational', 'completed', '2026-12-30T02:00:00Z', now())`,
+        randomUUID(), sid, ownerId, `${context.prefix}-ws-${i}-a`, wsChars[i],
+        randomUUID(), `${context.prefix}-ws-${i}-b`, `真问题-${i}`,
+      );
+    }
+    const map = await state.firstQuestionsBySession(ownerId, sessionIds);
+    for (let i = 0; i < wsChars.length; i += 1) {
+      assert.equal(map.get(sessionIds[i]), `真问题-${i}`, `char U+${wsChars[i].charCodeAt(0).toString(16)} should be treated as blank`);
+    }
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id = $1::uuid`, ownerId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id = $1::uuid`, ownerId);
+  }
+});
+
 test.after(async () => {
   await cleanup(async () => {
     // schema 不建外键/关联，嵌套过滤用不了：按 user_id 两步删。

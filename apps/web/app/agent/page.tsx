@@ -9,7 +9,7 @@ import { ErrorState, LoadingState } from "../../components/feedback/states";
 import { EMPTY_BRANCHES, addBranch, ancestryOf, isBranchState, parentOf, revealing, selectVersion, versionsOf, visiblePath, type BranchState } from "../../features/agent-chat/chat/branches";
 import { browserSessionStore, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
 import { translatorFor } from "../../features/agent-chat/i18n";
-import { useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
+import { getUserGeneration, syncActiveUser, useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
 import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { cacheAccessLevel, clearCachedSession, readCachedSession, writeCachedSession } from "../../lib/agent-cache";
@@ -97,6 +97,7 @@ function AgentPageInner() {
   const [submittedTickets, setSubmittedTickets] = useState<Record<string, TicketDraftTicketInfo>>({});
   const [ticketUpdates, setTicketUpdates] = useState<Record<string, { ticket_no: string | null; display_status: string }>>({});
   const userId = profile?.id ?? null;
+  syncActiveUser(userId);
   const level = cacheAccessLevel(profile?.role_keys ?? []);
   const cache = useMemo(() => {
     const store = userId ? openAgentCacheStore() : null;
@@ -390,47 +391,54 @@ function AgentPageInner() {
     setScrollSignal((value) => value + 1);
     let activeSessionId = sessionId;
     const submitEpoch = epoch.current;
+    const submitUserGen = getUserGeneration();
+    const sameUser = () => getUserGeneration() === submitUserGen;
+    const canUpdateUi = () => aliveRef.current && sameUser() && submitEpoch === epoch.current;
     try {
       if (!activeSessionId) {
         activeSessionId = (await apiPost<{ session_id: string }>("/business-query/sessions")).data.session_id;
-        if (!aliveRef.current || submitEpoch !== epoch.current) return;
-        setSessionId(activeSessionId);
+        if (!sameUser()) return;
+        if (canUpdateUi()) setSessionId(activeSessionId);
       }
+      if (!sameUser()) return;
       const created = (await apiPost<{ run_id: string; state: string }>(`/business-query/sessions/${encodeURIComponent(activeSessionId)}/runs`, {
         question,
         client_message_id: createClientMessageId(),
         context_run_ids: context,
       })).data;
-      if (!aliveRef.current || submitEpoch !== epoch.current) return;
-      if (sessionsCtx && !sessionId) {
-        const nowIso = new Date().toISOString();
-        const collapsed = truncateSessionTitle(question);
-        sessionsCtx.upsertSession({
-          session_id: activeSessionId,
-          title: null,
-          display_title: collapsed || null,
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
+      if (!sameUser()) return;
+      const nowIso = new Date().toISOString();
+      if (sessionsCtx) {
+        if (!sessionId) {
+          const collapsed = truncateSessionTitle(question);
+          sessionsCtx.upsertSession({
+            session_id: activeSessionId,
+            title: null,
+            display_title: collapsed || null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        } else {
+          sessionsCtx.touchSession(activeSessionId, nowIso);
+        }
       }
+      if (fromInput && drafts) void saveDraft(drafts, sessionId, "");
+      if (!canUpdateUi()) return;
       keepBranches(activeSessionId, addBranch(branches, created.run_id, parent));
       dispatch({ type: "RUN_CREATED", runId: created.run_id });
-      if (fromInput) keepDraft(sessionId, "");
       followStream(created.run_id, 0);
     } catch (cause) {
-      if (!aliveRef.current || submitEpoch !== epoch.current) return;
-      if (!resend) {
-        setInput(question);
-        if (activeSessionId !== sessionId) keepDraft(sessionId, "");
-        keepDraft(activeSessionId, question);
-      }
+      if (!sameUser()) return;
+      if (!resend && drafts) void saveDraft(drafts, sessionId, question);
+      if (!canUpdateUi()) return;
+      if (!resend) setInput(question);
       dispatch({ type: "RESET" });
       const message = cause instanceof ApiClientError ? cause.message : cause instanceof Error ? cause.message : translate.current("submitFailed");
       setNotice({ message, action: "submit", resend });
     } finally {
       submitLock.current = false;
     }
-  }, [branches, followStream, history, input, keepBranches, keepDraft, sessionId, sessionsCtx, state, syncing]);
+  }, [branches, drafts, followStream, history, input, keepBranches, sessionId, sessionsCtx, state, syncing]);
 
   const submitRef = useRef(submit);
   useEffect(() => { submitRef.current = submit; }, [submit]);
