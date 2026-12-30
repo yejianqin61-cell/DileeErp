@@ -12,6 +12,15 @@ import {
   summarize,
   type RouteDecision,
 } from './coordinator-cards.ts'
+import {
+  CANCELLED_SUMMARY,
+  executeWorkerCommand,
+  formatTurnText,
+  type CommandOutcome,
+  type CommandRejectCode,
+  type WorkerCommand,
+  type WorkerCommandType,
+} from './coordinator-commands.ts'
 import { executeDeployBatch, type DeployTrigger } from './coordinator-deploy.ts'
 import {
   combineAppendTurnsText,
@@ -74,7 +83,16 @@ import {
 import { TicketStore, parseTicketNo, type StoredTicket } from './ticket-store.ts'
 
 export { decideRoute, resultCard, summarize }
-export type { CpuSampler, RouteDecision, StartupRecoveryResult, WatchdogConfig }
+export type {
+  CommandOutcome,
+  CommandRejectCode,
+  CpuSampler,
+  RouteDecision,
+  StartupRecoveryResult,
+  WatchdogConfig,
+  WorkerCommand,
+  WorkerCommandType,
+}
 
 export interface CoordinatorOptions {
   store: TicketStore
@@ -152,8 +170,10 @@ export class Coordinator {
   private cardChain: Promise<void> = Promise.resolve()
   private readonly pendingNotifications = new Set<Promise<void>>()
   private activeRun: ActiveRun | null = null
+  private activeTicketId: string | null = null
   /** 已排入单车道队列、尚未进入 runTicket 执行的工单 id 集合（用于合并同单连续多次追加）。 */
   private readonly pendingTicketIds = new Set<string>()
+  private readonly pendingDeployTicketIds = new Set<string>()
   /** 由 start_run 显式触发重跑的工单 id 集合。 */
   private readonly rerunTicketIds = new Set<string>()
 
@@ -221,6 +241,44 @@ export class Coordinator {
         .all()
         .find((ticket) => ticket.turns.some((turn) => turn.messageId === messageId)) ?? null
     )
+  }
+
+  async executeCommand(command: WorkerCommand): Promise<CommandOutcome> {
+    try {
+      return await executeWorkerCommand(command, {
+        store: this.opts.store,
+        transport: this.opts.transport,
+        workspace: this.opts.workspace,
+        deployConfig: this.opts.deployConfig,
+        stamp: () => this.stamp(),
+        log: this.opts.log,
+        pendingAhead: () => this.pendingAhead(),
+        enqueue: (ticket) => this.enqueue(ticket),
+        isQueuedOrActive: (ticketId) =>
+          this.pendingTicketIds.has(ticketId) ||
+          this.activeTicketId === ticketId ||
+          this.activeRun?.ticketId === ticketId,
+        markRerun: (ticketId) => {
+          this.rerunTicketIds.add(ticketId)
+        },
+        enqueueDeploy: (ticket) =>
+          this.enqueueDeploy({
+            kind: 'auto',
+            chatId: ticket.chatId,
+            ticketNo: ticket.no,
+            messageId: ticket.turns[0]?.messageId ?? null,
+            ticketId: ticket.id,
+          }),
+        isDeployQueuedOrActive: (ticketId) => this.pendingDeployTicketIds.has(ticketId),
+        activeRun: () => this.activeRun,
+        watchdogDeps: () => this.watchdogDeps(),
+        reply: (messageId, text) => this.reply(messageId, text),
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.opts.log(`[coord] executeCommand failed type=${command.type}: ${message}`)
+      return { status: 'rejected', code: 'INTERNAL_ERROR', message }
+    }
   }
 
   async handle(message: IncomingMessage): Promise<HandleOutcome> {
@@ -464,21 +522,23 @@ export class Coordinator {
       return { outcome: 'duplicate', ticketNo: latestTarget.no, state: latestTarget.state }
     }
 
-    if (latestTarget.consumedTurns === undefined) {
-      this.opts.store.setConsumedTurns(latestTarget.id, inferConsumedBeforeAppend(latestTarget), at)
-    }
-
-    let ticket = this.opts.store.appendTurn(latestTarget.id, {
-      messageId: message.messageId,
-      text: message.text,
+    const isBusy = latestTarget.state === 'building' || latestTarget.state === 'deploying'
+    const ticket = this.opts.store.applyUpdate(
+      latestTarget.id,
+      {
+        ...(latestTarget.consumedTurns === undefined
+          ? { consumedTurns: inferConsumedBeforeAppend(latestTarget) }
+          : {}),
+        appendTurn: {
+          messageId: message.messageId,
+          text: message.text,
+          at,
+          hint: action.hint ?? null,
+        },
+        ...(isBusy ? {} : { state: 'queued', deploy: null }),
+      },
       at,
-      hint: action.hint ?? null,
-    })
-    // 非活跃占用态（gated / done / failed / needs_info）追加新轮次后立即推进为 queued，
-    // 防止前序排队的 deploy 把尚未跑完追加轮的工单误判为 gated 提前上线
-    if (ticket.state !== 'building' && ticket.state !== 'deploying') {
-      ticket = this.opts.store.setState(ticket.id, 'queued', at)
-    }
+    )
 
     this.opts.log(
       `[coord] append ${ticket.no} reason=${route.kind === 'append' ? route.reason : '模型指名'} state=${ticket.state}`,
@@ -509,7 +569,7 @@ export class Coordinator {
       return { outcome: 'answered', ticketNo: ticket.no, state: ticket.state, note: 'start-run-skip' }
     }
     this.rerunTicketIds.add(ticket.id)
-    const queued = this.opts.store.setState(ticket.id, 'queued', at)
+    const queued = this.opts.store.applyUpdate(ticket.id, { state: 'queued', deploy: null }, at)
     await this.reply(ticket.cardMessageId ?? message.messageId, `${ticket.no} 重新排队开工。`)
     this.enqueue(queued)
     return { outcome: 'ran', ticketNo: ticket.no, state: 'queued' }
@@ -712,6 +772,11 @@ export class Coordinator {
   private async runTicket(ticket: StoredTicket): Promise<void> {
     const latest = this.opts.store.get(ticket.id)
     if (latest === null) return
+    if (latest.state === 'failed' && latest.result?.summary === CANCELLED_SUMMARY) {
+      this.rerunTicketIds.delete(latest.id)
+      this.opts.log(`[coord] skip cancelled ${latest.no}`)
+      return
+    }
 
     if (latest.revertOf !== undefined) {
       this.rerunTicketIds.delete(latest.id)
@@ -730,7 +795,9 @@ export class Coordinator {
     const startedAtMs = this.nowMs()
     const startedAt = new Date(startedAtMs).toISOString()
     const at = this.stamp()
-    this.opts.store.setState(latest.id, 'building', at)
+    this.activeTicketId = latest.id
+    try {
+      this.opts.store.applyUpdate(latest.id, { state: 'building', deploy: null }, at)
 
     let progress: ProgressState = INITIAL_PROGRESS
     let view: ProgressView = toView(progress, startedAtMs)
@@ -829,8 +896,8 @@ export class Coordinator {
     const activeTurns =
       unconsumedTurns.length > 0 ? unconsumedTurns : turnsSnapshot.slice(-1)
     const userTextForRun = hasPriorSession
-      ? combineAppendTurnsText(activeTurns)
-      : combineCreateTurnsText(turnsSnapshot)
+      ? combineAppendTurnsText(activeTurns.map((turn) => ({ ...turn, text: formatTurnText(turn) })))
+      : combineCreateTurnsText(turnsSnapshot.map((turn) => ({ ...turn, text: formatTurnText(turn) })))
     const lastHint =
       [...(hasPriorSession ? activeTurns : turnsSnapshot)]
         .reverse()
@@ -980,9 +1047,19 @@ export class Coordinator {
     this.opts.log(
       `[coord] done ${latest.no} outcome=${result.outcome} state=${nextState} duration=${result.durationMs}ms tools=${result.counts.toolCalls} subagents=${result.counts.subagentCalls}`,
     )
+    } finally {
+      if (this.activeTicketId === latest.id) {
+        this.activeTicketId = null
+      }
+    }
   }
 
   private enqueueDeploy(trigger: DeployTrigger): void {
+    const trackedId = trigger.kind === 'auto' ? trigger.ticketId : undefined
+    if (trackedId !== undefined) {
+      if (this.pendingDeployTicketIds.has(trackedId)) return
+      this.pendingDeployTicketIds.add(trackedId)
+    }
     this.queue = this.queue
       .then(() =>
         executeDeployBatch(trigger, {
@@ -1001,6 +1078,11 @@ export class Coordinator {
         this.opts.log(
           `[coord] deploy error: ${error instanceof Error ? error.message : String(error)}`,
         )
+      })
+      .finally(() => {
+        if (trackedId !== undefined) {
+          this.pendingDeployTicketIds.delete(trackedId)
+        }
       })
   }
 

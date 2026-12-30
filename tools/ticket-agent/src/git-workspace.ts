@@ -254,6 +254,11 @@ export class GitWorkspace {
     return result.code === 0 ? result.stdout.trim() : null
   }
 
+  async mainSha(): Promise<string | null> {
+    const result = await this.git(['rev-parse', this.mainBranch])
+    return result.code === 0 ? result.stdout.trim() : null
+  }
+
   /**
    * 把工作区残留收进 stash，返回 ref。工作区本来就干净时返回 null。
    *
