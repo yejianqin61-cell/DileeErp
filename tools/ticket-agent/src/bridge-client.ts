@@ -86,6 +86,15 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '')
 }
 
+function formatErrorMessage(raw: unknown): string | null {
+  if (typeof raw === 'string' && raw.length > 0) return raw
+  if (Array.isArray(raw)) {
+    const parts = raw.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    if (parts.length > 0) return parts.join('; ')
+  }
+  return null
+}
+
 function extractErrorInfo(body: unknown, fallback: string): { code: string | null; message: string } {
   if (typeof body !== 'object' || body === null) {
     return { code: null, message: fallback }
@@ -100,11 +109,9 @@ function extractErrorInfo(body: unknown, fallback: string): { code: string | nul
         ? nested.code
         : null
   const message =
-    typeof rec.message === 'string'
-      ? rec.message
-      : typeof nested?.message === 'string'
-        ? nested.message
-        : fallback
+    formatErrorMessage(rec.message) ??
+    formatErrorMessage(nested?.message) ??
+    fallback
   return { code, message }
 }
 

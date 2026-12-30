@@ -13,11 +13,13 @@ STAGE_DIR=""
 PREVIOUS=""
 OLD_PREV_BAK=""
 FAILED_DIR=""
-STOPPED=0
-MOVED_OLD=0
-MOVED_NEW=0
+STAGE_MARKER=""
+LOCK_FILE=""
+LOCK_DIR=""
+IN_CRITICAL=0
 COMMITTED=0
 ROLLING_BACK=0
+SIGNAL_RECEIVED=0
 
 fail() {
   echo "$1" >&2
@@ -104,6 +106,165 @@ PM2_BIN="$(find_bin pm2 || true)"
   }
 ' "$TARGET" "$TICKETS"
 
+acquire_lock() {
+  LOCK_FILE="${TARGET}.update.lock"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+      fail "another update is already running (lock: $LOCK_FILE)" 1
+    fi
+    return 0
+  fi
+  LOCK_DIR="${TARGET}.update.lock.d"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    local existing_pid=""
+    if [ -f "$LOCK_DIR/pid" ]; then
+      existing_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    fi
+    if [ -n "$existing_pid" ] && ! kill -0 "$existing_pid" 2>/dev/null; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+      mkdir "$LOCK_DIR" 2>/dev/null || fail "another update is already running (lock: $LOCK_DIR)" 1
+    else
+      fail "another update is already running (lock: $LOCK_DIR)" 1
+    fi
+  fi
+  echo "$$" > "$LOCK_DIR/pid"
+}
+
+release_lock_dir() {
+  if [ -n "$LOCK_DIR" ] && [ -d "$LOCK_DIR" ]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    LOCK_DIR=""
+  fi
+}
+
+describe_path() {
+  local p="$1"
+  if [ -z "$p" ]; then
+    echo "(未设置)"
+  elif [ -L "$p" ]; then
+    echo "$p (符号链接)"
+  elif [ -e "$p" ]; then
+    echo "$p (存在)"
+  else
+    echo "$p (不存在)"
+  fi
+}
+
+report_rollback_failure() {
+  {
+    echo "自动回滚失败，需要人工处理"
+    echo "当前目录状态："
+    echo "  target: $(describe_path "$TARGET")"
+    echo "  previous: $(describe_path "$PREVIOUS")"
+    echo "  old_previous_bak: $(describe_path "$OLD_PREV_BAK")"
+    echo "  stage: $(describe_path "$STAGE_DIR")"
+    echo "  failed: $(describe_path "$FAILED_DIR")"
+    echo "建议恢复命令："
+    if [ -n "$STAGE_MARKER" ] && [ -e "$TARGET/$STAGE_MARKER" ]; then
+      echo "  mv \"$TARGET\" \"$FAILED_DIR\""
+    fi
+    if [ -n "$PREVIOUS" ] && [ -d "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ] && [ ! -e "$TARGET" ]; then
+      echo "  mv \"$PREVIOUS\" \"$TARGET\""
+    fi
+    if [ -n "$OLD_PREV_BAK" ] && { [ -e "$OLD_PREV_BAK" ] || [ -L "$OLD_PREV_BAK" ]; } && [ ! -e "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ]; then
+      echo "  mv \"$OLD_PREV_BAK\" \"$PREVIOUS\""
+    fi
+    echo "  pm2 restart $PM2_NAME --update-env"
+    echo "  pm2 status $PM2_NAME"
+  } >&2
+}
+
+rollback() {
+  if [ "$ROLLING_BACK" -eq 1 ]; then
+    return 0
+  fi
+  ROLLING_BACK=1
+  trap '' INT TERM HUP
+
+  local rb_failed=0
+  if [ -n "$STAGE_MARKER" ] && [ -e "$TARGET/$STAGE_MARKER" ]; then
+    if ! mv "$TARGET" "$FAILED_DIR" 2>/dev/null; then
+      rb_failed=1
+    fi
+  fi
+  if [ ! -e "$TARGET" ] && [ ! -L "$TARGET" ]; then
+    if [ -n "$PREVIOUS" ] && [ -d "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ]; then
+      if ! mv "$PREVIOUS" "$TARGET" 2>/dev/null; then
+        rb_failed=1
+      fi
+    elif [ "$IN_CRITICAL" -eq 1 ]; then
+      rb_failed=1
+    fi
+  fi
+  if [ -n "$OLD_PREV_BAK" ] && { [ -e "$OLD_PREV_BAK" ] || [ -L "$OLD_PREV_BAK" ]; }; then
+    if [ ! -e "$PREVIOUS" ] && [ ! -L "$PREVIOUS" ]; then
+      if ! mv "$OLD_PREV_BAK" "$PREVIOUS" 2>/dev/null; then
+        rb_failed=1
+      fi
+    fi
+  fi
+  if [ "$IN_CRITICAL" -eq 1 ]; then
+    if ! "$PM2_BIN" restart "$PM2_NAME" --update-env >/dev/null 2>&1 9>&-; then
+      rb_failed=1
+    fi
+  fi
+  if [ -n "$FAILED_DIR" ] && { [ -e "$FAILED_DIR" ] || [ -L "$FAILED_DIR" ]; }; then
+    if ! rm -rf "$FAILED_DIR" 2>/dev/null; then
+      rb_failed=1
+    fi
+  fi
+  if [ -n "$STAGE_DIR" ] && { [ -e "$STAGE_DIR" ] || [ -L "$STAGE_DIR" ]; }; then
+    if ! rm -rf "$STAGE_DIR" 2>/dev/null; then
+      rb_failed=1
+    fi
+  fi
+  if [ "$rb_failed" -ne 0 ]; then
+    report_rollback_failure
+    return 3
+  fi
+  return 0
+}
+
+on_exit() {
+  local rc=$?
+  if [ "$COMMITTED" -eq 0 ]; then
+    if ! rollback; then
+      rc=3
+    fi
+  elif [ -n "$OLD_PREV_BAK" ] && { [ -e "$OLD_PREV_BAK" ] || [ -L "$OLD_PREV_BAK" ]; }; then
+    rm -rf "$OLD_PREV_BAK" 2>/dev/null || true
+  fi
+  release_lock_dir
+  exit "$rc"
+}
+
+check_signal() {
+  if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+    echo "interrupted by signal; rolling back" >&2
+    exit 143
+  fi
+}
+
+pm2_status_json() {
+  local raw=""
+  raw="$("$PM2_BIN" jlist 2>/dev/null 9>&- || true)"
+  "$NODE_BIN" -e '
+    const name = process.argv[1];
+    let list;
+    try {
+      list = JSON.parse(process.argv[2] || "[]");
+    } catch {
+      process.exit(1);
+    }
+    const app = Array.isArray(list) ? list.find((item) => item && item.name === name) : null;
+    if (!app || !app.pm2_env) process.exit(1);
+    const status = String(app.pm2_env.status || "");
+    const restarts = Number(app.pm2_env.restart_time || 0);
+    console.log(status + " " + restarts);
+  ' "$PM2_NAME" "$raw"
+}
+
 check_tickets_idle() {
   "$NODE_BIN" -e '
     const fs = require("fs");
@@ -140,64 +301,77 @@ check_tickets_idle() {
   ' "$TICKETS"
 }
 
+check_stable() {
+  local baseline=""
+  local deadline_ms=""
+  local start_info=""
+  if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+    return 1
+  fi
+  start_info="$(pm2_status_json || true)"
+  if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+    return 1
+  fi
+  if [ -z "$start_info" ]; then
+    return 1
+  fi
+  local start_status="${start_info%% *}"
+  local start_restarts="${start_info##* }"
+  if [ "$start_status" != "online" ]; then
+    return 1
+  fi
+  baseline="$start_restarts"
+  deadline_ms="$("$NODE_BIN" -e 'console.log(Date.now() + Math.max(0, Number(process.argv[1])) * 1000)' "$HEALTH_WAIT_SEC")"
+  while true; do
+    if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+      return 1
+    fi
+    local now_ms=""
+    now_ms="$("$NODE_BIN" -e 'console.log(Date.now())')"
+    if [ "$now_ms" -ge "$deadline_ms" ]; then
+      return 0
+    fi
+    sleep "$POLL_SEC" || true
+    if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+      return 1
+    fi
+    local cur_info=""
+    cur_info="$(pm2_status_json || true)"
+    if [ "$SIGNAL_RECEIVED" -ne 0 ]; then
+      return 1
+    fi
+    if [ -z "$cur_info" ]; then
+      return 1
+    fi
+    local cur_status="${cur_info%% *}"
+    local cur_restarts="${cur_info##* }"
+    if [ "$cur_status" != "online" ] || [ "$cur_restarts" != "$baseline" ]; then
+      return 1
+    fi
+  done
+}
+
+acquire_lock
+trap on_exit EXIT
+trap 'SIGNAL_RECEIVED=1' INT TERM HUP
+
 check_tickets_idle
 
-rollback() {
-  if [ "$ROLLING_BACK" -eq 1 ]; then
-    return
-  fi
-  ROLLING_BACK=1
-  if [ "$MOVED_NEW" -eq 1 ]; then
-    FAILED_DIR="${TARGET}.failed-$$"
-    if [ -e "$TARGET" ]; then
-      mv "$TARGET" "$FAILED_DIR" 2>/dev/null || true
-    fi
-    MOVED_NEW=0
-  fi
-  if [ "$MOVED_OLD" -eq 1 ]; then
-    if [ -d "$PREVIOUS" ] && [ ! -e "$TARGET" ]; then
-      mv "$PREVIOUS" "$TARGET" 2>/dev/null || true
-    fi
-    MOVED_OLD=0
-  fi
-  if [ -n "$OLD_PREV_BAK" ] && [ -e "$OLD_PREV_BAK" ] && [ ! -e "$PREVIOUS" ]; then
-    mv "$OLD_PREV_BAK" "$PREVIOUS" 2>/dev/null || true
-    OLD_PREV_BAK=""
-  fi
-  if [ "$STOPPED" -eq 1 ]; then
-    "$PM2_BIN" restart "$PM2_NAME" --update-env >/dev/null 2>&1 || true
-    STOPPED=0
-  fi
-  if [ -n "$FAILED_DIR" ] && [ -e "$FAILED_DIR" ]; then
-    rm -rf "$FAILED_DIR" 2>/dev/null || true
-    FAILED_DIR=""
-  fi
-  if [ -n "$STAGE_DIR" ] && [ -e "$STAGE_DIR" ]; then
-    rm -rf "$STAGE_DIR" 2>/dev/null || true
-    STAGE_DIR=""
-  fi
-}
-
-on_exit() {
-  local rc=$?
-  if [ "$COMMITTED" -eq 0 ]; then
-    rollback
-  elif [ -n "$OLD_PREV_BAK" ] && [ -e "$OLD_PREV_BAK" ]; then
-    rm -rf "$OLD_PREV_BAK" 2>/dev/null || true
-  fi
-  exit "$rc"
-}
-
-on_signal() {
-  rollback
-  exit 130
-}
-
-trap on_exit EXIT
-trap on_signal INT TERM HUP
+INITIAL_PM2_INFO="$(pm2_status_json 9>&- || true)"
+if [ -z "$INITIAL_PM2_INFO" ]; then
+  fail "pm2 process not found: $PM2_NAME" 1
+fi
+INITIAL_PM2_STATUS="${INITIAL_PM2_INFO%% *}"
+if [ "$INITIAL_PM2_STATUS" != "online" ]; then
+  fail "pm2 process $PM2_NAME is not online (status: $INITIAL_PM2_STATUS)" 1
+fi
 
 STAGE_DIR="${TARGET}.new-$$"
 PREVIOUS="${TARGET}.previous"
+OLD_PREV_BAK="${PREVIOUS}.bak-$$"
+FAILED_DIR="${TARGET}.failed-$$"
+STAGE_MARKER=".dilee-update-stage-$$"
+
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 
@@ -227,6 +401,7 @@ mkdir -p "$STAGE_DIR"
   }
   copyDir(src, dst);
 ' "$SOURCE" "$STAGE_DIR"
+check_signal
 
 shopt -s nullglob dotglob
 for env_file in "$TARGET"/.env*; do
@@ -234,96 +409,56 @@ for env_file in "$TARGET"/.env*; do
   cp -a "$env_file" "$STAGE_DIR/"
 done
 shopt -u nullglob dotglob
+check_signal
 
 (
   cd "$STAGE_DIR"
   "$NPM_BIN" ci
   "$NPM_BIN" run typecheck
-)
+) 9>&-
+check_signal
 
-"$PM2_BIN" stop "$PM2_NAME" >/dev/null
-STOPPED=1
+touch "$STAGE_DIR/$STAGE_MARKER"
+IN_CRITICAL=1
+check_signal
+
+"$PM2_BIN" stop "$PM2_NAME" >/dev/null 9>&-
+check_signal
 
 if ! check_tickets_idle; then
   echo "tickets became busy after stop; aborting switch and restarting old version" >&2
   exit 1
 fi
+check_signal
 
-if [ -e "$PREVIOUS" ]; then
-  OLD_PREV_BAK="${PREVIOUS}.bak-$$"
+if [ -e "$PREVIOUS" ] || [ -L "$PREVIOUS" ]; then
   mv "$PREVIOUS" "$OLD_PREV_BAK"
+  check_signal
 fi
 
 mv "$TARGET" "$PREVIOUS"
-MOVED_OLD=1
-mv "$STAGE_DIR" "$TARGET"
-MOVED_NEW=1
-STAGE_DIR=""
+check_signal
 
-if ! "$PM2_BIN" restart "$PM2_NAME" --update-env >/dev/null; then
+mv "$STAGE_DIR" "$TARGET"
+check_signal
+
+if ! "$PM2_BIN" restart "$PM2_NAME" --update-env >/dev/null 9>&-; then
   echo "pm2 restart failed for new version; rolling back" >&2
   exit 1
 fi
-
-pm2_status_json() {
-  local raw=""
-  raw="$("$PM2_BIN" jlist 2>/dev/null || true)"
-  "$NODE_BIN" -e '
-    const name = process.argv[1];
-    let list;
-    try {
-      list = JSON.parse(process.argv[2] || "[]");
-    } catch {
-      process.exit(1);
-    }
-    const app = Array.isArray(list) ? list.find((item) => item && item.name === name) : null;
-    if (!app || !app.pm2_env) process.exit(1);
-    const status = String(app.pm2_env.status || "");
-    const restarts = Number(app.pm2_env.restart_time || 0);
-    console.log(status + " " + restarts);
-  ' "$PM2_NAME" "$raw"
-}
-
-check_stable() {
-  local baseline=""
-  local deadline_ms=""
-  local start_info=""
-  start_info="$(pm2_status_json || true)"
-  if [ -z "$start_info" ]; then
-    return 1
-  fi
-  local start_status="${start_info%% *}"
-  local start_restarts="${start_info##* }"
-  if [ "$start_status" != "online" ]; then
-    return 1
-  fi
-  baseline="$start_restarts"
-  deadline_ms="$("$NODE_BIN" -e 'console.log(Date.now() + Math.max(0, Number(process.argv[1])) * 1000)' "$HEALTH_WAIT_SEC")"
-  while true; do
-    local now_ms=""
-    now_ms="$("$NODE_BIN" -e 'console.log(Date.now())')"
-    if [ "$now_ms" -ge "$deadline_ms" ]; then
-      return 0
-    fi
-    sleep "$POLL_SEC"
-    local cur_info=""
-    cur_info="$(pm2_status_json || true)"
-    if [ -z "$cur_info" ]; then
-      return 1
-    fi
-    local cur_status="${cur_info%% *}"
-    local cur_restarts="${cur_info##* }"
-    if [ "$cur_status" != "online" ] || [ "$cur_restarts" != "$baseline" ]; then
-      return 1
-    fi
-  done
-}
+check_signal
 
 if ! check_stable; then
+  check_signal
   echo "new version unstable within ${HEALTH_WAIT_SEC}s; rolling back" >&2
   exit 1
 fi
+check_signal
 
+trap '' INT TERM HUP
+rm -f "$TARGET/$STAGE_MARKER"
+if [ -e "$OLD_PREV_BAK" ] || [ -L "$OLD_PREV_BAK" ]; then
+  rm -rf "$OLD_PREV_BAK" 2>/dev/null || true
+fi
 COMMITTED=1
-STOPPED=0
 echo "OK updated $TARGET (previous at $PREVIOUS)"

@@ -1522,3 +1522,371 @@ test("更新拒绝位于目标目录内的 --tickets 目录", () => {
     assert.equal(existsSync(f.pm2Log), false);
   });
 });
+
+function writePidWrapper(dir) {
+  const wrapper = join(dir, "run-with-pid.sh");
+  writeFileSync(
+    wrapper,
+    `#!/usr/bin/env bash
+set -euo pipefail
+pid_file="$1"
+shift
+echo "$$" > "$pid_file"
+exec bash "$@"
+`,
+    "utf8",
+  );
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+
+function writePidFileKillHelper(dir, pidFile, expectedScript) {
+  const helper = join(dir, "kill-update.mjs");
+  writeFileSync(
+    helper,
+    `import { readFileSync } from "node:fs";
+const sig = process.argv[2] || "SIGTERM";
+const pidFile = ${JSON.stringify(pidFile)};
+const expectedScript = ${JSON.stringify(expectedScript)};
+const rawPid = readFileSync(pidFile, "utf8").trim();
+if (!/^\\d+$/.test(rawPid)) process.exit(1);
+const pid = Number(rawPid);
+if (!Number.isSafeInteger(pid) || pid <= 1) process.exit(1);
+const cmdline = readFileSync("/proc/" + pid + "/cmdline", "utf8");
+const parts = cmdline.split("\\0");
+if (parts[1] !== expectedScript) process.exit(1);
+process.kill(pid, sig);
+`,
+    "utf8",
+  );
+  return helper;
+}
+
+function listLeftoverDirs(target) {
+  const parent = join(target, "..");
+  const base = target.split("/").pop();
+  return readdirSync(parent).filter(
+    (name) =>
+      name.startsWith(`${base}.new-`) ||
+      name.startsWith(`${base}.failed-`) ||
+      name.startsWith(`${base}.previous.bak-`),
+  );
+}
+
+for (const point of [
+  "stop",
+  "first-mv",
+  "second-mv",
+  "restart",
+  "health-wait",
+  "during-rollback",
+]) {
+  test(`返工1: ${point} 期间收到 SIGTERM 时旧版在原位、pm2 online、无残留暂存目录且退出非 0`, () => {
+    withTempDir((tmp) => {
+      const f = setupUpdateFixture(tmp, {
+        ticket: { id: "tk_1", no: "T-0001", state: "done" },
+        failFirstStart: point === "during-rollback",
+      });
+      const pm2State = join(tmp, "pm2-state.json");
+      const pidFile = join(tmp, "update.pid");
+      const pidWrapper = writePidWrapper(tmp);
+      const killHelper = writePidFileKillHelper(tmp, pidFile, updateScript);
+      const firedFile = join(tmp, "term-fired");
+      const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
+
+      const fakePm2 = join(f.fakeBin, "pm2");
+      writeFileSync(
+        fakePm2,
+        `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${f.pm2Log}"
+cmd="\${1:-}"
+case "$cmd" in
+  stop)
+    node -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));s.status="stopped";fs.writeFileSync(process.argv[1],JSON.stringify(s));' "${pm2State}"
+    if [ "${point}" = "stop" ] && [ ! -e "${firedFile}" ]; then
+      touch "${firedFile}"
+      node "${killHelper}" SIGTERM || true
+    fi
+    ;;
+  restart)
+    count="$(node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      s.restartCount=(s.restartCount||0)+1;
+      if (process.argv[2]==="during-rollback" && s.restartCount===1) {
+        s.status="errored";
+      } else {
+        s.status="online";
+      }
+      fs.writeFileSync(process.argv[1],JSON.stringify(s));
+      console.log(s.restartCount);
+    ' "${pm2State}" "${point}")"
+    if [ "${point}" = "restart" ] && [ "$count" -eq 1 ] && [ ! -e "${firedFile}" ]; then
+      touch "${firedFile}"
+      node "${killHelper}" SIGTERM || true
+    fi
+    if [ "${point}" = "during-rollback" ] && [ "$count" -eq 2 ] && [ ! -e "${firedFile}" ]; then
+      touch "${firedFile}"
+      node "${killHelper}" SIGTERM || true
+    fi
+    ;;
+  jlist)
+    if [ "${point}" = "health-wait" ] && [ ! -e "${firedFile}" ]; then
+      restarts="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).restartCount||0)' "${pm2State}")"
+      if [ "$restarts" -ge 1 ]; then
+        touch "${firedFile}"
+        node "${killHelper}" SIGTERM || true
+      fi
+    fi
+    node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      console.log(JSON.stringify([{name:"dilee-ticket-bot",pm2_env:{status:s.status,restart_time:s.restarts}}]));
+    ' "${pm2State}"
+    ;;
+  delete)
+    echo "DELETE_CALLED" >> "${f.pm2Log}"
+    exit 99
+    ;;
+esac
+`,
+        "utf8",
+      );
+      chmodSync(fakePm2, 0o755);
+
+      const fakeMv = join(f.fakeBin, "mv");
+      writeFileSync(
+        fakeMv,
+        `#!/usr/bin/env bash
+set -euo pipefail
+src="\${1:-}"
+dst="\${2:-}"
+"${realMv}" "$@"
+if [ "${point}" = "first-mv" ] && [ "$src" = "${f.target}" ] && [ "$dst" = "${f.target}.previous" ] && [ ! -e "${firedFile}" ]; then
+  touch "${firedFile}"
+  node "${killHelper}" SIGTERM || true
+fi
+if [ "${point}" = "second-mv" ] && [ "$dst" = "${f.target}" ] && [[ "$src" == "${f.target}.new-"* ]] && [ ! -e "${firedFile}" ]; then
+  touch "${firedFile}"
+  node "${killHelper}" SIGTERM || true
+fi
+`,
+        "utf8",
+      );
+      chmodSync(fakeMv, 0o755);
+
+      const r = runBash(
+        pidWrapper,
+        [pidFile, updateScript, "--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+        f.env,
+      );
+      assert.equal(existsSync(firedFile), true, `SIGTERM was not injected at ${point}`);
+      assert.notEqual(r.status, 0, `expected non-zero exit at ${point}`);
+      assert.equal(r.signal, null, `expected handled exit, not killed by ${r.signal} at ${point}`);
+      assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n", `old version not restored at ${point}`);
+      const finalState = JSON.parse(readFileSync(pm2State, "utf8"));
+      assert.equal(finalState.status, "online", `pm2 not online at ${point}`);
+      assert.deepEqual(listLeftoverDirs(f.target), [], `leftover staging dirs at ${point}`);
+      const pm2Log = readFileSync(f.pm2Log, "utf8");
+      assert.doesNotMatch(pm2Log, /DELETE_CALLED/);
+    });
+  });
+}
+
+test("返工2: 回滚失败时 stderr 输出人工处理提示、目录位置与恢复命令且退出码为 3", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "done" },
+      failFirstStart: true,
+    });
+    const pm2State = join(tmp, "pm2-state.json");
+    const fakePm2 = join(f.fakeBin, "pm2");
+    writeFileSync(
+      fakePm2,
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "\${1:-}" in
+  stop)
+    node -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));s.status="stopped";fs.writeFileSync(process.argv[1],JSON.stringify(s));' "${pm2State}"
+    ;;
+  restart)
+    count="$(node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      s.restartCount=(s.restartCount||0)+1;
+      s.status="errored";
+      fs.writeFileSync(process.argv[1],JSON.stringify(s));
+      console.log(s.restartCount);
+    ' "${pm2State}")"
+    exit 1
+    ;;
+  jlist)
+    node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      console.log(JSON.stringify([{name:"dilee-ticket-bot",pm2_env:{status:s.status,restart_time:s.restarts}}]));
+    ' "${pm2State}"
+    ;;
+esac
+`,
+      "utf8",
+    );
+    chmodSync(fakePm2, 0o755);
+
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.equal(r.status, 3, `expected exit 3, got ${r.status}\nstderr:\n${r.stderr}`);
+    assert.match(r.stderr, /自动回滚失败，需要人工处理/);
+    assert.ok(r.stderr.includes(f.target), `missing target path in stderr:\n${r.stderr}`);
+    assert.ok(r.stderr.includes(`${f.target}.previous`), `missing previous path in stderr:\n${r.stderr}`);
+    assert.match(r.stderr, /pm2 restart dilee-ticket-bot --update-env/);
+  });
+});
+
+test("返工3: 互斥锁阻止第二个更新进程且 SIGKILL 后锁不永久残留", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "done" },
+    });
+    const readyFile = join(tmp, "npm-ready");
+    const releaseFile = join(tmp, "npm-release");
+    const npmPidFile = join(tmp, "npm.pid");
+    const fakeNpm = join(f.fakeBin, "npm");
+    writeFileSync(
+      fakeNpm,
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = "ci" ]; then
+  mkdir -p node_modules
+  if [ "\${TEST_RELEASE:-0}" != "1" ] && [ ! -e "${releaseFile}" ]; then
+    echo "$$" > "${npmPidFile}"
+    touch "${readyFile}"
+    waited=0
+    while [ ! -e "${releaseFile}" ] && [ "$waited" -lt 200 ]; do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+  fi
+fi
+`,
+      "utf8",
+    );
+    chmodSync(fakeNpm, 0o755);
+
+    const runner = join(tmp, "lock-test.mjs");
+    writeFileSync(
+      runner,
+      `import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const [script, source, target, tickets, readyFile, releaseFile, npmPidFile] = process.argv.slice(2);
+const args = ["--source", source, "--target", target, "--tickets", tickets, "--pm2-name", "dilee-ticket-bot"];
+const first = spawn("bash", [script, ...args], { stdio: "ignore" });
+const firstClosed = new Promise((resolve) => first.once("close", resolve));
+const cleanup = async () => {
+  try { writeFileSync(releaseFile, "go", "utf8"); } catch {}
+  if (first.exitCode === null && first.signalCode === null) {
+    try { first.kill("SIGKILL"); } catch {}
+  }
+  await Promise.race([firstClosed, new Promise((r) => setTimeout(r, 2000))]);
+  if (existsSync(npmPidFile)) {
+    const raw = readFileSync(npmPidFile, "utf8").trim();
+    if (/^\\d+$/.test(raw)) {
+      const pid = Number(raw);
+      if (Number.isSafeInteger(pid) && pid > 1) {
+        try { process.kill(pid, "SIGKILL"); } catch {}
+      }
+    }
+  }
+};
+try {
+  const deadline = Date.now() + 10000;
+  while (!existsSync(readyFile) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  if (!existsSync(readyFile)) {
+    console.error("first process never reached ready");
+    process.exitCode = 2;
+  } else {
+    const second = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 5000 });
+    if (second.status === 0) {
+      console.error("second process unexpectedly succeeded");
+      process.exitCode = 3;
+    } else {
+      first.kill("SIGKILL");
+      await firstClosed;
+      const third = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 10000, env: { ...process.env, TEST_RELEASE: "1" } });
+      if (third.status !== 0) {
+        console.error("third process failed after SIGKILL:", third.status, third.stderr);
+        process.exitCode = 4;
+      } else {
+        console.log(JSON.stringify({ secondStderr: second.stderr }));
+      }
+    }
+  }
+} finally {
+  await cleanup();
+}
+`,
+      "utf8",
+    );
+
+    const res = spawnSync(
+      process.execPath,
+      [runner, updateScript, f.source, f.target, f.tickets, readyFile, releaseFile, npmPidFile],
+      { encoding: "utf8", env: { ...process.env, ...f.env }, timeout: 25000 },
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v2\n");
+  });
+});
+
+test("返工4: 更新前 pm2 记录不存在或状态不是 online 时在做任何改动前拒绝", () => {
+  for (const mode of ["missing", "stopped"]) {
+    withTempDir((tmp) => {
+      const f = setupUpdateFixture(tmp, {
+        ticket: { id: "tk_1", no: "T-0001", state: "done" },
+      });
+      const fakePm2 = join(f.fakeBin, "pm2");
+      writeFileSync(
+        fakePm2,
+        `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${f.pm2Log}"
+if [ "\${1:-}" = "jlist" ]; then
+  if [ "${mode}" = "missing" ]; then
+    echo '[]'
+  else
+    echo '[{"name":"dilee-ticket-bot","pm2_env":{"status":"stopped","restart_time":0}}]'
+  fi
+  exit 0
+fi
+exit 99
+`,
+        "utf8",
+      );
+      chmodSync(fakePm2, 0o755);
+
+      const r = runBash(
+        updateScript,
+        ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+        f.env,
+      );
+      assert.notEqual(r.status, 0, `expected non-zero for ${mode}`);
+      assert.equal(existsSync(f.npmLog), false, `npm should not run for ${mode}`);
+      assert.deepEqual(listLeftoverDirs(f.target), [], `no staging dir should exist for ${mode}`);
+      assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n");
+      if (existsSync(f.pm2Log)) {
+        assert.doesNotMatch(readFileSync(f.pm2Log, "utf8"), /^stop /m);
+      }
+      if (mode === "missing") {
+        assert.match(r.stderr, /not found|不存在/i);
+      } else {
+        assert.match(r.stderr, /not online|stopped/i);
+      }
+    });
+  }
+});
