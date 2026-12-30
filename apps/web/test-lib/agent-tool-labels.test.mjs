@@ -80,3 +80,13 @@ test("缺口声明有中文标签与四个失败原因", () => {
   assert.equal(toolOperationLabel("report_gap", "declare_gap"), "登记缺口");
   assert.deepEqual(["AGENT_GAP_ARGUMENT_INVALID", "AGENT_GAP_OPERATION_UNKNOWN", "AGENT_GAP_PARAM_SUPPORTED", "AGENT_GAP_NO_DATA"].map(toolErrorReason), ["缺口声明格式不对", "最近的工具名不存在", "现有工具支持这个条件", "查到 0 行，缺的是数据"]);
 });
+
+test("ticket_intake 工具和动作有中文标签与摘要文案", () => {
+  assert.equal(AGENT_TOOL_LABELS.ticket_intake, "需求整理");
+  assert.equal(toolOperationLabel("ticket_intake", "ask"), "补充信息");
+  assert.equal(toolOperationLabel("ticket_intake", "draft"), "整理工单草稿");
+  assert.equal(toolStepSummary("ticket_intake", "ask", "running"), "正在整理需求");
+  assert.equal(toolStepSummary("ticket_intake", "ask", "completed"), "需要你补充信息");
+  assert.equal(toolStepSummary("ticket_intake", "draft", "completed"), "已整理工单草稿");
+  assert.equal(toolStepSummary("ticket_intake", "draft", "failed"), "整理需求时出错");
+});

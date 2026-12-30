@@ -610,4 +610,18 @@ describe("工单编辑弹窗（T15 用例 8、9）", () => {
     expect(within(dialog).getByTestId("ticket-edit-conflict")).not.toHaveTextContent("原始需求原话不能改");
     expect(within(dialog).getByTestId("ticket-edit-module")).toHaveValue("finance");
   });
+
+  it("uses at least 8 rows for brief textarea and scrollable body container", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+    );
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const brief = within(dialog).getByTestId("ticket-edit-brief");
+    expect(Number(brief.getAttribute("rows"))).toBeGreaterThanOrEqual(8);
+    expect(within(dialog).getByTestId("ticket-edit-body")).toBeInTheDocument();
+  });
 });
