@@ -478,3 +478,174 @@ describe("adversarial refresh concurrency", () => {
     expect(screen.queryByTestId("ticket-edit-error")).toBeNull();
   });
 });
+
+describe("initial non-silent load and concurrent silent refresh", () => {
+  it("clears loading state when initial arrives before silent (both succeed)", async () => {
+    let getCount = 0;
+    let resolveInitial!: (value: Response) => void;
+    let resolveSilent!: (value: Response) => void;
+    const initialPromise = new Promise<Response>((resolve) => { resolveInitial = resolve; });
+    const silentPromise = new Promise<Response>((resolve) => { resolveSilent = resolve; });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        return getCount === 1 ? initialPromise : silentPromise;
+      }),
+    );
+
+    renderDetail();
+    await waitFor(() => expect(getCount).toBe(1));
+    expect(screen.getByTestId("loading-state")).toBeVisible();
+
+    await act(async () => {
+      streamState.onEvent?.({ ticket_id: TICKET_A, ticket_no: "T-0088", display_status: "queued", updated_at: "2026-12-30T10:01:00.000Z" });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+
+    await act(async () => {
+      resolveInitial(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "首次标题" }), meta: {} }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "首次标题" })).toBeVisible();
+
+    await act(async () => {
+      resolveSilent(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "静默较新标题" }), meta: {} }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "静默较新标题" })).toBeVisible();
+  });
+
+  it("clears loading state when silent arrives before initial (both succeed)", async () => {
+    let getCount = 0;
+    let resolveInitial!: (value: Response) => void;
+    let resolveSilent!: (value: Response) => void;
+    const initialPromise = new Promise<Response>((resolve) => { resolveInitial = resolve; });
+    const silentPromise = new Promise<Response>((resolve) => { resolveSilent = resolve; });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        return getCount === 1 ? initialPromise : silentPromise;
+      }),
+    );
+
+    renderDetail();
+    await waitFor(() => expect(getCount).toBe(1));
+    expect(screen.getByTestId("loading-state")).toBeVisible();
+
+    await act(async () => {
+      streamState.onEvent?.({ ticket_id: TICKET_A, ticket_no: "T-0088", display_status: "queued", updated_at: "2026-12-30T10:01:00.000Z" });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+
+    await act(async () => {
+      resolveSilent(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "静默先到标题" }), meta: {} }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "静默先到标题" })).toBeVisible();
+
+    await act(async () => {
+      resolveInitial(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "迟到首次标题" }), meta: {} }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "静默先到标题" })).toBeVisible();
+  });
+
+  it("shows content without full-page error when initial fails and silent succeeds", async () => {
+    for (const order of ["initial-first", "silent-first"] as const) {
+      let getCount = 0;
+      let resolveInitial!: (value: Response) => void;
+      let resolveSilent!: (value: Response) => void;
+      const initialPromise = new Promise<Response>((resolve) => { resolveInitial = resolve; });
+      const silentPromise = new Promise<Response>((resolve) => { resolveSilent = resolve; });
+
+      server.use(
+        http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+          getCount += 1;
+          return getCount === 1 ? initialPromise : silentPromise;
+        }),
+      );
+
+      const { unmount } = renderDetail();
+      await waitFor(() => expect(getCount).toBe(1));
+
+      await act(async () => {
+        streamState.onEvent?.({ ticket_id: TICKET_A, ticket_no: "T-0088", display_status: "queued", updated_at: "2026-12-30T10:01:00.000Z" });
+        await new Promise((r) => setTimeout(r, 550));
+      });
+      await waitFor(() => expect(getCount).toBe(2));
+
+      if (order === "initial-first") {
+        await act(async () => {
+          resolveInitial(HttpResponse.json({ error: { code: "INTERNAL", message: "boom" } }, { status: 500 }));
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        expect(screen.queryByTestId("loading-state")).toBeNull();
+        await act(async () => {
+          resolveSilent(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "静默恢复标题" }), meta: {} }));
+          await new Promise((r) => setTimeout(r, 30));
+        });
+      } else {
+        await act(async () => {
+          resolveSilent(HttpResponse.json({ data: makeDetail(TICKET_A, { title: "静默恢复标题" }), meta: {} }));
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        expect(screen.queryByTestId("loading-state")).toBeNull();
+        await act(async () => {
+          resolveInitial(HttpResponse.json({ error: { code: "INTERNAL", message: "boom" } }, { status: 500 }));
+          await new Promise((r) => setTimeout(r, 30));
+        });
+      }
+
+      expect(screen.queryByTestId("loading-state")).toBeNull();
+      expect(screen.queryByTestId("error-state")).toBeNull();
+      expect(screen.getByRole("heading", { level: 1, name: "静默恢复标题" })).toBeVisible();
+      unmount();
+      server.resetHandlers();
+    }
+  });
+
+  it("shows error and retry without staying stuck in loading when both initial and silent fail", async () => {
+    let getCount = 0;
+    let resolveInitial!: (value: Response) => void;
+    let resolveSilent!: (value: Response) => void;
+    const initialPromise = new Promise<Response>((resolve) => { resolveInitial = resolve; });
+    const silentPromise = new Promise<Response>((resolve) => { resolveSilent = resolve; });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        return getCount === 1 ? initialPromise : silentPromise;
+      }),
+    );
+
+    renderDetail();
+    await waitFor(() => expect(getCount).toBe(1));
+
+    await act(async () => {
+      streamState.onEvent?.({ ticket_id: TICKET_A, ticket_no: "T-0088", display_status: "queued", updated_at: "2026-12-30T10:01:00.000Z" });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+
+    await act(async () => {
+      resolveInitial(HttpResponse.json({ error: { code: "INTERNAL", message: "boom" } }, { status: 500 }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    await act(async () => {
+      resolveSilent(HttpResponse.json({ error: { code: "INTERNAL", message: "boom" } }, { status: 500 }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByTestId("error-state")).toBeVisible();
+    expect(screen.getByTestId("error-state-retry")).toBeVisible();
+  });
+});

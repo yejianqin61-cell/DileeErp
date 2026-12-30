@@ -231,6 +231,102 @@ describe("agent-tool-steps ticket_intake", () => {
     expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
     expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("销售订单");
   });
+
+  it("reports mixed failure accurately when both query and ticket_intake fail (zh & en)", () => {
+    const { rerender } = renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps
+        steps={[
+          { tool: "order_query", operation: "search_orders", status: "failed" },
+          { tool: "ticket_intake", operation: "draft", status: "failed" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("查询和需求整理都没有完成");
+    expect(screen.getByTestId("agent-tool-step-toggle")).not.toHaveTextContent("已查询业务数据");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps
+          steps={[
+            { tool: "order_query", operation: "search_orders", status: "failed" },
+            { tool: "ticket_intake", operation: "draft", status: "failed" },
+          ]}
+        />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Neither query nor request organization completed");
+    expect(screen.getByTestId("agent-tool-step-toggle")).not.toHaveTextContent("Queried business data");
+  });
+
+  const queryCases = [
+    { name: "成功", steps: [{ tool: "order_query", operation: "search_orders", status: "completed" as const }], hasSuccess: true },
+    { name: "失败", steps: [{ tool: "order_query", operation: "search_orders", status: "failed" as const }], hasSuccess: false },
+    {
+      name: "部分失败",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "completed" as const },
+        { tool: "order_query", operation: "get_order", status: "failed" as const },
+      ],
+      hasSuccess: true,
+    },
+  ];
+
+  const intakeCases = [
+    { name: "成功", steps: [{ tool: "ticket_intake", operation: "draft", status: "completed" as const }], expected: "success" as const },
+    { name: "失败", steps: [{ tool: "ticket_intake", operation: "draft", status: "failed" as const }], expected: "error" as const },
+    { name: "等待", steps: [{ tool: "ticket_intake", operation: "draft", status: "pending" as const }], expected: "pending" as const },
+    { name: "运行", steps: [{ tool: "ticket_intake", operation: "draft", status: "running" as const }], expected: "running" as const },
+    {
+      name: "失败后成功",
+      steps: [
+        { tool: "ticket_intake", operation: "draft", status: "failed" as const },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expected: "success" as const,
+    },
+    {
+      name: "失败后等待",
+      steps: [
+        { tool: "ticket_intake", operation: "draft", status: "failed" as const },
+        { tool: "ticket_intake", operation: "draft", status: "pending" as const },
+      ],
+      expected: "pending" as const,
+    },
+  ];
+
+  const matrix = queryCases.flatMap((q) =>
+    intakeCases.map((intake) => ({
+      name: `查询${q.name} × 需求整理${intake.name}`,
+      steps: [...q.steps, ...intake.steps],
+      hasQuerySuccess: q.hasSuccess,
+      expectedStatus: intake.expected,
+    })),
+  );
+
+  it.each(matrix)("matrix: $name", ({ steps, hasQuerySuccess, expectedStatus }) => {
+    renderWithLocale("zh-CN", <AgentToolSteps steps={steps} />);
+    const container = screen.getByTestId("agent-tool-step");
+    const toggle = screen.getByTestId("agent-tool-step-toggle");
+    expect(container).toHaveAttribute("data-status", expectedStatus);
+    if (expectedStatus === "error") {
+      if (hasQuerySuccess) {
+        expect(toggle).toHaveTextContent("已查询业务数据，但需求整理未完成");
+      } else {
+        expect(toggle).toHaveTextContent("查询和需求整理都没有完成");
+        expect(toggle).not.toHaveTextContent("已查询业务数据");
+      }
+    } else if (expectedStatus === "pending") {
+      expect(toggle).not.toHaveTextContent("已查询业务数据");
+      expect(toggle).not.toHaveTextContent("已完成");
+    } else if (expectedStatus === "running") {
+      expect(toggle).toHaveTextContent("正在查询业务数据");
+    } else {
+      expect(toggle).toHaveTextContent("已查询业务数据");
+    }
+  });
 });
 
 describe("button link underline removal", () => {

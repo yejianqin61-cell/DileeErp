@@ -226,6 +226,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const ticketIdRef = useRef(ticketId);
   const loadAbortRef = useRef<AbortController | null>(null);
   const inFlightGetsRef = useRef<Set<AbortController>>(new Set());
+  const nonSilentGetsRef = useRef<Set<AbortController>>(new Set());
   const detailSeqRef = useRef(0);
   const appliedDetailSeqRef = useRef(0);
   const activeWritesRef = useRef(0);
@@ -313,6 +314,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     appliedDetailSeqRef.current = detailSeqRef.current;
     pendingRefreshRef.current = false;
     abortDetailLoads();
+    nonSilentGetsRef.current.clear();
     if (refreshTimerRef.current !== null) {
       clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = null;
@@ -450,6 +452,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     inFlightGetsRef.current.add(controller);
     if (!opts?.silent) {
       loadAbortRef.current = controller;
+      nonSilentGetsRef.current.add(controller);
     }
     try {
       const response = await apiRequest<TicketDetail>(
@@ -478,6 +481,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         }
       }
       setError("");
+      setLoading(false);
       if (!opts?.silent && canVisitAgent && markedReadTicketIdRef.current !== targetTicketId) {
         markedReadTicketIdRef.current = targetTicketId;
         void apiPost("/notifications/read", { ticket_id: targetTicketId })
@@ -515,12 +519,12 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       return false;
     } finally {
       inFlightGetsRef.current.delete(controller);
+      const wasNonSilent = nonSilentGetsRef.current.delete(controller);
       if (
+        wasNonSilent &&
         mountedRef.current &&
-        !opts?.silent &&
-        !controller.signal.aborted &&
         ticketIdRef.current === targetTicketId &&
-        seq === detailSeqRef.current
+        nonSilentGetsRef.current.size === 0
       ) {
         setLoading(false);
       }
@@ -596,6 +600,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     activeWritesRef.current = 0;
     pendingRefreshRef.current = false;
     abortDetailLoads();
+    nonSilentGetsRef.current.clear();
     pollAbortRef.current?.abort();
     if (refreshTimerRef.current !== null) {
       clearTimeout(refreshTimerRef.current);

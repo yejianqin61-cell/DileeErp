@@ -84,15 +84,20 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
     label = view.label;
   } else {
     const hasRunning = steps.some((step) => normalizeToolStatus(step.status) === "running");
+    const querySteps = steps.filter((step) => step.tool !== TICKET_INTAKE_TOOL);
+    const hasQuerySuccess = querySteps.some((step) => normalizeToolStatus(step.status) === "success");
     const intakeSteps = steps.filter((step) => step.tool === TICKET_INTAKE_TOOL);
     const lastIntake = intakeSteps[intakeSteps.length - 1];
-    const lastIntakeFailed = lastIntake ? normalizeToolStatus(lastIntake.status) === "error" : false;
+    const lastIntakeStatus = lastIntake ? normalizeToolStatus(lastIntake.status) : "pending";
     if (hasRunning) {
       status = "running";
       label = t("toolMixedRunning");
-    } else if (lastIntakeFailed) {
+    } else if (lastIntakeStatus === "error") {
       status = "error";
-      label = t("toolMixedIntakeFailed");
+      label = hasQuerySuccess ? t("toolMixedIntakeFailed") : t("toolMixedBothFailed");
+    } else if (lastIntakeStatus !== "success") {
+      status = "pending";
+      label = t("toolIntakePending");
     } else {
       status = aggregateStatus(steps);
       label = status === "error" ? t("toolMixedFailed") : t("toolMixedSummary");

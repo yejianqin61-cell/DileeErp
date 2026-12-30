@@ -77,6 +77,7 @@ export const en: Record<keyof typeof zh, string> = {
   toolMixedRunning: "Querying business data",
   toolMixedFailed: "Failed to query business data",
   toolMixedIntakeFailed: "Queried business data, but could not organize request",
+  toolMixedBothFailed: "Neither query nor request organization completed",
   toolStatusRunning: "In progress",
   toolStatusCompleted: "Completed",
   toolStatusFailed: "Failed",
