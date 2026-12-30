@@ -95,7 +95,8 @@ CREATE UNIQUE INDEX "agent_tickets_ticket_no_key" ON "agent_tickets"("ticket_no"
 CREATE UNIQUE INDEX "agent_tickets_requester_id_client_request_id_key" ON "agent_tickets"("requester_id", "client_request_id");
 CREATE INDEX "agent_tickets_requester_id_updated_at_idx" ON "agent_tickets"("requester_id", "updated_at");
 CREATE INDEX "agent_tickets_exec_state_idx" ON "agent_tickets"("exec_state");
-CREATE INDEX "agent_tickets_updated_at_idx" ON "agent_tickets"("updated_at");
+CREATE INDEX "agent_tickets_updated_at_id_idx" ON "agent_tickets"("updated_at", "id");
+CREATE INDEX "agent_tickets_revert_of_ticket_id_idx" ON "agent_tickets"("revert_of_ticket_id");
 
 CREATE UNIQUE INDEX "agent_ticket_messages_ticket_id_client_request_id_key" ON "agent_ticket_messages"("ticket_id", "client_request_id");
 CREATE INDEX "agent_ticket_messages_ticket_id_created_at_idx" ON "agent_ticket_messages"("ticket_id", "created_at");
@@ -111,6 +112,8 @@ CREATE INDEX "agent_ticket_events_type_created_at_idx" ON "agent_ticket_events"(
 
 CREATE UNIQUE INDEX "agent_notifications_user_id_dedupe_key_key" ON "agent_notifications"("user_id", "dedupe_key");
 CREATE INDEX "agent_notifications_user_id_read_at_idx" ON "agent_notifications"("user_id", "read_at");
+CREATE INDEX "agent_notifications_ticket_id_read_at_idx" ON "agent_notifications"("ticket_id", "read_at");
+CREATE INDEX "agent_notifications_user_id_created_at_idx" ON "agent_notifications"("user_id", "created_at");
 
 ALTER TABLE "agent_ticket_messages" ADD CONSTRAINT "agent_ticket_messages_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "agent_tickets"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "agent_ticket_commands" ADD CONSTRAINT "agent_ticket_commands_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "agent_tickets"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

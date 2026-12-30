@@ -3729,7 +3729,8 @@ model AgentTicket {
   @@unique([requesterId, clientRequestId])
   @@index([requesterId, updatedAt])
   @@index([execState])
-  @@index([updatedAt])
+  @@index([updatedAt, id])
+  @@index([revertOfTicketId])
   @@map("agent_tickets")
 }
 
@@ -3801,6 +3802,8 @@ model AgentNotification {
 
   @@unique([userId, dedupeKey])
   @@index([userId, readAt])
+  @@index([ticketId, readAt])
+  @@index([userId, createdAt])
   @@map("agent_notifications")
 }
 
