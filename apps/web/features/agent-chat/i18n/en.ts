@@ -146,6 +146,8 @@ export const en: Record<keyof typeof zh, string> = {
   draftPagePathLabel: "Related page",
   draftFinanceLabel: "Involves amounts",
   draftFinanceUncheckWarning: "After unchecking, all colleagues will be able to see this ticket",
+  draftFinanceUncheckSummaryWarning: "Changed to not involving amounts. Once created, all colleagues can see this ticket.",
+  draftInputPlaceholder: "Tell me what to change",
   draftAttachmentsLabel: "Attachments",
   draftOriginalLabel: "Your original words",
   draftSimilarLabel: "Similar tickets",

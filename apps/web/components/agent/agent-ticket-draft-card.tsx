@@ -457,6 +457,7 @@ export function AgentTicketDraftCard({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    className={styles.addAcceptanceBtn}
                     disabled={submitting || isUnknown}
                     onClick={() =>
                       setEdit((prev) => ({
@@ -534,6 +535,7 @@ export function AgentTicketDraftCard({
                 </label>
                 <Input
                   id={`draft-page-path-${runId}`}
+                  className={styles.pagePathInput}
                   maxLength={300}
                   value={edit.pagePath}
                   disabled={submitting || isUnknown}
@@ -661,7 +663,7 @@ export function AgentTicketDraftCard({
 
             {financeUncheckWarning && (
               <div className={styles.banner} role="status" data-testid="ticket-draft-finance-warning">
-                {t("draftFinanceUncheckWarning")}
+                {t("draftFinanceUncheckSummaryWarning")}
               </div>
             )}
 

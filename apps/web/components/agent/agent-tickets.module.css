@@ -200,6 +200,11 @@
   border-bottom: 1px solid var(--agent-border, #e0e4e9);
 }
 
+.notifMarkAllBtn {
+  font-weight: 400;
+  border-radius: 10px;
+}
+
 .notifBody {
   flex: 1 1 auto;
   overflow-y: auto;

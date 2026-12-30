@@ -741,6 +741,14 @@ function AgentPageInner() {
   const hasThreadStatusRow = Boolean(activeTurn && (activeTurn.toolSteps.length > 0 || !activeTurn.answer));
   const visiblePhaseLabel = state.phase === "idle" || state.phase === "done" || (state.phase === "streaming" && hasThreadStatusRow) ? "" : t(PHASE_KEYS[state.phase]);
   const livePhaseLabel = state.phase === "idle" ? "" : t(PHASE_KEYS[state.phase]);
+  const lastTurn = turns.at(-1);
+  const lastTurnIsSubmittableDraft = Boolean(
+    ticketEnabled &&
+    lastTurn?.ticketDraft &&
+    lastTurn.ticketDraft.status !== "submitted" &&
+    !lastTurn.ticketDraft.ticket?.id &&
+    !submittedTickets[lastTurn.runId],
+  );
 
   return <AgentSettingsContext.Provider value={appearance}>
     <div className={`agent-workspace ${themeStyles.root}`} data-testid="page-agent" data-empty={empty ? "true" : "false"} {...themed}>
@@ -782,7 +790,7 @@ function AgentPageInner() {
           busy={busy}
           canStop={Boolean(state.runId)}
           sendDisabled={syncing}
-          placeholder={ticketIntent ? t("ticketPlaceholder") : undefined}
+          placeholder={ticketIntent ? t("ticketPlaceholder") : lastTurnIsSubmittableDraft ? t("draftInputPlaceholder") : undefined}
           phaseLabel={visiblePhaseLabel}
           ariaLivePhaseLabel={livePhaseLabel}
           notice={notice?.message ?? null}

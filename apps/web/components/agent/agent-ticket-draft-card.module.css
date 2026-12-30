@@ -308,7 +308,7 @@
 }
 
 .selectTrigger {
-  height: 36px;
+  height: 38px;
   padding: 0 10px;
   border: 1px solid var(--agent-border, var(--border));
   border-radius: 10px;
@@ -316,6 +316,27 @@
   color: var(--agent-text, var(--text));
   font-size: 13.5px;
   justify-content: space-between;
+}
+
+.pagePathInput {
+  height: 38px;
+  border-radius: 10px;
+}
+
+.addAcceptanceBtn {
+  align-self: flex-start;
+  height: auto;
+  padding: 2px 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--agent-accent, var(--primary));
+  background: transparent;
+  border: 0;
+}
+
+.addAcceptanceBtn:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
 }
 
 .selectContent {

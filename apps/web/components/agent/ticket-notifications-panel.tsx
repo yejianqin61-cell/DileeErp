@@ -161,6 +161,7 @@ export function TicketNotificationsPanel({
             type="button"
             variant="secondary"
             size="sm"
+            className={styles.notifMarkAllBtn}
             disabled={!canLoad || unreadIds.length === 0 || markingAll}
             onClick={() => void handleMarkAllRead()}
           >

@@ -144,6 +144,8 @@ export const zh = {
   draftPagePathLabel: "相关页面",
   draftFinanceLabel: "涉及金额",
   draftFinanceUncheckWarning: "取消后，所有同事都能看到这张工单",
+  draftFinanceUncheckSummaryWarning: "已改为不涉及金额，建单后所有同事都能看到这张工单。",
+  draftInputPlaceholder: "哪里不对，直接告诉我",
   draftAttachmentsLabel: "附件",
   draftOriginalLabel: "你的原话",
   draftSimilarLabel: "相似工单",
