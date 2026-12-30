@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Check, CircleDollarSign, Link2, Paperclip, Plus, Store, X } from "lucide-react";
 import { useTranslate } from "../../features/agent-chat/i18n";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import {
   formatTicketNo,
   getTicketErrorMessage,
@@ -11,6 +13,7 @@ import {
 } from "../../lib/agent-tickets";
 import { ApiClientError, apiPost } from "../../lib/api-client";
 import type { TicketDraftTicketInfo, TicketDraftView } from "../../lib/business-query-state";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
@@ -170,6 +173,7 @@ export function AgentTicketDraftCard({
   onSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
 }) {
   const t = useTranslate();
+  const { theme } = useContext(AgentSettingsContext);
   const [localStatus, setLocalStatus] = useState<"open" | "submitted" | "superseded" | "unknown">(
     draft.status,
   );
@@ -180,11 +184,13 @@ export function AgentTicketDraftCard({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [supersededNotice, setSupersededNotice] = useState("");
-  const [financeUncheckWarning, setFinanceUncheckWarning] = useState(false);
+  const financeUncheckWarning = draft.finance_related && !edit.financeRelated;
   const submitLockRef = useRef(false);
   const mountedRef = useRef(true);
   const editSnapshotRef = useRef<DraftEditState | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const pendingFocusRef = useRef<"title" | "goal" | "acceptance" | null>(null);
 
   const effectiveStatus =
     localStatus === "submitted"
@@ -201,6 +207,23 @@ export function AgentTicketDraftCard({
       mountedRef.current = false;
     };
   }, []);
+
+  function focusFieldByName(field: "title" | "goal" | "acceptance") {
+    const selector =
+      field === "title"
+        ? '[data-testid="ticket-draft-title"]'
+        : field === "goal"
+          ? '[data-testid="ticket-draft-goal"]'
+          : '[data-testid="ticket-draft-acceptance-0"]';
+    cardRef.current?.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  useEffect(() => {
+    if (!isEditing || !pendingFocusRef.current) return;
+    const target = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    focusFieldByName(target);
+  }, [isEditing]);
 
   useEffect(() => {
     if (draft.status === "submitted" && draft.ticket) {
@@ -256,6 +279,7 @@ export function AgentTicketDraftCard({
 
   const isUnknown = effectiveStatus === "unknown";
   const uploading = uploads.some((item) => item.status === "uploading");
+  const failedUploadCount = uploads.filter((item) => item.status === "failed").length;
   const uploadedIds = uploads
     .filter((item) => item.status === "uploaded" && item.attachmentId)
     .map((item) => item.attachmentId as string);
@@ -280,25 +304,21 @@ export function AgentTicketDraftCard({
     setIsEditing(true);
   }
 
-  function handleDoneEdit() {
-    editSnapshotRef.current = null;
-    setError("");
-    setIsEditing(false);
-  }
-
-  function handleCancelEdit() {
-    if (editSnapshotRef.current) {
-      const restored = editSnapshotRef.current;
-      setEdit(restored);
-      setFinanceUncheckWarning(draft.finance_related && !restored.financeRelated);
+  function focusInvalidField(field: "title" | "goal" | "acceptance") {
+    if (isEditing) {
+      focusFieldByName(field);
+    } else {
+      pendingFocusRef.current = field;
+      setIsEditing(true);
     }
-    editSnapshotRef.current = null;
-    setError("");
-    setIsEditing(false);
   }
 
-  async function handleConfirm() {
-    if (submitLockRef.current || submitting || uploading || isUnknown || turnStreaming) return;
+  function validateDraftEdit(): {
+    title: string;
+    goal: string;
+    acceptance: string[];
+    openQuestions: string[];
+  } | null {
     const title = edit.title.trim();
     const goal = edit.goal.trim();
     const acceptance = edit.acceptance.map((item) => item.trim()).filter((item) => item.length > 0);
@@ -307,20 +327,44 @@ export function AgentTicketDraftCard({
       .filter((item) => item.length > 0);
 
     if (!title) {
-      setIsEditing(true);
       setError(t("draftTitleRequired"));
-      return;
+      focusInvalidField("title");
+      return null;
     }
     if (!goal) {
-      setIsEditing(true);
       setError(t("draftGoalRequired"));
-      return;
+      focusInvalidField("goal");
+      return null;
     }
     if (acceptance.length < 1 || acceptance.length > 5) {
-      setIsEditing(true);
       setError(t("draftAcceptanceRequired"));
-      return;
+      focusInvalidField("acceptance");
+      return null;
     }
+    return { title, goal, acceptance, openQuestions };
+  }
+
+  function handleDoneEdit() {
+    if (!validateDraftEdit()) return;
+    editSnapshotRef.current = null;
+    setError("");
+    setIsEditing(false);
+  }
+
+  function handleCancelEdit() {
+    if (editSnapshotRef.current) {
+      setEdit(editSnapshotRef.current);
+    }
+    editSnapshotRef.current = null;
+    setError("");
+    setIsEditing(false);
+  }
+
+  async function handleConfirm() {
+    if (submitLockRef.current || submitting || uploading || isUnknown || turnStreaming) return;
+    const validated = validateDraftEdit();
+    if (!validated) return;
+    const { title, goal, acceptance, openQuestions } = validated;
 
     submitLockRef.current = true;
     setSubmitting(true);
@@ -372,7 +416,7 @@ export function AgentTicketDraftCard({
 
   return (
     <div className={styles.wrapper}>
-      <section className={styles.card} data-testid="ticket-draft-card">
+      <section ref={cardRef} className={styles.card} data-testid="ticket-draft-card">
         {isEditing ? (
           <div className={styles.formBody}>
             <p className={styles.eyebrow}>{t("draftHeading")}</p>
@@ -519,7 +563,10 @@ export function AgentTicketDraftCard({
                   >
                     <SelectValue placeholder={t("draftModuleUnset")} />
                   </SelectTrigger>
-                  <SelectContent className={styles.selectContent}>
+                  <SelectContent
+                    className={cn(themeStyles.root, styles.selectContent)}
+                    data-agent-theme={theme}
+                  >
                     <SelectItem value={MODULE_NONE}>{t("draftModuleUnset")}</SelectItem>
                     {MODULE_FILTER_OPTIONS.map((option) => (
                       <SelectItem key={option.value} value={option.value}>
@@ -552,7 +599,6 @@ export function AgentTicketDraftCard({
                 disabled={submitting || isUnknown}
                 onChange={(event) => {
                   const checked = event.target.checked;
-                  setFinanceUncheckWarning(draft.finance_related && !checked);
                   setEdit((prev) => ({ ...prev, financeRelated: checked }));
                 }}
                 data-testid="ticket-draft-finance"
@@ -728,6 +774,12 @@ export function AgentTicketDraftCard({
               </details>
             )}
           </div>
+        )}
+
+        {failedUploadCount > 0 && (
+          <p className={styles.errorText} role="status" data-testid="ticket-draft-failed-attachments">
+            {t("draftFailedAttachmentsHint", { count: failedUploadCount })}
+          </p>
         )}
 
         {error && (

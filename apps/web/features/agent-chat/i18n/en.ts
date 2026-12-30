@@ -154,6 +154,7 @@ export const en: Record<keyof typeof zh, string> = {
   draftConfirm: "Confirm ticket",
   draftSubmitting: "Submitting…",
   draftUploading: "Uploading attachments…",
+  draftFailedAttachmentsHint: "{count} attachment(s) failed to upload and will not be submitted with the ticket",
   draftConfirmHint: "A ticket is created only after you confirm. You can also ask AI to revise it.",
   draftSubmitted: "Ticket created",
   draftViewTicket: "View ticket",

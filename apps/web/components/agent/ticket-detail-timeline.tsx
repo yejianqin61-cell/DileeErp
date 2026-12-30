@@ -308,6 +308,7 @@ export function TicketDetailTimeline({
                 }
                 if (entry.kind === "notice") {
                   const rawText = readNoticeText(entry.notice.data);
+                  if (!rawText.trim()) return null;
                   const { headline, rest } = splitFirstLine(rawText);
                   const isQuestionNotice = entry.notice.data?.kind === "question";
                   return (

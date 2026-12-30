@@ -152,6 +152,7 @@ export const zh = {
   draftConfirm: "确认建单",
   draftSubmitting: "提交中…",
   draftUploading: "附件上传中…",
+  draftFailedAttachmentsHint: "有 {count} 个附件没有上传成功，不会随工单提交",
   draftConfirmHint: "点确认后才会建单。想改内容，也可以直接在对话里告诉 AI。",
   draftSubmitted: "已建单",
   draftViewTicket: "查看工单",
