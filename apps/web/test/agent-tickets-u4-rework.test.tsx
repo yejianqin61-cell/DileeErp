@@ -387,7 +387,10 @@ describe("U4 返工项回归", () => {
     const lightVars = parseCssVars(lightMatch![1]);
     const darkVars = parseCssVars(darkMatch![1]);
 
-    expect(lightVars["--agent-pending"]).toBe("#a56500");
+    expect(contrastRatio(lightVars["--agent-pending"], lightVars["--agent-bg"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(lightVars["--agent-pending"], lightVars["--agent-sidebar-bg"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(lightVars["--agent-pending"], lightVars["--agent-hover-bg"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(lightVars["--agent-pending"], lightVars["--agent-active-bg"])).toBeGreaterThanOrEqual(4.5);
     expect(darkVars["--agent-pending"]).toBe("#f0b35c");
 
     const warningBannerMatch = listCss.match(/\.bannerWarning\s*\{([^}]*)\}/);

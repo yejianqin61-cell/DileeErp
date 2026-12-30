@@ -119,6 +119,7 @@ export function AgentSessionMenu({
           aria-describedby={undefined}
           className={cn("agent-sidebar-menu", themeStyles.root)}
           data-agent-theme={theme}
+          data-testid={menuTestId}
           style={menuAnchor ? { top: `${menuAnchor.top}px`, left: `${menuAnchor.left}px` } : undefined}
           onKeyDown={handleMenuKeyDown}
           onOpenAutoFocus={(event) => {
@@ -145,7 +146,6 @@ export function AgentSessionMenu({
           <div
             role="menu"
             className="agent-sidebar-menu-list"
-            data-testid={menuTestId}
             aria-labelledby={titleId}
             aria-describedby={deleteDisabled ? hintId : undefined}
           >
