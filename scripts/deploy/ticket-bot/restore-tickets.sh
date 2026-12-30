@@ -5,6 +5,26 @@ umask 077
 SOURCE=""
 DEST="/opt/dilee/agent/tickets"
 
+find_node() {
+  if [ -n "${TICKET_BACKUP_NODE:-}" ] && [ -x "$TICKET_BACKUP_NODE" ]; then
+    printf '%s\n' "$TICKET_BACKUP_NODE"
+    return 0
+  fi
+  local from_path=""
+  if from_path="$(command -v node 2>/dev/null)"; then
+    printf '%s\n' "$from_path"
+    return 0
+  fi
+  local candidate
+  for candidate in /usr/bin/node /usr/local/bin/node /opt/node24/bin/node; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --source)
@@ -43,6 +63,10 @@ if [ -z "$DEST" ]; then
 fi
 
 check_dest_empty_or_absent() {
+  if [ -L "$DEST" ]; then
+    echo "destination is a symlink (possibly dangling): $DEST" >&2
+    exit 1
+  fi
   if [ -e "$DEST" ]; then
     if [ ! -d "$DEST" ]; then
       echo "destination exists and is not a directory: $DEST" >&2
@@ -57,15 +81,40 @@ check_dest_empty_or_absent() {
 
 check_dest_empty_or_absent
 
+NODE_BIN="$(find_node || true)"
+if [ -z "$NODE_BIN" ]; then
+  echo "找不到 node" >&2
+  exit 1
+fi
+
 WORK_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
 
+LC_ALL=C tar -tvzf "$SOURCE" > "$WORK_DIR/tar.verbose"
+while IFS= read -r line; do
+  entry_type="${line:0:1}"
+  if [ "$entry_type" != "-" ] && [ "$entry_type" != "d" ]; then
+    echo "archive contains disallowed entry type: $line" >&2
+    exit 1
+  fi
+done < "$WORK_DIR/tar.verbose"
+
+LC_ALL=C tar -tzf "$SOURCE" > "$WORK_DIR/tar.list"
+while IFS= read -r entry; do
+  case "$entry" in
+    /*|..|../*|*/../*|*/..)
+      echo "archive contains disallowed path: $entry" >&2
+      exit 1
+      ;;
+  esac
+done < "$WORK_DIR/tar.list"
+
 tar -xzf "$SOURCE" -C "$WORK_DIR"
 
-if [ ! -f "$WORK_DIR/MANIFEST.sha256" ] || [ ! -d "$WORK_DIR/data" ]; then
+if [ -L "$WORK_DIR/MANIFEST.sha256" ] || [ -L "$WORK_DIR/data" ] || [ ! -f "$WORK_DIR/MANIFEST.sha256" ] || [ ! -d "$WORK_DIR/data" ]; then
   echo "invalid backup archive: missing MANIFEST.sha256 or data" >&2
   exit 1
 fi
@@ -81,7 +130,7 @@ if [ "$actual_files" != "$manifest_files" ]; then
   exit 1
 fi
 
-node -e '
+"$NODE_BIN" -e '
   const fs = require("fs");
   const path = require("path");
   function walk(dir) {

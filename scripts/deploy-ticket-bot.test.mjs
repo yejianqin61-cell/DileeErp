@@ -7,7 +7,11 @@ import {
   existsSync,
   rmSync,
   statSync,
+  lstatSync,
   utimesSync,
+  symlinkSync,
+  linkSync,
+  chmodSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -425,5 +429,433 @@ test("反例: --dest 为普通文件时恢复非 0 且原文件不变", () => {
     const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
     assert.notEqual(r.status, 0);
     assert.equal(readFileSync(dest, "utf8"), "do-not-touch");
+  });
+});
+
+function createValidArchive(tmp, src, backups) {
+  const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+    TICKET_BACKUP_LOG: join(tmp, "backup.log"),
+  });
+  assert.equal(b.status, 0, b.stderr || b.stdout);
+  const name = readdirSync(backups).find((f) => f.endsWith(".tar.gz"));
+  return join(backups, name);
+}
+
+test("返工1: 恢复拒绝包内符号链接、硬链接、管道及 MANIFEST/data 本身为符号链接", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    const cases = [
+      {
+        name: "data-symlink-entry",
+        build: (unpack, out) => {
+          symlinkSync("/etc/passwd", join(unpack, "data", "evil-link"));
+          const c = spawnSync("tar", ["-czf", out, "-C", unpack, "MANIFEST.sha256", "data"], {
+            encoding: "utf8",
+          });
+          assert.equal(c.status, 0, c.stderr);
+        },
+      },
+      {
+        name: "data-dir-is-symlink",
+        build: (unpack, out) => {
+          const realData = join(unpack, "real-data");
+          spawnSync("mv", [join(unpack, "data"), realData]);
+          symlinkSync("real-data", join(unpack, "data"));
+          const c = spawnSync(
+            "tar",
+            ["-czf", out, "-C", unpack, "MANIFEST.sha256", "real-data", "data"],
+            { encoding: "utf8" },
+          );
+          assert.equal(c.status, 0, c.stderr);
+        },
+      },
+      {
+        name: "manifest-is-symlink",
+        build: (unpack, out) => {
+          const realManifest = join(unpack, "real-manifest");
+          spawnSync("mv", [join(unpack, "MANIFEST.sha256"), realManifest]);
+          symlinkSync("real-manifest", join(unpack, "MANIFEST.sha256"));
+          const c = spawnSync(
+            "tar",
+            ["-czf", out, "-C", unpack, "real-manifest", "MANIFEST.sha256", "data"],
+            { encoding: "utf8" },
+          );
+          assert.equal(c.status, 0, c.stderr);
+        },
+      },
+      {
+        name: "data-hardlink-entry",
+        build: (unpack, out) => {
+          linkSync(join(unpack, "data", "tk_1.json"), join(unpack, "data", "hard.json"));
+          const c = spawnSync("tar", ["-czf", out, "-C", unpack, "MANIFEST.sha256", "data"], {
+            encoding: "utf8",
+          });
+          assert.equal(c.status, 0, c.stderr);
+        },
+      },
+      {
+        name: "data-fifo-entry",
+        build: (unpack, out) => {
+          const mk = spawnSync("mkfifo", [join(unpack, "data", "pipe.fifo")], { encoding: "utf8" });
+          assert.equal(mk.status, 0, mk.stderr);
+          const c = spawnSync("tar", ["-czf", out, "-C", unpack, "MANIFEST.sha256", "data"], {
+            encoding: "utf8",
+          });
+          assert.equal(c.status, 0, c.stderr);
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      const unpack = join(tmp, `unpack-${tc.name}`);
+      const out = join(tmp, `${tc.name}.tar.gz`);
+      const dest = join(tmp, `dest-${tc.name}`);
+      mkdirSync(unpack, { recursive: true });
+      assert.equal(spawnSync("tar", ["-xzf", archivePath, "-C", unpack]).status, 0);
+      tc.build(unpack, out);
+
+      const r = runBash(restoreScript, ["--source", out, "--dest", dest]);
+      assert.notEqual(r.status, 0, `${tc.name} should be rejected`);
+      assert.equal(existsSync(dest), false, `${tc.name} should not create dest`);
+    }
+  });
+});
+
+test("返工1: 恢复在解包前拒绝绝对路径和含 .. 的条目", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    const unpack = join(tmp, "unpack-abs");
+    mkdirSync(unpack, { recursive: true });
+    assert.equal(spawnSync("tar", ["-xzf", archivePath, "-C", unpack]).status, 0);
+    const absArchive = join(tmp, "abs.tar.gz");
+    const c1 = spawnSync(
+      "tar",
+      ["-P", "-czf", absArchive, join(unpack, "MANIFEST.sha256"), join(unpack, "data")],
+      { encoding: "utf8" },
+    );
+    assert.equal(c1.status, 0, c1.stderr);
+
+    const dest1 = join(tmp, "dest-abs");
+    const r1 = runBash(restoreScript, ["--source", absArchive, "--dest", dest1]);
+    assert.notEqual(r1.status, 0);
+    assert.equal(existsSync(dest1), false);
+
+    const dotdotSrc = join(tmp, "dotdot-src");
+    mkdirSync(join(dotdotSrc, "sub"), { recursive: true });
+    writeFileSync(join(dotdotSrc, "escape.txt"), "x", "utf8");
+    const dotdotArchive = join(tmp, "dotdot.tar.gz");
+    const c2 = spawnSync(
+      "tar",
+      ["-P", "-czf", dotdotArchive, "-C", join(dotdotSrc, "sub"), "../escape.txt"],
+      { encoding: "utf8" },
+    );
+    assert.equal(c2.status, 0, c2.stderr);
+
+    const dest2 = join(tmp, "dest-dotdot");
+    const r2 = runBash(restoreScript, ["--source", dotdotArchive, "--dest", dest2]);
+    assert.notEqual(r2.status, 0);
+    assert.equal(existsSync(dest2), false);
+  });
+});
+
+test("返工1: 备份拒绝源目录里的符号链接并指出文件名", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    symlinkSync("/etc/hosts", join(src, "evil-sym.json"));
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.notEqual(b.status, 0);
+    assert.match(b.stderr, /evil-sym\.json/);
+    assert.equal(existsSync(backups) ? readdirSync(backups).length : 0, 0);
+    assert.match(readFileSync(logFile, "utf8"), /ERROR.*evil-sym\.json/);
+  });
+});
+
+test("返工2: PATH=/usr/bin:/bin 加 TICKET_BACKUP_NODE 时备份与恢复均成功", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const dest = join(tmp, "dest");
+    const logFile = join(tmp, "backup.log");
+    const files = seedTickets(src);
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      PATH: "/usr/bin:/bin",
+      TICKET_BACKUP_NODE: process.execPath,
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.equal(b.status, 0, b.stderr || b.stdout);
+    const archivePath = join(backups, readdirSync(backups).find((f) => f.endsWith(".tar.gz")));
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: "/usr/bin:/bin",
+      TICKET_BACKUP_NODE: process.execPath,
+    });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.deepEqual(readdirSync(dest).sort(), Object.keys(files).sort());
+  });
+});
+
+test("返工2: 完全找不到 node 时备份与恢复非 0 并提示找不到 node", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const dest = join(tmp, "dest");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    const backups2 = join(tmp, "backups-nonode");
+    const b = spawnSync("bash", [backupScript, "--source", src, "--dest", backups2], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", TICKET_BACKUP_LOG: logFile },
+    });
+    assert.notEqual(b.status, 0);
+    assert.match(b.stderr, /找不到 node/);
+    assert.doesNotMatch(b.stderr, /json validation failed/i);
+    assert.match(readFileSync(logFile, "utf8"), /ERROR.*找不到 node/);
+
+    const r = spawnSync("bash", [restoreScript, "--source", archivePath, "--dest", dest], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin" },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /找不到 node/);
+    assert.equal(existsSync(dest), false);
+  });
+});
+
+test("返工2/3: 备份文档 crontab 行显式设置 PATH 且不把错误丢进 /dev/null", () => {
+  const doc = readFileSync(join(root, "docs/deployment/backup-and-restore.md"), "utf8");
+  const sectionIdx = doc.indexOf("## 工单文件备份与恢复");
+  assert.ok(sectionIdx >= 0, "missing ticket backup section");
+  const section = doc.slice(sectionIdx);
+  assert.match(
+    section,
+    /PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin/,
+  );
+  const cronLine = section.split("\n").find((line) => line.includes("40 3 * * *"));
+  assert.ok(cronLine, "missing crontab line");
+  assert.doesNotMatch(cronLine, /\/dev\/null/);
+  assert.match(cronLine, /dilee-ticket-backup\.log/);
+});
+
+test("返工3: 备份脚本参数错误等失败路径也写入 ERROR 日志", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups, "--keep-days", "abc"], {
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.notEqual(b.status, 0);
+    assert.match(readFileSync(logFile, "utf8"), /ERROR/);
+
+    const logFile2 = join(tmp, "backup2.log");
+    const b2 = runBash(backupScript, ["--unknown-flag"], {
+      TICKET_BACKUP_LOG: logFile2,
+    });
+    assert.notEqual(b2.status, 0);
+    assert.match(readFileSync(logFile2, "utf8"), /ERROR/);
+  });
+});
+
+test("返工4: 同一秒重复备份追加 -1、-2 不覆盖且清理规则识别后缀名", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeDate = join(fakeBin, "date");
+    writeFileSync(
+      fakeDate,
+      `#!/usr/bin/env bash
+if [ "\${1:-}" = "+%Y%m%d-%H%M%S" ]; then
+  echo "20261230-034000"
+else
+  exec /bin/date "$@"
+fi
+`,
+      "utf8",
+    );
+    chmodSync(fakeDate, 0o755);
+
+    const env = { PATH: `${fakeBin}:${process.env.PATH}`, TICKET_BACKUP_LOG: logFile };
+    assert.equal(runBash(backupScript, ["--source", src, "--dest", backups], env).status, 0);
+    writeFileSync(join(src, "tk_4.json"), '{"id":"tk_4"}\n', "utf8");
+    assert.equal(runBash(backupScript, ["--source", src, "--dest", backups], env).status, 0);
+    writeFileSync(join(src, "tk_5.json"), '{"id":"tk_5"}\n', "utf8");
+    assert.equal(runBash(backupScript, ["--source", src, "--dest", backups], env).status, 0);
+
+    const names = readdirSync(backups).sort();
+    assert.deepEqual(names, [
+      "tickets-20261230-034000-1.tar.gz",
+      "tickets-20261230-034000-2.tar.gz",
+      "tickets-20261230-034000.tar.gz",
+    ]);
+    const h0 = sha256(join(backups, "tickets-20261230-034000.tar.gz"));
+    const h1 = sha256(join(backups, "tickets-20261230-034000-1.tar.gz"));
+    const h2 = sha256(join(backups, "tickets-20261230-034000-2.tar.gz"));
+    assert.notEqual(h0, h1);
+    assert.notEqual(h1, h2);
+
+    const oldSuffixed = join(backups, "tickets-20261220-034000-1.tar.gz");
+    const oldSuffixed2 = join(backups, "tickets-20261220-034000-12.tar.gz");
+    const recentSuffixed = join(backups, "tickets-20261224-034000-1.tar.gz");
+    const nonMatching = join(backups, "tickets-20261220-034000-extra.tar.gz");
+    for (const f of [oldSuffixed, oldSuffixed2, recentSuffixed, nonMatching]) {
+      writeFileSync(f, "x", "utf8");
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const eightDaysAgo = new Date((nowSec - 8 * 86400 - 60) * 1000);
+    const sixDaysAgo = new Date((nowSec - 6 * 86400) * 1000);
+    utimesSync(oldSuffixed, eightDaysAgo, eightDaysAgo);
+    utimesSync(oldSuffixed2, eightDaysAgo, eightDaysAgo);
+    utimesSync(nonMatching, eightDaysAgo, eightDaysAgo);
+    utimesSync(recentSuffixed, sixDaysAgo, sixDaysAgo);
+
+    assert.equal(runBash(backupScript, ["--source", src, "--dest", backups, "--keep-days", "7"], env).status, 0);
+    assert.equal(existsSync(oldSuffixed), false);
+    assert.equal(existsSync(oldSuffixed2), false);
+    assert.equal(existsSync(recentSuffixed), true);
+    assert.equal(existsSync(nonMatching), true);
+  });
+});
+
+test("返工5: 源目录含反斜杠或换行文件名时备份直接拒绝并指出文件名", () => {
+  withTempDir((tmp) => {
+    for (const badName of ["bad\\name.json", "bad\nname.json"]) {
+      const src = join(tmp, badName.includes("\\") ? "src-bs" : "src-nl");
+      const backups = join(tmp, badName.includes("\\") ? "bak-bs" : "bak-nl");
+      const logFile = join(tmp, badName.includes("\\") ? "bs.log" : "nl.log");
+      seedTickets(src);
+      writeFileSync(join(src, badName), '{"ok":true}\n', "utf8");
+
+      const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+        TICKET_BACKUP_LOG: logFile,
+      });
+      assert.notEqual(b.status, 0);
+      assert.ok(
+        b.stderr.includes(badName) || b.stderr.includes("bad"),
+        `expected stderr to mention filename, got: ${b.stderr}`,
+      );
+      assert.equal(existsSync(backups) ? readdirSync(backups).length : 0, 0);
+      assert.match(readFileSync(logFile, "utf8"), /ERROR/);
+    }
+  });
+});
+
+test("返工6: --dest 是悬空符号链接时恢复给出明确错误", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const dest = join(tmp, "dangling-dest");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    symlinkSync(join(tmp, "does-not-exist"), dest);
+    assert.equal(lstatSync(dest).isSymbolicLink(), true);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /symlink|符号链接/i);
+    assert.equal(lstatSync(dest).isSymbolicLink(), true);
+  });
+});
+
+test("返工7: JSON 校验第一次失败、第二次成功时备份通过（重试机制生效）", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    const counterFile = join(tmp, "cp-count");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(counterFile, "0", "utf8");
+
+    const fakeCp = join(fakeBin, "cp");
+    writeFileSync(
+      fakeCp,
+      `#!/usr/bin/env bash
+count=$(cat "${counterFile}")
+count=$((count + 1))
+echo "$count" > "${counterFile}"
+/bin/cp "$@"
+if [ "$count" -eq 1 ]; then
+  dest="\${@: -1}"
+  echo "{broken" > "$dest/tk_1.json"
+fi
+`,
+      "utf8",
+    );
+    chmodSync(fakeCp, 0o755);
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.equal(b.status, 0, b.stderr || b.stdout);
+    assert.equal(readFileSync(counterFile, "utf8").trim(), "2");
+    assert.equal(readdirSync(backups).filter((f) => f.endsWith(".tar.gz")).length, 1);
+  });
+});
+
+test("返工7: 假 tar 产出坏包时备份因打包后重新核对而失败且不留下产物", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    mkdirSync(fakeBin, { recursive: true });
+
+    const realTar = spawnSync("which", ["tar"], { encoding: "utf8" }).stdout.trim();
+    const fakeTar = join(fakeBin, "tar");
+    writeFileSync(
+      fakeTar,
+      `#!/usr/bin/env bash
+if [ "\${1:-}" = "-czf" ]; then
+  out="$2"
+  "${realTar}" "$@"
+  python3 - "$out" <<'PY'
+import sys
+p = sys.argv[1]
+data = bytearray(open(p, "rb").read())
+data[len(data)//2] ^= 0xff
+open(p, "wb").write(data)
+PY
+  exit 0
+fi
+exec "${realTar}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeTar, 0o755);
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.notEqual(b.status, 0);
+    assert.deepEqual(readdirSync(backups), []);
+    assert.match(readFileSync(logFile, "utf8"), /ERROR/);
   });
 });

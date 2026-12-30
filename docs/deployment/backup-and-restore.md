@@ -165,8 +165,8 @@ sudo docker exec app-postgres-1 pg_dump -U dilee -d dilee_erp -Fc \
 | 恢复脚本 | `scripts/deploy/ticket-bot/restore-tickets.sh`（安装至 `/usr/local/bin/dilee-restore-tickets`） |
 | 源目录 | `/opt/dilee/agent/tickets`（`--source`） |
 | 存放目录 | `/opt/dilee/ticket-backups`（`--dest`，权限 `700`） |
-| 产物 | `tickets-<YYYYmmdd-HHMMSS>.tar.gz`（权限 `600`，内含 `MANIFEST.sha256` 与 `data/`） |
-| 保留 | **7 天**（`--keep-days 7`，仅清理符合命名格式的过期包，且仅在本次备份校验通过后执行） |
+| 产物 | `tickets-<YYYYmmdd-HHMMSS>.tar.gz`（同一秒重复备份自动追加 `-1`、`-2`，权限 `600`，内含 `MANIFEST.sha256` 与 `data/`） |
+| 保留 | **7 天**（`--keep-days 7`，仅清理符合命名格式（含可选 `-<数字>` 后缀）的过期包，且仅在本次备份校验通过后执行） |
 | 执行时间 | 每日 **03:40**（服务器时区 `Asia/Shanghai`） |
 
 ### 安装命令
@@ -181,10 +181,11 @@ sudo chmod 700 /opt/dilee/ticket-backups
 ### root crontab 行
 
 ```cron
-40 3 * * * /usr/local/bin/dilee-backup-tickets >/dev/null 2>&1
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+40 3 * * * /usr/local/bin/dilee-backup-tickets >> /var/log/dilee-ticket-backup.log 2>&1
 ```
 
-日志默认写入 `/var/log/dilee-ticket-backup.log`（可用环境变量 `TICKET_BACKUP_LOG` 覆盖）；写入失败不会中断备份。
+日志默认写入 `/var/log/dilee-ticket-backup.log`（可用环境变量 `TICKET_BACKUP_LOG` 覆盖）；写入失败不会中断备份。若 `node` 不在默认路径，可通过 `TICKET_BACKUP_NODE` 指定可执行文件路径。
 
 ### 恢复步骤
 
