@@ -1,0 +1,582 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { expect, test } from "playwright/test";
+
+const baseURL = process.env.PLAYWRIGHT_BASE_URL;
+const apiBaseURL = process.env.API_BASE_URL || process.env.API_INTERNAL_URL || baseURL;
+const workerKey = process.env.TICKET_WORKER_KEY;
+const adminUsername = process.env.INITIAL_ADMIN_USERNAME;
+const adminPassword = process.env.INITIAL_ADMIN_PASSWORD;
+const shotsDir =
+  process.env.E2E_SHOTS_DIR ||
+  "/tmp/claude-1000/-home-yejianqin-projects-Dilee/e6d257c6-91a1-4951-a710-6c8a8fef7f4f/scratchpad/agy/shots";
+
+test.skip(
+  !baseURL || !apiBaseURL || !workerKey || !adminUsername || !adminPassword,
+  "TEST_BLOCKED: PLAYWRIGHT_BASE_URL, API_BASE_URL, TICKET_WORKER_KEY, INITIAL_ADMIN_USERNAME, INITIAL_ADMIN_PASSWORD are required",
+);
+
+if (process.env.PLAYWRIGHT_CHANNEL) {
+  test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
+}
+
+test.use({ colorScheme: "light" });
+test.setTimeout(180_000);
+
+const VIEWPORTS = [
+  { name: "1280", width: 1280, height: 800, mobile: false },
+  { name: "390", width: 390, height: 844, mobile: true },
+  { name: "375", width: 375, height: 667, mobile: true },
+];
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const workerId = `e2e-worker-${randomUUID().slice(0, 8)}`;
+const workerVersion = "e2e-1.0.0";
+let ticketSeqCounter = 9000 + Math.floor(Math.random() * 500);
+const createdUserIds = [];
+
+function nextTicketNo() {
+  ticketSeqCounter += 1;
+  return `T-${String(ticketSeqCounter).padStart(4, "0")}`;
+}
+
+function makeSnapshot(state, overrides = {}) {
+  const now = new Date().toISOString();
+  return {
+    state,
+    turns_count: 1,
+    original_text: "虚构工单正文",
+    created_at: now,
+    updated_at: now,
+    branch: "feat/e2e-ticket",
+    base_sha: "0000000",
+    revert_of: null,
+    reverted_by: null,
+    watch: null,
+    result: null,
+    deploy: null,
+    ...overrides,
+  };
+}
+
+class FakeWorkerClient {
+  constructor(url, key) {
+    this.url = url.replace(/\/$/, "");
+    this.key = key;
+  }
+
+  async post(route, body) {
+    const response = await fetch(`${this.url}/api/v1/internal/ticket-worker${route}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-worker-key": this.key,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`worker ${route} failed with ${response.status}: ${text}`);
+    }
+    return text ? JSON.parse(text) : {};
+  }
+
+  async heartbeat(queueLength = 0, currentTicketNo = null) {
+    return this.post("/heartbeat", {
+      worker_id: workerId,
+      version: workerVersion,
+      queue_length: queueLength,
+      current_ticket_no: currentTicketNo,
+    });
+  }
+
+  async claim(waitMs = 0) {
+    const res = await this.post("/claim", {
+      worker_id: workerId,
+      version: workerVersion,
+      wait_ms: waitMs,
+    });
+    return res?.data?.command ?? null;
+  }
+
+  async waitForCommand(ticketId, expectedType, timeoutMs = 15_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const cmd = await this.claim(500);
+      if (!cmd) continue;
+      if (cmd.ticket_id === ticketId && cmd.type === expectedType) {
+        return cmd;
+      }
+      await this.ack(cmd.command_id, {
+        status: "rejected",
+        code: "INVALID_STATE",
+        message: `unexpected command ${cmd.type} for ${cmd.ticket_id}`,
+      });
+    }
+    throw new Error(`timed out waiting for ${expectedType} command on ${ticketId}`);
+  }
+
+  async ack(commandId, body) {
+    return this.post(`/commands/${commandId}/ack`, body);
+  }
+
+  async events(items) {
+    return this.post("/events", { events: items });
+  }
+}
+
+async function apiLogin(username, password) {
+  const response = await fetch(`${apiBaseURL.replace(/\/$/, "")}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    throw new Error(`api login failed for ${username}: ${response.status}`);
+  }
+  const cookie = response.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
+  return cookie;
+}
+
+async function createTestUser(adminCookie, roleKey, label) {
+  const suffix = randomUUID().slice(0, 8);
+  const username = `e2e_${roleKey}_${suffix}`;
+  const password = `E2ePass${suffix}1A`;
+  const response = await fetch(`${apiBaseURL.replace(/\/$/, "")}/api/v1/admin/users`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      cookie: adminCookie,
+    },
+    body: JSON.stringify({
+      username,
+      password,
+      display_name: label,
+      role_keys: [roleKey],
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(`create user ${roleKey} failed: ${response.status} ${JSON.stringify(body)}`);
+  }
+  const id = body?.data?.id ?? body?.id;
+  if (id) createdUserIds.push(id);
+  return { id, username, password, roleKey, label };
+}
+
+function attachErrorCollector(page) {
+  const errors = [];
+  const state = { allowResourceError: false };
+  page.on("pageerror", (err) => {
+    errors.push(`pageerror: ${err.message}`);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() !== "error") return;
+    const text = msg.text();
+    if (state.allowResourceError && /Failed to load resource: the server responded with a status of (403|404)/.test(text)) {
+      return;
+    }
+    errors.push(`console.error: ${text}`);
+  });
+  return {
+    errors,
+    setAllowResourceError(flag) {
+      state.allowResourceError = flag;
+    },
+    assertNone() {
+      expect(errors, `unexpected browser errors:\n${errors.join("\n")}`).toEqual([]);
+    },
+  };
+}
+
+async function uiLogin(page, username, password) {
+  await page.goto("/login");
+  await page.getByTestId("login-username").fill(username);
+  await page.getByTestId("login-password").fill(password);
+  await page.getByTestId("login-submit").click();
+  await expect(page).toHaveURL(/^(?!.*\/login).*/, { timeout: 15_000 });
+}
+
+async function assertLayoutAndShot(page, viewport, shotName) {
+  const metrics = await page.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    const smallButtons = [];
+    for (const el of document.querySelectorAll("button, a[role='button']")) {
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.height < 44) {
+        smallButtons.push({
+          text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 40),
+          height: Math.round(rect.height * 10) / 10,
+          width: Math.round(rect.width * 10) / 10,
+        });
+      }
+    }
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      overflow,
+      smallButtons,
+    };
+  });
+
+  mkdirSync(shotsDir, { recursive: true });
+  await page.screenshot({
+    path: path.join(shotsDir, `${shotName}-${viewport.name}.png`),
+    fullPage: true,
+  });
+
+  expect
+    .soft(metrics.scrollWidth, `${shotName}@${viewport.name} horizontal overflow (scrollWidth=${metrics.scrollWidth}, innerWidth=${metrics.innerWidth})`)
+    .toBeLessThanOrEqual(viewport.width);
+
+  if (viewport.mobile) {
+    expect
+      .soft(
+        metrics.smallButtons,
+        `${shotName}@${viewport.name} mobile buttons smaller than 44px: ${JSON.stringify(metrics.smallButtons)}`,
+      )
+      .toEqual([]);
+  }
+}
+
+async function runWorkerToDone(worker, ticketId, ticketText, seqStart = 1) {
+  const submitCmd = await worker.waitForCommand(ticketId, "submit");
+  const ticketNo = nextTicketNo();
+  const botTicketId = `tk_${randomUUID().slice(0, 12)}`;
+  await worker.ack(submitCmd.command_id, {
+    status: "accepted",
+    ticket_no: ticketNo,
+    data: { bot_ticket_id: botTicketId },
+  });
+  const now = new Date().toISOString();
+  await worker.events([
+    {
+      bot_ticket_id: botTicketId,
+      web_ticket_id: ticketId,
+      ticket_no: ticketNo,
+      seq: seqStart,
+      type: "snapshot",
+      at: now,
+      data: makeSnapshot("done", {
+        original_text: ticketText,
+        result: {
+          outcome: "completed",
+          summary: "已完成虚构改动并验证通过",
+          duration_ms: 1500,
+          at: now,
+        },
+        deploy: {
+          ok: true,
+          rolled_back: false,
+          release: "e2e0001",
+          failure: null,
+          warning: null,
+          at: now,
+        },
+      }),
+    },
+  ]);
+  return { ticketNo, botTicketId };
+}
+
+test.describe("agent-tickets e2e", () => {
+  let adminCookie;
+  let worker;
+  let users = {};
+
+  test.beforeAll(async () => {
+    mkdirSync(shotsDir, { recursive: true });
+    worker = new FakeWorkerClient(apiBaseURL, workerKey);
+    await worker.heartbeat(0, null);
+    adminCookie = await apiLogin(adminUsername, adminPassword);
+    users.requester = await createTestUser(adminCookie, "qita", "虚构提单人");
+    users.ordinary = await createTestUser(adminCookie, "qita", "虚构普通同事");
+    users.finance = await createTestUser(adminCookie, "caiwu", "虚构财务");
+    users.boss = await createTestUser(adminCookie, "laoban", "虚构老板");
+    users.admin = { username: adminUsername, password: adminPassword, roleKey: "administrator", label: "管理员" };
+  });
+
+  test.afterAll(async () => {
+    if (!adminCookie) return;
+    for (const id of createdUserIds) {
+      await fetch(`${apiBaseURL.replace(/\/$/, "")}/api/v1/admin/users/${id}/active`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: adminCookie },
+        body: JSON.stringify({ is_active: false }),
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => {});
+    }
+  });
+
+  for (const vp of VIEWPORTS) {
+    test(`case7.full_lifecycle_and_not_ok_${vp.name}`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: "light" });
+      const page = await context.newPage();
+      const collector = attachErrorCollector(page);
+      try {
+        await worker.heartbeat(0, null);
+        await uiLogin(page, users.requester.username, users.requester.password);
+
+        await page.goto("/agent/tickets");
+        await expect(page.getByRole("heading", { name: "工单" })).toBeVisible({ timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "list");
+
+        await page.goto("/agent/tickets/new");
+        await expect(page.getByLabel("需求描述")).toBeVisible({ timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "new-form");
+
+        const ticketText = `虚构需求（${vp.name}）：调整演示列表的筛选栏间距`;
+        await page.getByLabel("需求描述").fill(ticketText);
+        await page.getByLabel("模块").selectOption("sales");
+        await page.getByTestId("ticket-attachment-input").setInputFiles({
+          name: `demo-${vp.name}.png`,
+          mimeType: "image/png",
+          buffer: TINY_PNG,
+        });
+        await expect(page.getByText("已上传")).toBeVisible({ timeout: 15_000 });
+
+        await page.getByTestId("ticket-submit-btn").click();
+        await page.waitForURL(/\/agent\/tickets\/[0-9a-f-]+$/i, { timeout: 15_000 });
+        const ticketId = page.url().split("/").pop();
+
+        const submitCmd = await worker.waitForCommand(ticketId, "submit");
+        const ticketNo = nextTicketNo();
+        const botTicketId = `tk_${randomUUID().slice(0, 12)}`;
+        await worker.ack(submitCmd.command_id, {
+          status: "accepted",
+          ticket_no: ticketNo,
+          data: { bot_ticket_id: botTicketId },
+        });
+
+        await worker.events([
+          {
+            bot_ticket_id: botTicketId,
+            web_ticket_id: ticketId,
+            ticket_no: ticketNo,
+            seq: 1,
+            type: "snapshot",
+            at: new Date().toISOString(),
+            data: makeSnapshot("building", { original_text: ticketText }),
+          },
+        ]);
+        await page.reload();
+        await expect(page.getByTestId("ticket-status-badge")).toHaveText("修改中", { timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "detail-building");
+
+        await worker.events([
+          {
+            bot_ticket_id: botTicketId,
+            web_ticket_id: ticketId,
+            ticket_no: ticketNo,
+            seq: 2,
+            type: "snapshot",
+            at: new Date().toISOString(),
+            data: makeSnapshot("needs_info", { original_text: ticketText }),
+          },
+          {
+            bot_ticket_id: botTicketId,
+            web_ticket_id: ticketId,
+            ticket_no: ticketNo,
+            seq: 3,
+            type: "notice",
+            at: new Date().toISOString(),
+            data: { text: "请补充需要调整的字段名称" },
+          },
+        ]);
+        await page.reload();
+        await expect(page.getByTestId("ticket-status-badge")).toHaveText("需要补充", { timeout: 15_000 });
+        await expect(page.getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "detail-needs-info");
+
+        await page.locator("#ticket-append-input").fill("请把筛选栏间距调整为 12px");
+        await page.getByRole("button", { name: "发送补充" }).click();
+        const appendCmd = await worker.waitForCommand(ticketId, "append");
+        await worker.ack(appendCmd.command_id, { status: "accepted", data: {} });
+
+        const doneAt = new Date().toISOString();
+        await worker.events([
+          {
+            bot_ticket_id: botTicketId,
+            web_ticket_id: ticketId,
+            ticket_no: ticketNo,
+            seq: 4,
+            type: "snapshot",
+            at: doneAt,
+            data: makeSnapshot("done", {
+              turns_count: 2,
+              original_text: ticketText,
+              result: {
+                outcome: "completed",
+                summary: "已按 12px 间距完成调整",
+                duration_ms: 2100,
+                at: doneAt,
+              },
+              deploy: {
+                ok: true,
+                rolled_back: false,
+                release: "e2e0002",
+                failure: null,
+                warning: null,
+                at: doneAt,
+              },
+            }),
+          },
+        ]);
+        await page.goto("/agent/tickets");
+        await expect(page.getByTestId("ticket-notifications-badge")).toBeVisible({ timeout: 15_000 });
+        await page.getByTestId("ticket-notifications-button").click();
+        await expect(page.getByTestId("ticket-notifications-panel")).toBeVisible({ timeout: 15_000 });
+        await expect(
+          page.getByTestId("ticket-notifications-panel").getByRole("link", { name: new RegExp(`已上线，请验收.*${ticketNo}`) }),
+        ).toBeVisible({ timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "notifications");
+
+        await page.goto(`/agent/tickets/${ticketId}`);
+        await expect(page.getByTestId("ticket-status-badge")).toHaveText("待验收", { timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance");
+
+        await page.getByRole("button", { name: "可以了" }).click();
+        await expect(page.getByTestId("ticket-status-badge")).toHaveText("已完成", { timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "detail-completed");
+
+        await page.goto("/agent/tickets/new");
+        const rejectText = `虚构退回需求（${vp.name}）：调整导出按钮位置`;
+        await page.getByLabel("需求描述").fill(rejectText);
+        await page.getByTestId("ticket-submit-btn").click();
+        await page.waitForURL(/\/agent\/tickets\/[0-9a-f-]+$/i, { timeout: 15_000 });
+        const rejectTicketId = page.url().split("/").pop();
+        await runWorkerToDone(worker, rejectTicketId, rejectText, 1);
+
+        await page.reload();
+        await expect(page.getByTestId("ticket-status-badge")).toHaveText("待验收", { timeout: 15_000 });
+        await page.locator("#ticket-accept-input").fill("按钮位置仍然偏右，请调整");
+        await page.getByRole("button", { name: "还不对" }).click();
+        const notOkCmd = await worker.waitForCommand(rejectTicketId, "append");
+        expect(notOkCmd.payload?.text).toContain("按钮位置仍然偏右，请调整");
+        await worker.ack(notOkCmd.command_id, { status: "accepted", data: {} });
+        await page.reload();
+        await expect(page.getByText("按钮位置仍然偏右，请调整")).toBeVisible({ timeout: 15_000 });
+
+        collector.assertNone();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("case8.role_visibility_matrix_matches_design_8_1", async ({ browser }) => {
+    await worker.heartbeat(0, null);
+    const requesterCookie = await apiLogin(users.requester.username, users.requester.password);
+    const normalText = "虚构普通工单正文：优化列表筛选文案";
+    const financeText = "虚构财务工单正文：核对演示金额 98765.43";
+
+    const createViaApi = async (payload) => {
+      const res = await fetch(`${apiBaseURL.replace(/\/$/, "")}/api/v1/business-query/tickets`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: requesterCookie },
+        body: JSON.stringify({ client_request_id: randomUUID(), ...payload }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`seed ticket failed: ${res.status} ${JSON.stringify(body)}`);
+      return body.data.id;
+    };
+
+    const normalTicketId = await createViaApi({ text: normalText, module: "sales", finance_related: false });
+    await runWorkerToDone(worker, normalTicketId, normalText, 1);
+
+    const financeTicketId = await createViaApi({ text: financeText, module: "finance", finance_related: true });
+    await runWorkerToDone(worker, financeTicketId, financeText, 1);
+
+    const matrix = [
+      {
+        user: users.ordinary,
+        normal: { bodyVisible: true, redacted: false, append: true, accept: false, revert: false },
+        finance: { inaccessible: true },
+      },
+      {
+        user: users.finance,
+        normal: { bodyVisible: true, redacted: false, append: true, accept: false, revert: false },
+        finance: { bodyVisible: true, redacted: false, append: true, accept: false, revert: false },
+      },
+      {
+        user: users.boss,
+        normal: { bodyVisible: true, redacted: false, append: true, accept: true, revert: true },
+        finance: { bodyVisible: true, redacted: false, append: true, accept: true, revert: true },
+      },
+      {
+        user: users.admin,
+        normal: { bodyVisible: true, redacted: false, append: true, accept: true, revert: true },
+        finance: { bodyVisible: false, redacted: true, append: false, accept: true, revert: true },
+      },
+    ];
+
+    for (const entry of matrix) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+      const page = await context.newPage();
+      const collector = attachErrorCollector(page);
+      try {
+        await uiLogin(page, entry.user.username, entry.user.password);
+
+        await page.goto(`/agent/tickets/${normalTicketId}`);
+        await expect(page.getByRole("paragraph").filter({ hasText: normalText })).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.normal.append ? 1 : 0);
+        await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.normal.accept ? 1 : 0);
+        await expect(page.getByRole("button", { name: "还不对" })).toHaveCount(entry.normal.accept ? 1 : 0);
+        await expect(page.getByRole("button", { name: "撤销" })).toHaveCount(entry.normal.revert ? 1 : 0);
+
+        if (entry.finance.inaccessible) {
+          collector.setAllowResourceError(true);
+          await page.goto(`/agent/tickets/${financeTicketId}`);
+          await expect(page.getByText(financeText)).toHaveCount(0);
+          await expect(page.getByTestId("ticket-status-badge")).toHaveCount(0);
+          collector.setAllowResourceError(false);
+        } else {
+          await page.goto(`/agent/tickets/${financeTicketId}`);
+          if (entry.finance.redacted) {
+            await expect(page.getByTestId("ticket-redacted-notice")).toBeVisible({ timeout: 15_000 });
+            await expect(page.getByText("98765.43")).toHaveCount(0);
+            await assertLayoutAndShot(page, VIEWPORTS[0], "finance-redacted");
+          } else {
+            await expect(page.getByRole("paragraph").filter({ hasText: financeText })).toBeVisible({ timeout: 15_000 });
+          }
+          await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.finance.append ? 1 : 0);
+          await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.finance.accept ? 1 : 0);
+          await expect(page.getByRole("button", { name: "还不对" })).toHaveCount(entry.finance.accept ? 1 : 0);
+          await expect(page.getByRole("button", { name: "撤销" })).toHaveCount(entry.finance.revert ? 1 : 0);
+        }
+
+        collector.assertNone();
+      } finally {
+        await context.close();
+      }
+    }
+
+    for (const vp of VIEWPORTS.slice(1)) {
+      const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: "light" });
+      const page = await context.newPage();
+      const collector = attachErrorCollector(page);
+      try {
+        await uiLogin(page, users.admin.username, users.admin.password);
+        await page.goto(`/agent/tickets/${financeTicketId}`);
+        await expect(page.getByTestId("ticket-redacted-notice")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByText("98765.43")).toHaveCount(0);
+        await assertLayoutAndShot(page, vp, "finance-redacted");
+        collector.assertNone();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+});
