@@ -11,12 +11,12 @@
 - `apps/web/components/agent/agent-ticket-detail.tsx`：操作区。
 
 **已定**
-- `PATCH /business-query/tickets/:id`，`{title?, module?, brief?, expected_updated_at}`，至少一个可改字段。
+- `PATCH /business-query/tickets/:id`，`{title?, module?, brief?, expected:{title?, module?, brief?}}`，至少一个可改字段。`expected` 为用户打开编辑框时看到的旧值（`module`、`brief` 可为 `null`）；提交了哪个字段，就必须带哪个字段的旧值，否则 400。
 - 权限：提单人、`laoban`、`administrator`。看不到正文的管理员只能改模块，不能改标题和整理稿，响应也不得带出正文。
 - 标题、模块：未取消、未完成验收时随时可改。模块改为 `finance` 时可见性升为 `finance`；从 `finance` 改走不自动降低可见性。
 - 整理稿：仅当 `submit` 命令仍为 `pending`、从未被领取时可改，同一事务更新命令的 `brief`；否则 409 `TICKET_ALREADY_STARTED`，提示「已开始处理，请用补充说明」。锁顺序与领取一致，不得死锁。
 - 原话任何人都不能改。
-- `expected_updated_at` 不符时 409 `TICKET_CHANGED`，不覆盖别人的修改。
+- 加锁后逐字段比较 `expected` 与当前值，任一不同返回 409 `TICKET_CHANGED`，不覆盖别人的修改，且响应不得带出对方改后的内容。未提交的字段不比较，两人分别改不同字段都应成功。机器人执行期间的事件不导致冲突。
 - 每次修改写审计：改了哪些字段，不含正文。修改后唤醒实时推送。
 - `available_actions` 增加 `edit` 与 `edit_brief`，由服务端计算，前端不自行推断。
 - 页面：详情页标题旁「编辑」按钮，弹窗内修改；不可改的字段不显示，并说明原因。冲突时提示刷新，保留已填内容。
@@ -45,7 +45,7 @@
 | 3 | 改整理稿与领取并发 50 轮 | 机器人拿到的内容与数据库一致，无死锁 | HTTP |
 | 4 | 其他普通用户修改 | 403 | HTTP |
 | 5 | 管理员改他人财务工单的标题 | 403，响应无正文 | HTTP |
-| 6 | 两人先后用旧时间戳修改 | 后者 409 | HTTP |
+| 6 | 两人先后用旧值改同一字段 | 后者 409 | HTTP |
 | 7 | 改标题后机器人上报 | 标题仍为用户所改 | HTTP |
 | 8 | 编辑弹窗保存 | 页面更新，请求只含改动字段 | 页面 |
 | 9 | 保存时已开始处理 | 中文提示，内容保留 | 页面 |

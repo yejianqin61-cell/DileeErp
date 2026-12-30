@@ -227,7 +227,7 @@ test("反例: 编辑与 cancel / events / auto-complete / append 并发各 50 �
     const t = await createTicketViaApi(users.sales1.cookie, { title: `c-${i}` });
     const d = await getTicketViaApi(users.sales1.cookie, t.id);
     const [eRes, cRes] = await Promise.all([
-      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `e-${i}`, expected_updated_at: d.updated_at }, { cookie: users.sales1.cookie }),
+      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `e-${i}`, expected: { title: d.title } }, { cookie: users.sales1.cookie }),
       req("POST", `/api/v1/business-query/tickets/${t.id}/actions`, { client_request_id: `cancel_req_${i}`, action: "cancel" }, { cookie: users.sales1.cookie }),
     ]);
     assert.ok(eRes.status === 200 || eRes.status === 409);
@@ -238,7 +238,7 @@ test("反例: 编辑与 cancel / events / auto-complete / append 并发各 50 �
     const t = await createTicketViaApi(users.sales1.cookie, { title: `ev-${i}` });
     const d = await getTicketViaApi(users.sales1.cookie, t.id);
     const [eRes, wRes] = await Promise.all([
-      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `eve-${i}`, expected_updated_at: d.updated_at }, { cookie: users.sales1.cookie }),
+      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `eve-${i}`, expected: { title: d.title } }, { cookie: users.sales1.cookie }),
       workerPost("events", {
         events: [{
           bot_ticket_id: `tk_bev_${i}`,
@@ -272,7 +272,7 @@ test("反例: 编辑与 cancel / events / auto-complete / append 并发各 50 �
     });
     const d = await getTicketViaApi(users.sales1.cookie, t.id);
     const [eRes, acCount] = await Promise.all([
-      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `ace-${i}`, expected_updated_at: d.updated_at }, { cookie: users.sales1.cookie }),
+      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `ace-${i}`, expected: { title: d.title } }, { cookie: users.sales1.cookie }),
       autoComplete.runOnce(),
     ]);
     assert.ok(eRes.status === 200 || eRes.status === 409);
@@ -283,7 +283,7 @@ test("反例: 编辑与 cancel / events / auto-complete / append 并发各 50 �
     const t = await createTicketViaApi(users.sales1.cookie, { title: `ap-${i}` });
     const d = await getTicketViaApi(users.sales1.cookie, t.id);
     const [eRes, aRes] = await Promise.all([
-      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `ape-${i}`, expected_updated_at: d.updated_at }, { cookie: users.sales1.cookie }),
+      req("PATCH", `/api/v1/business-query/tickets/${t.id}`, { title: `ape-${i}`, expected: { title: d.title } }, { cookie: users.sales1.cookie }),
       req("POST", `/api/v1/business-query/tickets/${t.id}/messages`, { client_request_id: `msg_req_${i}`, body: `补充-${i}` }, { cookie: users.sales1.cookie }),
     ]);
     assert.ok(eRes.status === 200 || eRes.status === 409);
@@ -308,9 +308,9 @@ test("反例: 403/404 不可区分财务工单与不存在工单，管理员脱�
   const dNorm = await getTicketViaApi(users.sales1.cookie, norm.id);
   const dFinReq = await getTicketViaApi(users.sales1.cookie, fin.id);
 
-  const missingRes = await req("PATCH", `/api/v1/business-query/tickets/${randomUUID()}`, { title: "x", expected_updated_at: dNorm.updated_at }, { cookie: users.sales2.cookie });
-  const finRes = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { title: "x", expected_updated_at: dFinReq.updated_at }, { cookie: users.sales2.cookie });
-  const normRes = await req("PATCH", `/api/v1/business-query/tickets/${norm.id}`, { title: "x", expected_updated_at: dNorm.updated_at }, { cookie: users.sales2.cookie });
+  const missingRes = await req("PATCH", `/api/v1/business-query/tickets/${randomUUID()}`, { title: "x", expected: { title: dNorm.title } }, { cookie: users.sales2.cookie });
+  const finRes = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { title: "x", expected: { title: dFinReq.title } }, { cookie: users.sales2.cookie });
+  const normRes = await req("PATCH", `/api/v1/business-query/tickets/${norm.id}`, { title: "x", expected: { title: dNorm.title } }, { cookie: users.sales2.cookie });
   assert.equal(missingRes.status, 404);
   assert.equal(finRes.status, 404);
   assert.equal(missingRes.json.error.code, finRes.json.error.code);
@@ -318,17 +318,17 @@ test("反例: 403/404 不可区分财务工单与不存在工单，管理员脱�
   assert.equal(normRes.status, 403);
 
   const adminD = await getTicketViaApi(users.admin.cookie, fin.id);
-  const rBrief = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { brief: "尝试写整理稿", expected_updated_at: adminD.updated_at }, { cookie: users.admin.cookie });
+  const rBrief = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { brief: "尝试写整理稿", expected: { brief: null } }, { cookie: users.admin.cookie });
   assert.equal(rBrief.status, 403);
   assert.equal(JSON.stringify(rBrief.json).includes(secretTitle), false);
   assert.equal(JSON.stringify(rBrief.json).includes(secretText), false);
 
-  const rStale = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { module: "procurement", expected_updated_at: "2026-01-01T00:00:00.000Z" }, { cookie: users.admin.cookie });
+  const rStale = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { module: "procurement", expected: { module: "sales" } }, { cookie: users.admin.cookie });
   assert.equal(rStale.status, 409);
   assert.equal(JSON.stringify(rStale.json).includes(secretTitle), false);
   assert.equal(JSON.stringify(rStale.json).includes(secretText), false);
 
-  const rMod = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { module: "procurement", expected_updated_at: adminD.updated_at }, { cookie: users.admin.cookie });
+  const rMod = await req("PATCH", `/api/v1/business-query/tickets/${fin.id}`, { module: "procurement", expected: { module: adminD.module } }, { cookie: users.admin.cookie });
   assert.equal(rMod.status, 200);
   assert.equal(JSON.stringify(rMod.json).includes(secretTitle), false);
   assert.equal(JSON.stringify(rMod.json).includes(secretText), false);
@@ -353,7 +353,7 @@ test("反例: 改标题后 import 重导与飞书工单首次快照均不覆盖�
     },
   });
   const fd = await getTicketViaApi(users.sales1.cookie, feishu.id);
-  const fEdit = await req("PATCH", `/api/v1/business-query/tickets/${feishu.id}`, { title: "用户手动重命名的飞书单", expected_updated_at: fd.updated_at }, { cookie: users.sales1.cookie });
+  const fEdit = await req("PATCH", `/api/v1/business-query/tickets/${feishu.id}`, { title: "用户手动重命名的飞书单", expected: { title: fd.title } }, { cookie: users.sales1.cookie });
   assert.equal(fEdit.status, 200);
   await workerPost("events", {
     events: [{
@@ -435,7 +435,7 @@ test("反例: 模块改为 finance 后列表、通知脱敏、相似工单与 SS
   const patchRes = await req(
     "PATCH",
     `/api/v1/business-query/tickets/${created.id}`,
-    { module: "finance", expected_updated_at: detail.updated_at },
+    { module: "finance", expected: { module: detail.module } },
     { cookie: users.sales1.cookie },
   );
   assert.equal(patchRes.status, 200);
@@ -468,25 +468,25 @@ test("反例: 校验边界与开关关闭、取消和验收态拒绝编辑", asy
   const created = await createTicketViaApi(users.sales1.cookie);
   const detail = await getTicketViaApi(users.sales1.cookie, created.id);
 
-  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie })).status, 400);
-  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "   ", expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie })).status, 400);
-  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { brief: "  \n ", expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie })).status, 400);
-  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "字".repeat(121), expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie })).status, 400);
+  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { expected: {} }, { cookie: users.sales1.cookie })).status, 400);
+  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "   ", expected: { title: detail.title } }, { cookie: users.sales1.cookie })).status, 400);
+  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { brief: "  \n ", expected: { brief: detail.brief } }, { cookie: users.sales1.cookie })).status, 400);
+  assert.equal((await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "字".repeat(121), expected: { title: detail.title } }, { cookie: users.sales1.cookie })).status, 400);
 
   process.env.AGENT_TICKETS_ENABLED = "false";
-  const rOff = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie });
+  const rOff = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected: { title: detail.title } }, { cookie: users.sales1.cookie });
   assert.equal(rOff.status, 503);
   assert.equal(rOff.json.error.code, "AGENT_TICKETS_DISABLED");
   process.env.AGENT_TICKETS_ENABLED = "true";
 
   await prisma.agentTicket.update({ where: { id: created.id }, data: { cancelledAt: currentNow } });
-  const rCancel = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected_updated_at: detail.updated_at }, { cookie: users.sales1.cookie });
+  const rCancel = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected: { title: detail.title } }, { cookie: users.sales1.cookie });
   assert.equal(rCancel.status, 409);
   assert.equal(rCancel.json.error.code, "INVALID_STATE");
 
   await prisma.agentTicket.update({ where: { id: created.id }, data: { cancelledAt: null, acceptedAt: currentNow } });
   const dAcc = await getTicketViaApi(users.sales1.cookie, created.id);
-  const rAcc = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected_updated_at: dAcc.updated_at }, { cookie: users.sales1.cookie });
+  const rAcc = await req("PATCH", `/api/v1/business-query/tickets/${created.id}`, { title: "x", expected: { title: dAcc.title } }, { cookie: users.sales1.cookie });
   assert.equal(rAcc.status, 409);
   assert.equal(rAcc.json.error.code, "INVALID_STATE");
 });

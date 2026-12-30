@@ -270,8 +270,11 @@ export class TicketsService {
     }
   }
 
-  async readActiveRoleKeys(userId: string): Promise<string[]> {
-    const rows = await this.prisma.userRole.findMany({
+  async readActiveRoleKeys(
+    userId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<string[]> {
+    const rows = await db.userRole.findMany({
       where: {
         userId,
         user: { isActive: true, deletedAt: null },
@@ -1783,9 +1786,18 @@ export class TicketsService {
     if (hasBrief && dto.brief!.trim().length === 0) {
       throw new BadRequestException({ code: "VALIDATION_ERROR", message: "整理稿不能为空" });
     }
-    const expectedUpdatedAt = new Date(dto.expected_updated_at);
-    if (Number.isNaN(expectedUpdatedAt.getTime())) {
-      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "更新时间格式无效" });
+    const expected = dto.expected;
+    if (!expected || typeof expected !== "object" || Array.isArray(expected)) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "缺少旧值对象" });
+    }
+    if (hasTitle && (!Object.hasOwn(expected, "title") || typeof expected.title !== "string")) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "修改标题必须提供旧值" });
+    }
+    if (hasModule && (!Object.hasOwn(expected, "module") || expected.module === undefined)) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "修改模块必须提供旧值" });
+    }
+    if (hasBrief && (!Object.hasOwn(expected, "brief") || expected.brief === undefined)) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "修改整理稿必须提供旧值" });
     }
 
     const roleKeys = await this.readActiveRoleKeys(user.id);
@@ -1798,79 +1810,106 @@ export class TicketsService {
       throw new ForbiddenException({ code: "FORBIDDEN", message: "无权修改该工单的正文内容" });
     }
 
-    const changedFields: string[] = [];
-    if (hasTitle) changedFields.push("title");
-    if (hasModule) changedFields.push("module");
-    if (hasBrief) changedFields.push("brief");
-
     const now = this.now();
-    let commandUpdated = false;
-
-    await this.prisma.$transaction(async (tx) => {
+    const outcome = await this.prisma.$transaction(async (tx) => {
       await this.projection.lockTickets(tx, [ticket.id]);
       const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
       if (!latest) {
         throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
       }
+
+      const latestRoleKeys = await this.readActiveRoleKeys(user.id, tx);
+      const latestIsRequester = latest.requesterId === user.id;
+      const latestPerms = resolveTicketPermissions(latestRoleKeys, latestIsRequester, latest.visibility);
+      if (latestPerms.readLevel === "none") {
+        throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+      }
+      if (!latestPerms.canOperate) {
+        throw new ForbiddenException({ code: "FORBIDDEN", message: "无权编辑该工单" });
+      }
+      if (latestPerms.readLevel === "redacted" && (hasTitle || hasBrief)) {
+        throw new ForbiddenException({ code: "FORBIDDEN", message: "无权修改该工单的正文内容" });
+      }
+
       if (latest.cancelledAt != null || latest.acceptedAt != null) {
         throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能编辑工单" });
       }
-      if (latest.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+
+      if (
+        (hasTitle && latest.title !== expected.title) ||
+        (hasModule && (latest.module ?? null) !== (expected.module ?? null)) ||
+        (hasBrief && (latest.brief ?? null) !== (expected.brief ?? null))
+      ) {
         throw new ConflictException({ code: "TICKET_CHANGED", message: "工单已被他人修改，请刷新后重试" });
       }
 
-      const submitRows = await tx.$queryRaw<Array<{ id: string; state: string; attempt: number; payload: Prisma.JsonValue }>>`
-        SELECT "id", "state", "attempt", "payload"
-        FROM "agent_ticket_commands"
-        WHERE "ticket_id" = ${latest.id}::uuid AND "type" = 'submit'
-        ORDER BY "queue_no" ASC
-        LIMIT 1
-        FOR UPDATE
-      `;
-      const submitCmd = submitRows[0] ?? null;
-      const submitEditable = submitCmd !== null && submitCmd.state === "pending" && submitCmd.attempt === 0;
-
-      if (hasBrief && !submitEditable) {
-        throw new ConflictException({
-          code: "TICKET_ALREADY_STARTED",
-          message: "已开始处理，请用补充说明",
-        });
+      const titleChanged = hasTitle && nextTitle !== latest.title;
+      const moduleChanged = hasModule && dto.module !== latest.module;
+      const briefChanged = hasBrief && dto.brief !== latest.brief;
+      if (!titleChanged && !moduleChanged && !briefChanged) {
+        return { changed: false, commandUpdated: false };
       }
 
-      if (submitCmd && submitEditable && (hasTitle || hasBrief)) {
-        const basePayload = asRecord(submitCmd.payload) ?? {};
-        const nextPayload: Record<string, unknown> = { ...basePayload };
-        let touched = false;
-        if (hasTitle && Object.hasOwn(basePayload, "title")) {
-          nextPayload.title = nextTitle;
-          touched = true;
-        }
-        if (hasBrief) {
-          nextPayload.brief = dto.brief;
-          touched = true;
-        }
-        if (touched) {
-          await tx.agentTicketCommand.update({
-            where: { id: submitCmd.id },
-            data: {
-              payload: nextPayload as Prisma.InputJsonValue,
-              updatedAt: now,
-            },
+      const changedFields: string[] = [];
+      if (titleChanged) changedFields.push("title");
+      if (moduleChanged) changedFields.push("module");
+      if (briefChanged) changedFields.push("brief");
+
+      let commandUpdated = false;
+      if (titleChanged || briefChanged) {
+        const submitRows = await tx.$queryRaw<Array<{ id: string; state: string; attempt: number; payload: Prisma.JsonValue }>>`
+          SELECT "id", "state", "attempt", "payload"
+          FROM "agent_ticket_commands"
+          WHERE "ticket_id" = ${latest.id}::uuid AND "type" = 'submit'
+          ORDER BY "queue_no" ASC
+          LIMIT 1
+          FOR UPDATE
+        `;
+        const submitCmd = submitRows[0] ?? null;
+        const submitEditable = submitCmd !== null && submitCmd.state === "pending" && submitCmd.attempt === 0;
+
+        if (briefChanged && !submitEditable) {
+          throw new ConflictException({
+            code: "TICKET_ALREADY_STARTED",
+            message: "已开始处理，请用补充说明",
           });
-          commandUpdated = true;
+        }
+
+        if (submitCmd && submitEditable) {
+          const basePayload = asRecord(submitCmd.payload) ?? {};
+          const nextPayload: Record<string, unknown> = { ...basePayload };
+          let touched = false;
+          if (titleChanged && Object.hasOwn(basePayload, "title")) {
+            nextPayload.title = nextTitle;
+            touched = true;
+          }
+          if (briefChanged) {
+            nextPayload.brief = dto.brief;
+            touched = true;
+          }
+          if (touched) {
+            await tx.agentTicketCommand.update({
+              where: { id: submitCmd.id },
+              data: {
+                payload: nextPayload as Prisma.InputJsonValue,
+                updatedAt: now,
+              },
+            });
+            commandUpdated = true;
+          }
         }
       }
 
-      const nextVisibility = hasModule && dto.module === "finance" ? "finance" : latest.visibility;
+      const nextVisibility = moduleChanged && dto.module === "finance" ? "finance" : latest.visibility;
       const visibilityChanged = nextVisibility !== latest.visibility;
       const nextUpdatedAt = new Date(Math.max(now.getTime(), latest.updatedAt.getTime() + 1));
 
       const data: Prisma.AgentTicketUpdateInput = {
         updatedAt: nextUpdatedAt,
       };
-      if (hasTitle) data.title = nextTitle;
-      if (hasModule) data.module = dto.module;
-      if (hasBrief) data.brief = dto.brief;
+      if (titleChanged) data.title = nextTitle;
+      if (moduleChanged) data.module = dto.module;
+      if (briefChanged) data.brief = dto.brief;
       if (visibilityChanged) data.visibility = nextVisibility;
 
       await tx.agentTicket.update({
@@ -1889,12 +1928,15 @@ export class TicketsService {
         },
         tx,
       );
+      return { changed: true, commandUpdated };
     });
 
-    if (commandUpdated) {
-      this.commands.notifyCommandAvailable();
+    if (outcome.changed) {
+      if (outcome.commandUpdated) {
+        this.commands.notifyCommandAvailable();
+      }
+      this.events.emitChanged();
     }
-    this.events.emitChanged();
     return this.getTicket(user, ticket.id);
   }
 

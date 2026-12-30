@@ -6,7 +6,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsISO8601,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -14,6 +14,8 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
+  ValidateNested,
 } from "class-validator";
 
 import { TICKET_MODULES } from "./ticket-intake-utils";
@@ -203,6 +205,20 @@ export class AcceptTicketDto {
   body?: string;
 }
 
+export class EditTicketExpectedDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  title?: string;
+
+  @ValidateIf((_, value) => value !== undefined && value !== null)
+  @IsIn(TICKET_MODULES)
+  module?: (typeof TICKET_MODULES)[number] | null;
+
+  @ValidateIf((_, value) => value !== undefined && value !== null)
+  @IsString()
+  brief?: string | null;
+}
+
 export class EditTicketDto {
   @IsOptional()
   @IsString()
@@ -218,6 +234,8 @@ export class EditTicketDto {
   @MaxLength(8000)
   brief?: string;
 
-  @IsISO8601()
-  expected_updated_at!: string;
+  @IsObject()
+  @ValidateNested()
+  @Type(() => EditTicketExpectedDto)
+  expected!: EditTicketExpectedDto;
 }

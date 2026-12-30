@@ -233,7 +233,7 @@ test("用例1：领取前改整理稿，工单与命令同时更新，机器人�
     `/api/v1/business-query/tickets/${created.id}`,
     {
       brief: newBrief,
-      expected_updated_at: beforeDetail.updated_at,
+      expected: { brief: beforeDetail.brief },
     },
     { cookie: users.sales1.cookie },
   );
@@ -279,7 +279,7 @@ test("用例2：领取后改整理稿返回 409 TICKET_ALREADY_STARTED 且内容
     `/api/v1/business-query/tickets/${created.id}`,
     {
       brief: "企图覆盖的整理稿",
-      expected_updated_at: afterClaimDetail.updated_at,
+      expected: { brief: afterClaimDetail.brief },
     },
     { cookie: users.sales1.cookie },
   );
@@ -301,7 +301,7 @@ test("用例2：领取后改整理稿返回 409 TICKET_ALREADY_STARTED 且内容
     `/api/v1/business-query/tickets/${created.id}`,
     {
       brief: "释放后再次覆盖",
-      expected_updated_at: releasedDetail.updated_at,
+      expected: { brief: releasedDetail.brief },
     },
     { cookie: users.sales1.cookie },
   );
@@ -324,7 +324,7 @@ test("用例3：改整理稿与领取并发 50 轮，机器人拿到的内容与
         `/api/v1/business-query/tickets/${created.id}`,
         {
           brief: updatedBrief,
-          expected_updated_at: detail.updated_at,
+          expected: { brief: detail.brief },
         },
         { cookie: users.sales1.cookie },
       ),
@@ -363,7 +363,7 @@ test("用例4：其他普通用户修改返回 403", async () => {
     `/api/v1/business-query/tickets/${created.id}`,
     {
       title: "他人越权修改标题",
-      expected_updated_at: detail.updated_at,
+      expected: { title: detail.title },
     },
     { cookie: users.sales2.cookie },
   );
@@ -386,7 +386,7 @@ test("用例5：管理员改他人财务工单的标题返回 403 且响应无�
     `/api/v1/business-query/tickets/${created.id}`,
     {
       title: "提单人自己修改财务标题",
-      expected_updated_at: requesterDetail.updated_at,
+      expected: { title: requesterDetail.title },
     },
     { cookie: users.sales1.cookie },
   );
@@ -403,7 +403,7 @@ test("用例5：管理员改他人财务工单的标题返回 403 且响应无�
     `/api/v1/business-query/tickets/${created.id}`,
     {
       title: "管理员篡改标题",
-      expected_updated_at: adminDetail.updated_at,
+      expected: { title: requesterDetail.title },
     },
     { cookie: users.admin.cookie },
   );
@@ -416,7 +416,7 @@ test("用例5：管理员改他人财务工单的标题返回 403 且响应无�
     `/api/v1/business-query/tickets/${created.id}`,
     {
       module: "sales",
-      expected_updated_at: adminDetail.updated_at,
+      expected: { module: adminDetail.module },
     },
     { cookie: users.admin.cookie },
   );
@@ -429,17 +429,17 @@ test("用例5：管理员改他人财务工单的标题返回 403 且响应无�
   assert.equal(adminEditModule.json.data.title, "财务工单");
 });
 
-test("用例6：两人先后用旧时间戳修改，后者 409 TICKET_CHANGED", async () => {
+test("用例6：两人先后用旧值改同一字段，后者 409 TICKET_CHANGED", async () => {
   const created = await createTicketViaApi(users.sales1.cookie);
   const detail = await getTicketViaApi(users.sales1.cookie, created.id);
-  const staleUpdatedAt = detail.updated_at;
+  const staleTitle = detail.title;
 
   const first = await req(
     "PATCH",
     `/api/v1/business-query/tickets/${created.id}`,
     {
       title: "第一个人的修改",
-      expected_updated_at: staleUpdatedAt,
+      expected: { title: staleTitle },
     },
     { cookie: users.sales1.cookie },
   );
@@ -450,12 +450,13 @@ test("用例6：两人先后用旧时间戳修改，后者 409 TICKET_CHANGED", 
     `/api/v1/business-query/tickets/${created.id}`,
     {
       title: "第二个人的覆盖",
-      expected_updated_at: staleUpdatedAt,
+      expected: { title: staleTitle },
     },
     { cookie: users.laoban.cookie },
   );
   assert.equal(second.status, 409);
   assert.equal(second.json.error.code, "TICKET_CHANGED");
+  assert.equal(JSON.stringify(second.json).includes("第一个人的修改"), false);
 
   const latest = await getTicketViaApi(users.sales1.cookie, created.id);
   assert.equal(latest.title, "第一个人的修改");
@@ -474,7 +475,7 @@ test("用例7：改标题后机器人上报，标题仍为用户所改；模块�
     {
       title: "用户改过的标题",
       module: "finance",
-      expected_updated_at: detail.updated_at,
+      expected: { title: detail.title, module: detail.module },
     },
     { cookie: users.sales1.cookie },
   );
