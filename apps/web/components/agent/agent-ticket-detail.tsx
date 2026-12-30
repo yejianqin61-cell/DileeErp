@@ -219,10 +219,15 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [editLatest, setEditLatest] = useState<EditLatestSnapshot | null>(null);
   const [editDirty, setEditDirty] = useState<EditDirtyState>(EMPTY_EDIT_DIRTY);
   const [editCanEdit, setEditCanEdit] = useState(true);
+  const [editNeedsReload, setEditNeedsReload] = useState(false);
 
   const mountedRef = useRef(true);
   const ticketIdRef = useRef(ticketId);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const inFlightGetsRef = useRef<Set<AbortController>>(new Set());
+  const detailSeqRef = useRef(0);
+  const activeWritesRef = useRef(0);
+  const pendingRefreshRef = useRef(false);
   const pollAbortRef = useRef<AbortController | null>(null);
   const requestIdTrackerRef = useRef(new RequestIdTracker());
   const appendLockRef = useRef(false);
@@ -232,6 +237,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const editOpenRef = useRef(false);
   const editInitialRef = useRef<EditInitialState | null>(null);
   const editDirtyRef = useRef<EditDirtyState>(EMPTY_EDIT_DIRTY);
+  const editNeedsReloadRef = useRef(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markedReadTicketIdRef = useRef<string | null>(null);
   const ticketSummaryCtxRef = useRef(ticketSummaryCtx);
@@ -241,6 +247,61 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   editOpenRef.current = editOpen;
   editInitialRef.current = editInitial;
   editDirtyRef.current = editDirty;
+  editNeedsReloadRef.current = editNeedsReload;
+
+  const abortDetailLoads = useCallback(() => {
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    for (const controller of inFlightGetsRef.current) {
+      controller.abort();
+    }
+    inFlightGetsRef.current.clear();
+  }, []);
+
+  const clearEditState = useCallback(() => {
+    editOpenRef.current = false;
+    editInitialRef.current = null;
+    editDirtyRef.current = EMPTY_EDIT_DIRTY;
+    editNeedsReloadRef.current = false;
+    setEditOpen(false);
+    setEditInitial(null);
+    setEditTitle("");
+    setEditModule("");
+    setEditBrief("");
+    setEditError("");
+    setEditSaving(false);
+    setEditBriefLocked(false);
+    setEditBriefCopied(false);
+    setEditLatest(null);
+    setEditDirty(EMPTY_EDIT_DIRTY);
+    setEditCanEdit(true);
+    setEditNeedsReload(false);
+  }, []);
+
+  const handleAccessLost = useCallback(() => {
+    detailSeqRef.current += 1;
+    pendingRefreshRef.current = false;
+    abortDetailLoads();
+    if (refreshTimerRef.current !== null) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+    setDetail(null);
+    setLoading(false);
+    setError("你已无法查看这张工单");
+    setAppendText("");
+    setAppendUploads([]);
+    setAppendError("");
+    setAcceptText("");
+    setAcceptError("");
+    setActionError("");
+    setActionMessage("");
+    setConfirmKind(null);
+    setRevertPreview(null);
+    setRevertDialogOpen(false);
+    setRevertError("");
+    clearEditState();
+  }, [abortDetailLoads, clearEditState]);
 
   const applyLatestToEdit = useCallback((latest: TicketDetail, mode: "refresh" | "conflict") => {
     const prevInitial = editInitialRef.current;
@@ -342,14 +403,20 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     }
   }, []);
 
-  const loadDetail = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
+  const loadDetail = useCallback(async (opts?: { silent?: boolean; force?: boolean }): Promise<boolean> => {
     const targetTicketId = ticketId;
+    if (opts?.silent && !opts?.force && activeWritesRef.current > 0) {
+      pendingRefreshRef.current = true;
+      return false;
+    }
+    const seq = ++detailSeqRef.current;
     if (!opts?.silent) {
-      loadAbortRef.current?.abort();
+      abortDetailLoads();
       setLoading(true);
       setError("");
     }
     const controller = new AbortController();
+    inFlightGetsRef.current.add(controller);
     if (!opts?.silent) {
       loadAbortRef.current = controller;
     }
@@ -358,13 +425,25 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
         { method: "GET", signal: controller.signal },
       );
-      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        ticketIdRef.current !== targetTicketId ||
+        seq !== detailSeqRef.current
+      ) {
         return false;
       }
       const normalized = normalizeTicketDetail(response.data);
       setDetail(normalized);
       if (opts?.silent && editOpenRef.current) {
-        applyLatestToEdit(normalized, "refresh");
+        if (editNeedsReloadRef.current) {
+          editNeedsReloadRef.current = false;
+          setEditNeedsReload(false);
+          setEditError("");
+          applyLatestToEdit(normalized, "conflict");
+        } else {
+          applyLatestToEdit(normalized, "refresh");
+        }
       }
       setError("");
       if (!opts?.silent && canVisitAgent && markedReadTicketIdRef.current !== targetTicketId) {
@@ -379,19 +458,60 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       }
       return true;
     } catch (err) {
-      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        ticketIdRef.current !== targetTicketId ||
+        seq !== detailSeqRef.current
+      ) {
+        return false;
+      }
+      const isAccessLost =
+        err instanceof ApiClientError &&
+        (err.status === 403 || err.status === 404 || err.code === "FORBIDDEN" || err.code === "TICKET_NOT_FOUND");
+      if (opts?.silent && isAccessLost) {
+        handleAccessLost();
         return false;
       }
       if (!opts?.silent) {
+        if (isAccessLost) {
+          clearEditState();
+          setDetail(null);
+        }
         setError(getTicketErrorMessage(err, "工单详情加载失败"));
       }
       return false;
     } finally {
-      if (mountedRef.current && !opts?.silent && !controller.signal.aborted && ticketIdRef.current === targetTicketId) {
+      inFlightGetsRef.current.delete(controller);
+      if (
+        mountedRef.current &&
+        !opts?.silent &&
+        !controller.signal.aborted &&
+        ticketIdRef.current === targetTicketId &&
+        seq === detailSeqRef.current
+      ) {
         setLoading(false);
       }
     }
-  }, [ticketId, canVisitAgent, applyLatestToEdit]);
+  }, [ticketId, canVisitAgent, applyLatestToEdit, abortDetailLoads, handleAccessLost, clearEditState]);
+
+  const beginWrite = useCallback(() => {
+    activeWritesRef.current += 1;
+    detailSeqRef.current += 1;
+    abortDetailLoads();
+  }, [abortDetailLoads]);
+
+  const endWrite = useCallback((opts?: { skipRefresh?: boolean }) => {
+    activeWritesRef.current = Math.max(0, activeWritesRef.current - 1);
+    if (opts?.skipRefresh) {
+      pendingRefreshRef.current = false;
+      return;
+    }
+    if (activeWritesRef.current === 0 && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false;
+      void loadDetail({ silent: true });
+    }
+  }, [loadDetail]);
 
   async function handleIdempotencyConflict(
     action: string,
@@ -399,7 +519,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setErrorFn: (message: string) => void,
     targetTicketId: string,
   ) {
-    const refreshed = await loadDetail({ silent: true });
+    const refreshed = await loadDetail({ silent: true, force: true });
     if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
     if (refreshed) {
       requestIdTrackerRef.current.rotate(action, payload);
@@ -427,17 +547,20 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      loadAbortRef.current?.abort();
+      abortDetailLoads();
       pollAbortRef.current?.abort();
       if (refreshTimerRef.current !== null) {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
     };
-  }, []);
+  }, [abortDetailLoads]);
 
   useEffect(() => {
-    loadAbortRef.current?.abort();
+    detailSeqRef.current += 1;
+    activeWritesRef.current = 0;
+    pendingRefreshRef.current = false;
+    abortDetailLoads();
     pollAbortRef.current?.abort();
     if (refreshTimerRef.current !== null) {
       clearTimeout(refreshTimerRef.current);
@@ -467,24 +590,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setRevertDialogOpen(false);
     setRevertLoading(false);
     setRevertError("");
-    setEditOpen(false);
-    setEditInitial(null);
-    setEditTitle("");
-    setEditModule("");
-    setEditBrief("");
-    setEditError("");
-    setEditSaving(false);
-    setEditBriefLocked(false);
-    setEditBriefCopied(false);
-    setEditLatest(null);
-    setEditDirty(EMPTY_EDIT_DIRTY);
-    setEditCanEdit(true);
-    editOpenRef.current = false;
-    editInitialRef.current = null;
-    editDirtyRef.current = EMPTY_EDIT_DIRTY;
+    clearEditState();
 
     void loadDetail();
-  }, [ticketId, loadDetail]);
+  }, [ticketId, loadDetail, abortDetailLoads, clearEditState]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -553,6 +662,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     };
     const requestId = requestIdTrackerRef.current.get("append", payload);
     appendLockRef.current = true;
+    beginWrite();
+    let refreshedAfterWrite = false;
     setAppendSubmitting(true);
     setAppendError("");
     try {
@@ -568,16 +679,24 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       setAppendText("");
       setAppendUploads([]);
       setActionMessage("补充说明已提交，正在处理中");
+      refreshedAfterWrite = true;
+      endWrite({ skipRefresh: true });
       await loadDetail({ silent: true });
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
+        refreshedAfterWrite = true;
         await handleIdempotencyConflict("append", payload, setAppendError, targetTicketId);
       } else {
         setAppendError(getTicketErrorMessage(err, "补充说明提交失败，请重试"));
       }
     } finally {
       appendLockRef.current = false;
+      if (!refreshedAfterWrite) {
+        endWrite();
+      } else {
+        endWrite({ skipRefresh: true });
+      }
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setAppendSubmitting(false);
       }
@@ -595,6 +714,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     const payload = { verdict, ...(body ? { body } : {}) };
     const requestId = requestIdTrackerRef.current.get("accept", payload);
     acceptLockRef.current = true;
+    beginWrite();
+    let refreshedAfterWrite = false;
     setAcceptSubmitting(true);
     setAcceptError("");
     try {
@@ -608,16 +729,20 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       requestIdTrackerRef.current.clear("accept");
       setAcceptText("");
+      refreshedAfterWrite = true;
+      endWrite({ skipRefresh: true });
       await loadDetail({ silent: true });
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
+        refreshedAfterWrite = true;
         await handleIdempotencyConflict("accept", payload, setAcceptError, targetTicketId);
       } else {
         setAcceptError(getTicketErrorMessage(err, "验收提交失败，请重试"));
       }
     } finally {
       acceptLockRef.current = false;
+      endWrite({ skipRefresh: refreshedAfterWrite });
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setAcceptSubmitting(false);
       }
@@ -630,6 +755,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     const payload = { action };
     const requestId = requestIdTrackerRef.current.get(action, payload);
     actionLockRef.current = true;
+    beginWrite();
+    let refreshedAfterWrite = false;
     setSubmittingAction(action);
     setActionError("");
     setActionMessage("");
@@ -645,10 +772,13 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       requestIdTrackerRef.current.clear(action);
       setConfirmKind(null);
       setActionMessage("操作已提交，正在处理中");
+      refreshedAfterWrite = true;
+      endWrite({ skipRefresh: true });
       await loadDetail({ silent: true });
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
+        refreshedAfterWrite = true;
         await handleIdempotencyConflict(action, payload, setActionError, targetTicketId);
       } else {
         setActionError(getTicketErrorMessage(err, "操作提交失败，请重试"));
@@ -656,6 +786,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       setConfirmKind(null);
     } finally {
       actionLockRef.current = false;
+      endWrite({ skipRefresh: refreshedAfterWrite });
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setSubmittingAction(null);
       }
@@ -750,6 +881,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     };
     const requestId = requestIdTrackerRef.current.get("revert_confirm", payload);
     actionLockRef.current = true;
+    beginWrite();
+    let refreshedAfterWrite = false;
     setSubmittingAction("revert_confirm");
     setRevertError("");
     try {
@@ -765,16 +898,20 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       setRevertDialogOpen(false);
       setRevertPreview(null);
       setActionMessage("撤销单已创建，正在处理中");
+      refreshedAfterWrite = true;
+      endWrite({ skipRefresh: true });
       await loadDetail({ silent: true });
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
+        refreshedAfterWrite = true;
         await handleIdempotencyConflict("revert_confirm", payload, setRevertError, targetTicketId);
       } else {
         setRevertError(getTicketErrorMessage(err, "确认撤销失败，请重试"));
       }
     } finally {
       actionLockRef.current = false;
+      endWrite({ skipRefresh: refreshedAfterWrite });
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setSubmittingAction(null);
       }
@@ -795,6 +932,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     editInitialRef.current = initial;
     editDirtyRef.current = EMPTY_EDIT_DIRTY;
     editOpenRef.current = true;
+    editNeedsReloadRef.current = false;
     setEditInitial(initial);
     setEditTitle(detail.title);
     setEditModule(detail.module ?? "");
@@ -805,11 +943,12 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setEditLatest(null);
     setEditDirty(EMPTY_EDIT_DIRTY);
     setEditCanEdit(true);
+    setEditNeedsReload(false);
     setEditOpen(true);
   }
 
   async function handleEditSave() {
-    if (editLockRef.current || !editInitial || !editCanEdit) return;
+    if (editLockRef.current || !editInitial || !editCanEdit || editNeedsReloadRef.current) return;
     const dirty = editDirtyRef.current;
     const payload: Record<string, string | null> = {};
     const expected: Record<string, string | null> = {};
@@ -855,6 +994,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
 
     const targetTicketId = ticketId;
     editLockRef.current = true;
+    beginWrite();
     setEditSaving(true);
     setEditError("");
     try {
@@ -866,9 +1006,13 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         },
       );
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      detailSeqRef.current += 1;
+      abortDetailLoads();
       setDetail(normalizeTicketDetail(response.data));
       setEditOpen(false);
       setEditLatest(null);
+      setEditNeedsReload(false);
+      editNeedsReloadRef.current = false;
       setActionMessage("工单已更新");
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
@@ -877,23 +1021,41 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         setEditError("已开始处理，请用补充说明");
       } else if (err instanceof ApiClientError && err.code === "TICKET_CHANGED") {
         setEditError("工单内容已被别人修改，请核对后再保存");
+        const seq = ++detailSeqRef.current;
+        abortDetailLoads();
         try {
           const latestResp = await apiRequest<TicketDetail>(
             `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
             { method: "GET" },
           );
-          if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+          if (!mountedRef.current || ticketIdRef.current !== targetTicketId || seq !== detailSeqRef.current) return;
           const latest = normalizeTicketDetail(latestResp.data);
           setDetail(latest);
+          editNeedsReloadRef.current = false;
+          setEditNeedsReload(false);
           applyLatestToEdit(latest, "conflict");
-        } catch {
-          return;
+        } catch (refreshErr) {
+          if (!mountedRef.current || ticketIdRef.current !== targetTicketId || seq !== detailSeqRef.current) return;
+          const isAccessLost =
+            refreshErr instanceof ApiClientError &&
+            (refreshErr.status === 403 ||
+              refreshErr.status === 404 ||
+              refreshErr.code === "FORBIDDEN" ||
+              refreshErr.code === "TICKET_NOT_FOUND");
+          if (isAccessLost) {
+            handleAccessLost();
+            return;
+          }
+          editNeedsReloadRef.current = true;
+          setEditNeedsReload(true);
+          setEditError("暂时取不到最新内容，请稍后重试");
         }
       } else {
         setEditError(getTicketErrorMessage(err, "保存失败，请重试"));
       }
     } finally {
       editLockRef.current = false;
+      endWrite();
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
         setEditSaving(false);
       }
@@ -1434,7 +1596,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
             </Button>
             <Button
               type="button"
-              disabled={editSaving || !editCanEdit}
+              disabled={editSaving || !editCanEdit || editNeedsReload}
               onClick={() => void handleEditSave()}
               data-testid="ticket-edit-save"
             >

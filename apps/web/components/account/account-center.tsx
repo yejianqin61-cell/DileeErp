@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LogOut, UserPlus } from "lucide-react";
 import { ApiClientError, apiGet, apiPatch, apiPost } from "../../lib/api-client";
 import { clearSessionCache } from "../../lib/clear-session-cache";
@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 
 const ROLE_OPTIONS = SURFACE_ROLES.map((role) => ({ value: role.key, label: role.name }));
 const PASSWORD_HINT = "至少 10 位，且同时包含字母和数字";
+const SESSION_LOST_CODES = ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"];
 
 /**
  * 账号管理中心。
@@ -62,6 +63,9 @@ export function AccountCenter() {
   const [createOpen, setCreateOpen] = useState(false);
   const [roleTarget, setRoleTarget] = useState<ManagedUser | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<ManagedUser | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const loggingOutRef = useRef(false);
 
   const manager = canManageAccounts(profile);
 
@@ -102,8 +106,25 @@ export function AccountCenter() {
   }
 
   async function logout() {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    setLoggingOut(true);
+    setLogoutError("");
+    try {
+      await apiPost("/auth/logout");
+    } catch (cause) {
+      const isUnauthorized =
+        cause instanceof ApiClientError &&
+        (cause.status === 401 || SESSION_LOST_CODES.includes(cause.code));
+      if (!isUnauthorized) {
+        loggingOutRef.current = false;
+        setLoggingOut(false);
+        setLogoutError("退出失败，请重试");
+        notifyError("退出失败，请重试");
+        return;
+      }
+    }
     await clearSessionCache();
-    await apiPost("/auth/logout");
     window.location.href = "/login";
   }
 
@@ -145,7 +166,10 @@ export function AccountCenter() {
             实际权限（后端接口）：{hasAllModules(profile.module_keys) ? "全部业务模块，等同于管理员" : (profile.module_keys.length ? profile.module_keys.map((key) => MODULE_LABELS[key] ?? key).join("、") : "无模块权限")}
           </p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}><Button variant="secondary" onClick={() => void logout()} data-testid="account-logout"><LogOut size={15} />退出登录</Button></div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <Button variant="secondary" disabled={loggingOut} onClick={() => void logout()} data-testid="account-logout"><LogOut size={15} />退出登录</Button>
+          {logoutError && <span role="alert" className="feedback-error" data-testid="account-logout-error">{logoutError}</span>}
+        </div>
       </div>
     </section>
 

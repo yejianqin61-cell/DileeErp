@@ -212,4 +212,283 @@ describe("工单编辑弹窗对抗补充", () => {
       expected: { title: "旧标题" },
     });
   });
+
+  it("保存成功后迟到的旧 GET 不得覆盖新内容", async () => {
+    let getCount = 0;
+    let resolveStaleGet!: (value: Response) => void;
+    const staleGetPromise = new Promise<Response>((resolve) => {
+      resolveStaleGet = resolve;
+    });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        return staleGetPromise;
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+        HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "保存后的新标题" }),
+          meta: {},
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "保存后的新标题");
+
+    await act(async () => {
+      streamState.onEvent?.({
+        ticket_id: TICKET_A,
+        ticket_no: "T-0088",
+        display_status: "queued",
+        updated_at: "2026-12-30T10:01:00.000Z",
+      });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+    expect(getCount).toBe(2);
+
+    await user.click(screen.getByTestId("ticket-edit-save"));
+    await waitFor(() => expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "保存后的新标题" })).toBeVisible();
+
+    await act(async () => {
+      resolveStaleGet(
+        HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "迟到的旧标题" }),
+          meta: {},
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    expect(screen.getByRole("heading", { level: 1, name: "保存后的新标题" })).toBeVisible();
+    expect(screen.queryByText("迟到的旧标题")).toBeNull();
+  });
+
+  it("保存进行中触发的静默刷新会在保存结束后重新取一次", async () => {
+    let getCount = 0;
+    let resolvePatch!: (value: Response) => void;
+    const patchPromise = new Promise<Response>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        return HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "保存后的新标题", brief: "结束后刷新的整理稿" }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () => patchPromise),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "保存后的新标题");
+    await user.click(screen.getByTestId("ticket-edit-save"));
+
+    await act(async () => {
+      streamState.onEvent?.({
+        ticket_id: TICKET_A,
+        ticket_no: "T-0088",
+        display_status: "queued",
+        updated_at: "2026-12-30T10:02:00.000Z",
+      });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+
+    expect(getCount).toBe(1);
+
+    await act(async () => {
+      resolvePatch(
+        HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "保存后的新标题" }),
+          meta: {},
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    await waitFor(() => expect(getCount).toBe(2));
+  });
+
+  it("409 后再取详情返回 403 时清除弹窗与页面正文并提示无权查看，权限恢复后不残留旧内容", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        if (getCount === 2) {
+          return HttpResponse.json(
+            { error: { code: "FORBIDDEN", message: "无权查看" } },
+            { status: 403 },
+          );
+        }
+        return HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "恢复后的标题", original_text: "恢复后的原话", brief: "恢复后的整理稿" }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "已被修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "我填的私密标题");
+    await user.click(screen.getByTestId("ticket-edit-save"));
+
+    expect(await screen.findByText("你已无法查看这张工单")).toBeVisible();
+    expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull();
+    expect(screen.queryByText("工单A原话")).toBeNull();
+    expect(screen.queryByText("我填的私密标题")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "重新加载" }));
+    await screen.findByRole("heading", { level: 1, name: "恢复后的标题" });
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    expect(screen.getByTestId("ticket-edit-title")).toHaveValue("恢复后的标题");
+    expect(screen.getByTestId("ticket-edit-brief")).toHaveValue("恢复后的整理稿");
+    expect(screen.getByTestId("ticket-edit-original")).toHaveTextContent("恢复后的原话");
+    expect(screen.queryByText("我填的私密标题")).toBeNull();
+    expect(screen.queryByText("工单A原话")).toBeNull();
+  });
+
+  it("409 后再取详情网络失败时保留输入、提示稍后重试并禁用保存直到重新取到", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        if (getCount === 2) {
+          return HttpResponse.error();
+        }
+        return HttpResponse.json({
+          data: makeDetail(TICKET_A, { title: "别人改的标题" }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "已被修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    const titleInput = screen.getByTestId("ticket-edit-title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "我的输入内容");
+    await user.click(screen.getByTestId("ticket-edit-save"));
+
+    expect(await screen.findByTestId("ticket-edit-error")).toHaveTextContent("暂时取不到最新内容，请稍后重试");
+    expect(screen.getByTestId("ticket-edit-title")).toHaveValue("我的输入内容");
+    expect(screen.getByTestId("ticket-edit-save")).toBeDisabled();
+
+    await act(async () => {
+      streamState.onEvent?.({
+        ticket_id: TICKET_A,
+        ticket_no: "T-0088",
+        display_status: "queued",
+        updated_at: "2026-12-30T10:03:00.000Z",
+      });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+
+    await waitFor(() => expect(screen.getByTestId("ticket-edit-save")).toBeEnabled());
+    expect(screen.getByTestId("ticket-edit-title")).toHaveValue("我的输入内容");
+    expect(screen.getByTestId("ticket-edit-conflict")).toHaveTextContent("别人改的标题");
+  });
+
+  it("普通静默刷新返回 404 时清除页面正文和弹窗状态", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        return HttpResponse.json(
+          { error: { code: "TICKET_NOT_FOUND", message: "工单不存在" } },
+          { status: 404 },
+        );
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetailPage />
+      </SessionContext.Provider>,
+    );
+
+    await screen.findByText("T-0088");
+    await user.click(screen.getByTestId("ticket-edit-button"));
+    expect(screen.getByTestId("ticket-edit-original")).toHaveTextContent("工单A原话");
+
+    await act(async () => {
+      streamState.onEvent?.({
+        ticket_id: TICKET_A,
+        ticket_no: "T-0088",
+        display_status: "queued",
+        updated_at: "2026-12-30T10:02:00.000Z",
+      });
+      await new Promise((r) => setTimeout(r, 550));
+    });
+
+    expect(await screen.findByText("你已无法查看这张工单")).toBeVisible();
+    expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull();
+    expect(screen.queryByText("工单A原话")).toBeNull();
+  });
 });

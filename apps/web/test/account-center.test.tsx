@@ -270,11 +270,56 @@ describe("账号管理中心 · 退出登录", () => {
     await userEvent.click(await screen.findByTestId("account-logout"));
 
     await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
-    expect(location.href).toBe("/login");
+    await waitFor(() => expect(location.href).toBe("/login"));
     expect(window.sessionStorage.getItem("drafts:u-owner:s-1")).toBeNull();
     expect(window.sessionStorage.getItem("dilee:ticket-draft:r-1")).toBeNull();
     expect(cacheStore.delete).toHaveBeenCalledWith("session:u-owner");
     expect(cacheStore.delete).toHaveBeenCalledWith("drafts:u-owner:new");
     expect(cacheStore.delete).not.toHaveBeenCalledWith("branches:u-owner:s-1");
+  });
+
+  it("退出登录失败时提示「退出失败，请重试」，停在当前页且不清除本地草稿与缓存", async () => {
+    const location = { href: "/account", reload: vi.fn(), assign: vi.fn(), replace: vi.fn() };
+    const shellWindow = Object.create(window) as Window;
+    Object.defineProperty(shellWindow, "location", { value: location, writable: true, configurable: true });
+    vi.stubGlobal("window", shellWindow);
+
+    window.sessionStorage.setItem("drafts:u-owner:s-1", "未发送草稿");
+    cacheStore.keys.mockResolvedValue(["session:u-owner"]);
+    cacheStore.delete.mockResolvedValue(undefined);
+    const calls = stubBackend({
+      onRequest: (call) => (call.url.endsWith("/auth/logout") && call.method === "POST" ? apiErr(500, "INTERNAL_SERVER_ERROR", "服务器错误") : undefined),
+    });
+
+    render(<AccountCenter />);
+    await userEvent.click(await screen.findByTestId("account-logout"));
+
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent("退出失败，请重试");
+    expect(location.href).toBe("/account");
+    expect(window.sessionStorage.getItem("drafts:u-owner:s-1")).toBe("未发送草稿");
+    expect(cacheStore.delete).not.toHaveBeenCalled();
+  });
+
+  it("退出登录返回 401 时视为已退出，清除缓存并跳转登录页", async () => {
+    const location = { href: "/account", reload: vi.fn(), assign: vi.fn(), replace: vi.fn() };
+    const shellWindow = Object.create(window) as Window;
+    Object.defineProperty(shellWindow, "location", { value: location, writable: true, configurable: true });
+    vi.stubGlobal("window", shellWindow);
+
+    window.sessionStorage.setItem("drafts:u-owner:s-1", "未发送草稿");
+    cacheStore.keys.mockResolvedValue(["session:u-owner"]);
+    cacheStore.delete.mockResolvedValue(undefined);
+    const calls = stubBackend({
+      onRequest: (call) => (call.url.endsWith("/auth/logout") && call.method === "POST" ? apiErr(401, "UNAUTHORIZED", "未登录") : undefined),
+    });
+
+    render(<AccountCenter />);
+    await userEvent.click(await screen.findByTestId("account-logout"));
+
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
+    await waitFor(() => expect(location.href).toBe("/login"));
+    expect(window.sessionStorage.getItem("drafts:u-owner:s-1")).toBeNull();
+    expect(cacheStore.delete).toHaveBeenCalledWith("session:u-owner");
   });
 });

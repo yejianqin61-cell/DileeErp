@@ -384,7 +384,7 @@ describe("AppShell · 登录页旁路", () => {  it("pathname 为 /login 时不�
 
 describe("AppShell · 退出登录", () => {
   /** /auth/me 成功、其余请求按参数响应。 */
-  function stubShell(logout: () => Response) {
+  function stubShell(logout: () => Response | Promise<Response>) {
     return stubApi((url) => (url.endsWith("/auth/me") ? me() : logout()));
   }
 
@@ -405,59 +405,53 @@ describe("AppShell · 退出登录", () => {
     await waitFor(() => expect(location.href).toBe("/login"));
   });
 
-  it("KNOWN_DEFECT：退出登录请求失败时静默无反应（无提示、不跳转）", async () => {
-    // 期望：退出登录失败时给出可读提示（或至少清掉本地会话状态 / 落回登录页）。
-    // 实际：logout() 没有 try/catch，失败时 await 抛出 → 既不提示也不跳转，用户点了按钮却停在原页面；
-    //      调用点是 `onClick={() => void logout()}`（app-shell.tsx:46），拒绝的 Promise 无人接管，
-    //      成为未处理的 Promise 拒绝（生产环境控制台报错）。
-    // 责任文件：components/layout/app-shell.tsx:36（logout 无错误处理）、:46（void 丢弃拒绝）。
+  it("退出登录请求失败时提示「退出失败，请重试」，停在当前页且不清除缓存", async () => {
     const location = stubLocation();
-    const calls = stubShell(() => apiErr(500, "INTERNAL_SERVER_ERROR", "退出失败，请重试"));
+    const calls = stubShell(() => apiErr(500, "INTERNAL_SERVER_ERROR", "服务器错误"));
 
     renderShell();
     await screen.findByTestId("app-nav");
 
-    // 本仓库 vitest 会把未处理的 Promise 拒绝判为整个测试文件的错误；为了让"缺陷本身"可被断言而不是把测试跑红，
-    // 这里在触发窗口内**追加**一个 unhandledRejection 监听器（不是摘掉 vitest 的）：
-    // vitest 的 catchError 在 `process.listeners(event).length > 1` 时直接返回，认为拒绝已由用户代码接管
-    //（node_modules/vitest/dist/chunks/init.BS957yFf.js:103），因此文件不再报 "Errors 1 error"。
-    // 顺带把这个"逃逸的拒绝"本身变成证据：它必须真的派发过一次，且原因就是服务端消息。
-    const escapedRejections: unknown[] = [];
-    const onRejection = (reason: unknown) => { escapedRejections.push(reason); };
-    process.on("unhandledRejection", onRejection);
-    try {
-      await userEvent.click(screen.getByRole("button", { name: "退出登录" }));
-      await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    } finally {
-      process.off("unhandledRejection", onRejection);
-    }
+    await userEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
 
+    expect(await screen.findByRole("alert")).toHaveTextContent("退出失败，请重试");
     expect(location.href).not.toBe("/login");
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("app-nav")).toBeVisible();
-    // 缺陷的直接证据：logout() 的拒绝没有任何人接管（onClick 用 void 丢弃）
-    expect(escapedRejections).toHaveLength(1);
-    expect((escapedRejections[0] as Error).message).toBe("退出失败，请重试");
+    expect(cacheStore.keys).not.toHaveBeenCalled();
   });
 
-  it("KNOWN_DEFECT：退出登录按钮没有 in-flight 守卫，连点会发出第二次 POST", async () => {
-    // 期望：请求进行中时按钮禁用（或 logout 内部有重入锁），连点只发一次 POST。
-    // 实际：按钮只挂 onClick（app-shell.tsx:46），无 disabled / 无重入标志 —— 两次点击 = 两次登出请求。
-    // 严重度低（登出幂等），但它是 recon §5.7「全站无 disabled 守卫」在门禁组件上的实例。
-    // 责任文件：components/layout/app-shell.tsx:46（Button 无 disabled={...}）、:36（logout 无重入锁）。
+  it("退出登录返回 401 时视为已退出并跳转登录页", async () => {
     const location = stubLocation();
-    const calls = stubShell(() => apiNoContent());
+    const calls = stubShell(() => apiErr(401, "UNAUTHORIZED", "未登录"));
+
+    renderShell();
+    await screen.findByTestId("app-nav");
+
+    await userEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
+    await waitFor(() => expect(location.href).toBe("/login"));
+  });
+
+  it("退出登录按钮有 in-flight 守卫，连点只发一次 POST", async () => {
+    const location = stubLocation();
+    let resolveLogout!: (response: Response) => void;
+    const logoutPromise = new Promise<Response>((resolve) => {
+      resolveLogout = resolve;
+    });
+    const calls = stubShell(() => logoutPromise);
 
     renderShell();
     await screen.findByTestId("app-nav");
 
     const button = screen.getByRole("button", { name: "退出登录" });
     await userEvent.click(button);
+    expect(button).toBeDisabled();
     await userEvent.click(button);
 
-    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(2));
-    expect(location.href).toBe("/login");
+    expect(callsTo(calls, "/auth/logout")).toHaveLength(1);
+    resolveLogout(apiNoContent());
+    await waitFor(() => expect(location.href).toBe("/login"));
   });
 
   it("退出登录只影响会话：不额外拉取任何业务数据", async () => {

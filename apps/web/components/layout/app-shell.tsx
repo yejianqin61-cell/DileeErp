@@ -19,7 +19,10 @@ import { SessionContext } from "../../lib/session-context";
 import { canVisitPath, surfaceRoleName } from "../../lib/surface-permission";
 import { TicketSummaryContext } from "../../lib/ticket-summary-context";
 import { Button } from "../ui/button";
+import { notifyError } from "../ui/toaster";
 import { AccessDenied } from "./access-denied";
+
+const SESSION_LOST_CODES = ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"];
 
 const navigation = [
   ["工作台", "/", LayoutDashboard],
@@ -45,8 +48,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [ticketSummary, setTicketSummary] = useState<TicketSummary | null>(null);
   const [ticketSummaryLoaded, setTicketSummaryLoaded] = useState(false);
   const [ticketSummaryError, setTicketSummaryError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
   const badgeUserRef = useRef<string | null>(null);
   const summarySeqRef = useRef(0);
+  const loggingOutRef = useRef(false);
   const profileId = profile?.id ?? null;
   const canVisitAgent = profile ? canVisitPath(profile.surface_sections, "/agent") : false;
   useEffect(() => {
@@ -120,13 +126,30 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
   const ticketBadgeCount = ticketSummary?.action_required ?? 0;
   async function logout() {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    setLoggingOut(true);
+    setLogoutError("");
+    try {
+      await apiPost("/auth/logout");
+    } catch (cause) {
+      const isUnauthorized =
+        cause instanceof ApiClientError &&
+        (cause.status === 401 || SESSION_LOST_CODES.includes(cause.code));
+      if (!isUnauthorized) {
+        loggingOutRef.current = false;
+        setLoggingOut(false);
+        setLogoutError("退出失败，请重试");
+        notifyError("退出失败，请重试");
+        return;
+      }
+    }
     badgeUserRef.current = null;
     summarySeqRef.current += 1;
     setTicketSummary(null);
     setTicketSummaryLoaded(false);
     setTicketSummaryError("");
     await clearSessionCache();
-    await apiPost("/auth/logout");
     window.location.href = "/login";
   }
   if (pathname === "/login") return <>{children}</>;
@@ -157,7 +180,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span className="user-menu-name">{profile.display_name}</span>
             <span className="user-menu-role" data-testid="user-menu-role">{roles}</span>
           </Link>
-          <Button variant="ghost" size="icon" title="退出登录" aria-label="退出登录" onClick={() => void logout()} data-testid="logout-button"><LogOut size={16} /></Button>
+          {logoutError && <span role="alert" className="feedback-error" data-testid="logout-error">{logoutError}</span>}
+          <Button variant="ghost" size="icon" title="退出登录" aria-label="退出登录" disabled={loggingOut} onClick={() => void logout()} data-testid="logout-button"><LogOut size={16} /></Button>
         </div>
       </header>
       {/* 迪礼顾问是唯一「工作区自己滚动」的页面：把内容区定成视口高度并关掉外层滚动，

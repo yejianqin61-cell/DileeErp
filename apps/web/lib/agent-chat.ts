@@ -102,7 +102,7 @@ export function buildDraftContextRunIds(
   const draftIdSet = draftRunIds ? new Set(draftRunIds) : null;
   const kept = new Set<string>([draftRunId]);
   if (draftIdSet) {
-    for (let i = draftIndex + 1; i < realIds.length; i += 1) {
+    for (let i = realIds.length - 1; i > draftIndex && kept.size < limit; i -= 1) {
       if (draftIdSet.has(realIds[i])) kept.add(realIds[i]);
     }
   }

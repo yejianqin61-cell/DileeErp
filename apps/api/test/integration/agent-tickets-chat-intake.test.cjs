@@ -460,6 +460,7 @@ test("用例11：建单后取会话快照，status=submitted 且带编号与状�
   assert.deepEqual(byRun.get(newRunId).ticket_draft.ticket, {
     id: ticketId,
     ticket_no: "T-0123",
+    title: "新草稿",
     display_status: "queued",
   });
 });

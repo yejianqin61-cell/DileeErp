@@ -6,10 +6,12 @@ export class ApiClientError extends Error {
   // strip-only 类型擦除解析，会导致 lib/**/*.test.mjs 无法直接 import 本模块做单测。
   readonly code: string;
   readonly details: unknown[];
-  constructor(code: string, message: string, details: unknown[] = []) {
+  readonly status?: number;
+  constructor(code: string, message: string, details: unknown[] = [], status?: number) {
     super(message);
     this.code = code;
     this.details = details;
+    this.status = status;
   }
 }
 
@@ -49,8 +51,8 @@ export async function apiGet<T>(path: string, options: { timeoutMs?: number } = 
     throw cause;
   }
   const body = await response.json().catch(() => null) as ApiSuccess<T> | ApiFailure | null;
-  if (!body) throw new ApiClientError(response.status === 401 ? "UNAUTHENTICATED" : "REQUEST_ERROR", `请求失败（HTTP ${response.status}）`);
-  if (!response.ok || "error" in body) { const failure = body as ApiFailure; throw new ApiClientError(failure.error.code, failure.error.message, failure.error.details); }
+  if (!body) throw new ApiClientError(response.status === 401 ? "UNAUTHENTICATED" : "REQUEST_ERROR", `请求失败（HTTP ${response.status}）`, [], response.status);
+  if (!response.ok || "error" in body) { const failure = body as ApiFailure; throw new ApiClientError(failure.error.code, failure.error.message, failure.error.details, response.status); }
   return body as ApiSuccess<T>;
 }
 
@@ -68,7 +70,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     throw cause;
   }
   const body = await response.json().catch(() => ({})) as ApiSuccess<T> | ApiFailure;
-  if (!response.ok || "error" in body) { const failure = body as ApiFailure; throw new ApiClientError(failure.error?.code ?? "REQUEST_ERROR", failure.error?.message ?? "请求失败", failure.error?.details ?? []); }
+  if (!response.ok || "error" in body) { const failure = body as ApiFailure; throw new ApiClientError(failure.error?.code ?? "REQUEST_ERROR", failure.error?.message ?? "请求失败", failure.error?.details ?? [], response.status); }
   return body as ApiSuccess<T>;
 }
 export const apiPost = <T>(path: string, body?: unknown) => apiRequest<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });

@@ -67,3 +67,17 @@ test("分支超过 200 轮时必须保留当前草稿和其后所有带草稿的
   assert.equal(result[0], "r-10");
   assert.equal(result[result.length - 1], "r-249");
 });
+
+test("草稿之后带草稿的轮次超过上限时返回不超过 200 且保留自身与最新草稿轮次", () => {
+  const branch = Array.from({ length: 260 }, (_, i) => `r-${i}`);
+  const draftRunIds = Array.from({ length: 240 }, (_, i) => `r-${i + 10}`);
+  const result = buildDraftContextRunIds(branch, "r-10", 200, draftRunIds);
+  assert.equal(result.length, 200);
+  assert.ok(result.includes("r-10"));
+  assert.ok(result.includes("r-249"));
+  assert.ok(result.includes("r-51"));
+  assert.ok(!result.includes("r-50"));
+  assert.ok(!result.includes("r-250"));
+  assert.equal(result[0], "r-10");
+  assert.equal(result[result.length - 1], "r-249");
+});
