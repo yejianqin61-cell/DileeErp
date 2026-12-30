@@ -252,8 +252,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="user-menu">
           <Link href="/account" className="user-menu-account" data-testid="user-menu-account" title="账号中心：改姓名、改密码、查看权限范围">
             <span className="user-dot">{profile.display_name.slice(0, 1) || "-"}</span>
-            <span className="user-menu-name">{profile.display_name}</span>
-            <span className="user-menu-role" data-testid="user-menu-role">{roles}</span>
+            <span className="user-menu-name" title={profile.display_name}>{profile.display_name}</span>
+            <span className="user-menu-role" data-testid="user-menu-role" title={roles}>{roles}</span>
           </Link>
           {logoutError && <span role="alert" className="feedback-error" data-testid="logout-error">{logoutError}</span>}
           <Button variant="ghost" size="icon" title="退出登录" aria-label="退出登录" disabled={loggingOut} onClick={() => void logout()} data-testid="logout-button"><LogOut size={16} /></Button>

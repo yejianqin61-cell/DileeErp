@@ -125,8 +125,13 @@ button { cursor: pointer; }
 .shell-main { min-width: 0; flex: 1; }
 .topbar { height: var(--topbar-height); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0 28px; }
 .environment-label { color: var(--warning); font-size: 12px; }
-.user-menu { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); }
-.user-dot { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; background: #e8f2f5; color: var(--primary); font-size: 12px; }
+.user-menu { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: var(--text-muted); }
+.user-menu-account { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 360px; padding: 4px 8px; border-radius: var(--radius); color: var(--text); text-decoration: none; transition: background .15s; }
+.user-menu-account:hover { background: var(--surface-muted); }
+.user-menu-account:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.user-dot { display: grid; flex: 0 0 27px; place-items: center; width: 27px; height: 27px; border-radius: 50%; background: #e8f2f5; color: var(--primary); font-size: 12px; }
+.user-menu-name { min-width: 0; overflow: hidden; color: var(--text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.user-menu-role { min-width: 0; overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
 .user-chevron { font-size: 18px; color: #95a0ae; }
 /* 内容区宽度：上限放大到 1920px。
    原来卡在 1440px，于是**任何屏幕**上表格可用宽度都被压在 1376px（1440 − 左右各 32px 内边距），
@@ -1037,7 +1042,7 @@ button { cursor: pointer; }
    （由 AppShell 按路由挂上）把 content-area 定成视口高度并关掉外层滚动，
    对话页内部再用 height:100% 撑满。其它页面完全不受影响。
    ===================================================================================== */
-.content-area[data-layout="fixed"] { max-width: none; height: calc(100vh - var(--topbar-height)); height: calc(100dvh - var(--topbar-height)); padding: 0; overflow: hidden; }
+.content-area[data-layout="fixed"] { width: 100%; max-width: none; margin: 0; height: calc(100vh - var(--topbar-height)); height: calc(100dvh - var(--topbar-height)); padding: 0; overflow: hidden; }
 .content-area[data-layout="fixed"][data-shell="rail"] { height: 100vh; height: 100dvh; }
 
 .app-shell-agent { height: 100vh; height: 100dvh; overflow: hidden; background: var(--agent-bg); color: var(--agent-text); }

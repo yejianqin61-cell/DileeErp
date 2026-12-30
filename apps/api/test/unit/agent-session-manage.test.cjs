@@ -117,6 +117,22 @@ test("display_title：未命名会话取首条非空问题并折叠空白，最�
   assert.equal(byId[empty.id].display_title, null);
 });
 
+test("display_title：按字符截断 40 个，不把表情等代理对切成半个", async () => {
+  const { state, controller, as, addRun } = harness();
+  const emojiAtBoundary = await state.createSession(USER_A);
+  const emojiHeavy = await state.createSession(USER_A);
+  await addRun(emojiAtBoundary.id, { question: `${"甲".repeat(39)}😀多余`, createdAt: new Date("2026-12-30T01:00:00.000Z") });
+  await addRun(emojiHeavy.id, { question: "🚀".repeat(45), createdAt: new Date("2026-12-30T01:00:00.000Z") });
+
+  const byId = Object.fromEntries((await controller.listSessions(as())).data.sessions.map((item) => [item.session_id, item]));
+  assert.equal(byId[emojiAtBoundary.id].display_title, `${"甲".repeat(39)}😀`);
+  assert.equal(Array.from(byId[emojiAtBoundary.id].display_title).length, 40);
+  assert.equal(byId[emojiAtBoundary.id].display_title.isWellFormed(), true);
+  assert.equal(byId[emojiHeavy.id].display_title, "🚀".repeat(40));
+  assert.equal(Array.from(byId[emojiHeavy.id].display_title).length, 40);
+  assert.equal(byId[emojiHeavy.id].display_title.isWellFormed(), true);
+});
+
 test("display_title：需隐藏的会话返回 null 且响应不含首问", async () => {
   const { db, state, controller, as, addRun } = harness();
   const finance = await state.createSession(USER_A);

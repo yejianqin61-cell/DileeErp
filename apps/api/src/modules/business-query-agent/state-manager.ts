@@ -91,7 +91,7 @@ export class AgentStateManager {
       if (result.has(run.sessionId)) continue;
       const collapsed = run.question.trim().replace(/\s+/g, " ");
       if (!collapsed) continue;
-      result.set(run.sessionId, collapsed.slice(0, 40));
+      result.set(run.sessionId, Array.from(collapsed).slice(0, 40).join(""));
     }
     return result;
   }
