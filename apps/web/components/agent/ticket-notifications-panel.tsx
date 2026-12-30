@@ -47,6 +47,7 @@ export function TicketNotificationsPanel({
   const mountedRef = useRef(true);
   const fetchSeqRef = useRef(0);
   const lastRefreshSignalRef = useRef(refreshSignal);
+  const markingAllLockRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,7 +95,8 @@ export function TicketNotificationsPanel({
   const badge = formatTicketBadgeCount(unreadCount);
 
   async function handleMarkAllRead() {
-    if (!canLoad || unreadIds.length === 0 || markingAll) return;
+    if (!canLoad || unreadIds.length === 0 || markingAllLockRef.current) return;
+    markingAllLockRef.current = true;
     setMarkingAll(true);
     setMarkError("");
     try {
@@ -108,6 +110,7 @@ export function TicketNotificationsPanel({
       if (!mountedRef.current) return;
       setMarkError("标记已读失败，请重试");
     } finally {
+      markingAllLockRef.current = false;
       if (mountedRef.current) {
         setMarkingAll(false);
       }

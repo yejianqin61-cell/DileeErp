@@ -250,10 +250,21 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    let hasOpened = false;
     void followTicketsStream({
       signal: controller.signal,
       onOpen: () => {
-        if (mountedRef.current) setReconnecting(false);
+        if (!mountedRef.current) return;
+        setReconnecting(false);
+        if (hasOpened) {
+          if (refreshTimerRef.current !== null) {
+            clearTimeout(refreshTimerRef.current);
+            refreshTimerRef.current = null;
+          }
+          void loadDetail({ silent: true });
+        } else {
+          hasOpened = true;
+        }
       },
       onRetry: () => {
         if (mountedRef.current) setReconnecting(true);
@@ -268,7 +279,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     return () => {
       controller.abort();
     };
-  }, [ticketId, scheduleSilentRefresh]);
+  }, [ticketId, loadDetail, scheduleSilentRefresh]);
 
   useEffect(() => {
     const onVisibilityChange = () => {

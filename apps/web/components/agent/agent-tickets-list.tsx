@@ -291,10 +291,22 @@ export function AgentTicketsList() {
 
   useEffect(() => {
     const controller = new AbortController();
+    let hasOpened = false;
     void followTicketsStream({
       signal: controller.signal,
       onOpen: () => {
-        if (mountedRef.current) setReconnecting(false);
+        if (!mountedRef.current) return;
+        setReconnecting(false);
+        if (hasOpened) {
+          if (refreshTimerRef.current !== null) {
+            clearTimeout(refreshTimerRef.current);
+            refreshTimerRef.current = null;
+          }
+          void runSilentRefreshRef.current();
+          setNotificationsRefreshSeq((prev) => prev + 1);
+        } else {
+          hasOpened = true;
+        }
       },
       onRetry: () => {
         if (mountedRef.current) setReconnecting(true);
@@ -317,14 +329,13 @@ export function AgentTicketsList() {
         refreshTimerRef.current = null;
       }
       void runSilentRefresh();
-      void loadSummary();
       setNotificationsRefreshSeq((prev) => prev + 1);
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [runSilentRefresh, loadSummary]);
+  }, [runSilentRefresh]);
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();

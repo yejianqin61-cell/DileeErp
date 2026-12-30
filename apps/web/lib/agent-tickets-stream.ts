@@ -12,6 +12,7 @@ export type FollowTicketsStreamOptions = {
 
 const DEFAULT_BASE_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
+const STABLE_CONNECTION_MS = 5_000;
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
@@ -48,6 +49,8 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
 
   while (!options.signal.aborted) {
     let nextDelayOverride: number | null = null;
+    let openedAt: number | null = null;
+    let resetTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       const response = await fetch("/api/v1/business-query/tickets/events", {
         credentials: "include",
@@ -68,6 +71,11 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
       if (!response.ok || !response.body) {
         throw new Error(`SSE_HTTP_${response.status}`);
       }
+      openedAt = Date.now();
+      resetTimer = setTimeout(() => {
+        attempt = 0;
+        resetTimer = null;
+      }, STABLE_CONNECTION_MS);
       options.onOpen?.();
 
       const reader = response.body.getReader();
@@ -94,7 +102,6 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
               const payload = JSON.parse(line.slice(5).trim()) as Partial<TicketSseEvent>;
               if (frameId) lastEventId = frameId;
               if (typeof payload.ticket_id === "string" && typeof payload.display_status === "string") {
-                attempt = 0;
                 options.onEvent({
                   ticket_id: payload.ticket_id,
                   ticket_no: typeof payload.ticket_no === "string" ? payload.ticket_no : null,
@@ -111,6 +118,14 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
       if (options.signal.aborted) return;
     } catch {
       if (options.signal.aborted) return;
+    } finally {
+      if (resetTimer !== null) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      if (openedAt !== null && Date.now() - openedAt >= STABLE_CONNECTION_MS) {
+        attempt = 0;
+      }
     }
 
     const delayMs = nextDelayOverride ?? computeRetryDelay(attempt, baseDelayMs, maxDelayMs, random);

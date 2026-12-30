@@ -780,21 +780,32 @@ const EXT_TO_ALLOWED_MIMES: Record<string, ReadonlySet<string>> = {
   ".xlsx": new Set(["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]),
 };
 
+function isSafeFromPathValue(trimmed: string): boolean {
+  if (!trimmed || trimmed.length > MAX_TICKET_PAGE_PATH_LENGTH) return false;
+  if (!trimmed.startsWith("/")) return false;
+  if (trimmed.includes("//") || trimmed.includes("\\")) return false;
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
+  if (/[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  return true;
+}
+
 export function sanitizeFromPath(raw: string | null | undefined): string {
   if (!raw) return "";
-  let decoded: string;
+  const rawTrimmed = raw.trim();
+  if (!rawTrimmed || rawTrimmed.length > MAX_TICKET_PAGE_PATH_LENGTH) return "";
+  let decoded: string | null = null;
   try {
-    decoded = decodeURIComponent(raw);
+    decoded = decodeURIComponent(rawTrimmed);
   } catch {
-    return "";
+    decoded = null;
   }
-  const trimmed = decoded.trim();
-  if (!trimmed || trimmed.length > MAX_TICKET_PAGE_PATH_LENGTH) return "";
-  if (!trimmed.startsWith("/")) return "";
-  if (trimmed.includes("//") || trimmed.includes("\\")) return "";
-  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return "";
-  if (/[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return "";
-  return trimmed;
+  if (decoded === null) {
+    return isSafeFromPathValue(rawTrimmed) ? rawTrimmed : "";
+  }
+  const decodedTrimmed = decoded.trim();
+  if (!isSafeFromPathValue(decodedTrimmed)) return "";
+  if (rawTrimmed.startsWith("/") && !isSafeFromPathValue(rawTrimmed)) return "";
+  return decodedTrimmed;
 }
 
 export function validateTicketAttachmentFile(file: File): string | null {

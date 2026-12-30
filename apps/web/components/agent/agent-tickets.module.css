@@ -887,4 +887,11 @@
     justify-self: end;
     white-space: nowrap;
   }
+
+  .notifButton,
+  .notifToolbar button,
+  .notifSheet :global(.ui-dialog-close) {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
