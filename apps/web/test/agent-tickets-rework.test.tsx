@@ -436,7 +436,11 @@ describe("T10 返工回归测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
-        const cursor = new URL(request.url).searchParams.get("cursor");
+        const url = new URL(request.url);
+        if (url.searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        const cursor = url.searchParams.get("cursor");
         if (!refreshed) {
           if (cursor === "c-2") {
             return HttpResponse.json({

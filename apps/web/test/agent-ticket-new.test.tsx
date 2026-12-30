@@ -113,7 +113,8 @@ describe("T11 提单表单与附件", () => {
     expect(pagePathInput.value).toBe("/sales/orders");
 
     await userEvent.type(textInput, "销售列表增加导出按钮");
-    await userEvent.selectOptions(moduleSelect, "sales");
+    await userEvent.click(moduleSelect);
+    await userEvent.click(await screen.findByRole("option", { name: "销售" }));
     await userEvent.click(financeCheckbox);
     await userEvent.click(screen.getByRole("button", { name: "提交需求" }));
 
@@ -368,7 +369,8 @@ describe("T11 提单表单与附件", () => {
     await screen.findByText("已上传");
 
     await userEvent.type(textInput, "附件提单回归");
-    await userEvent.selectOptions(screen.getByLabelText("模块"), "warehouse");
+    await userEvent.click(screen.getByLabelText("模块"));
+    await userEvent.click(await screen.findByRole("option", { name: "仓库" }));
     await userEvent.type(screen.getByLabelText("相关页面"), "/warehouse/stock");
     await userEvent.click(screen.getByRole("button", { name: "提交需求" }));
 

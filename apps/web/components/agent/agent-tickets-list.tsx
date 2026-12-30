@@ -71,7 +71,12 @@ export function AgentTicketsList() {
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [todoItems, setTodoItems] = useState<TicketListItem[]>([]);
+  const [todoNextCursor, setTodoNextCursor] = useState<string | null>(null);
+  const [todoLoadingMore, setTodoLoadingMore] = useState(false);
+  const [todoError, setTodoError] = useState(false);
+  const [todoLoadMoreError, setTodoLoadMoreError] = useState(false);
   const [todoExpanded, setTodoExpanded] = useState(false);
+  const [timeNow, setTimeNow] = useState(() => Date.now());
   const [items, setItems] = useState<TicketListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -81,6 +86,13 @@ export function AgentTicketsList() {
   const mountedRef = useRef(true);
   const filterEpochRef = useRef(0);
   const todoSeqRef = useRef(0);
+  const todoItemsRef = useRef<TicketListItem[]>([]);
+  const todoNextCursorRef = useRef<string | null>(null);
+  const todoFailedFromCountRef = useRef<number | null>(null);
+  const todoRefreshInFlightRef = useRef(false);
+  const todoLoadMoreInFlightRef = useRef(false);
+  const todoPendingRefreshRef = useRef(false);
+  const todoPendingLoadMoreRef = useRef(false);
   const itemsRef = useRef<TicketListItem[]>([]);
   const nextCursorRef = useRef<string | null>(null);
   const refreshInFlightRef = useRef(false);
@@ -97,24 +109,144 @@ export function AgentTicketsList() {
   const loadSummaryRef = useRef(loadSummary);
   loadSummaryRef.current = loadSummary;
 
+  const runLoadMoreTodosRef = useRef<() => Promise<void>>(async () => {});
+
   const loadActionRequired = useCallback(async () => {
+    if (todoLoadMoreInFlightRef.current) {
+      todoPendingRefreshRef.current = true;
+      return;
+    }
     const seq = ++todoSeqRef.current;
+    todoRefreshInFlightRef.current = true;
+    const targetCount = Math.max(todoItemsRef.current.length, TODO_FETCH_LIMIT);
+    const maxRequests = Math.ceil(targetCount / TODO_FETCH_LIMIT) + 2;
+    const collected: TicketListItem[] = [];
+    const seenIds = new Set<string>();
+    const visitedCursors = new Set<string>();
+    let cursor: string | null = null;
+    let finalCursor: string | null = null;
+    let requests = 0;
+
+    try {
+      while (requests < maxRequests) {
+        requests += 1;
+        const qs = buildTicketsListQuery({
+          scope: "action_required",
+          cursor,
+          limit: TODO_FETCH_LIMIT,
+        });
+        const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
+        if (!mountedRef.current || seq !== todoSeqRef.current) return;
+        const normalized = normalizeTicketListResponse(response.data);
+        if (normalized.items.length === 0) {
+          finalCursor = normalized.next_cursor;
+          break;
+        }
+        let added = 0;
+        for (const row of normalized.items) {
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+          collected.push(row);
+          added += 1;
+        }
+        finalCursor = normalized.next_cursor;
+        if (
+          added === 0 ||
+          !finalCursor ||
+          finalCursor === cursor ||
+          collected.length >= targetCount ||
+          visitedCursors.has(finalCursor) ||
+          requests >= maxRequests
+        ) {
+          break;
+        }
+        visitedCursors.add(finalCursor);
+        cursor = finalCursor;
+      }
+      todoItemsRef.current = collected;
+      todoNextCursorRef.current = finalCursor;
+      setTodoItems(collected);
+      setTodoNextCursor(finalCursor);
+      setTodoError(false);
+      if (
+        !finalCursor ||
+        (todoFailedFromCountRef.current !== null && collected.length > todoFailedFromCountRef.current)
+      ) {
+        todoFailedFromCountRef.current = null;
+        setTodoLoadMoreError(false);
+      }
+    } catch {
+      if (!mountedRef.current || seq !== todoSeqRef.current) return;
+      setTodoError(true);
+    } finally {
+      if (seq === todoSeqRef.current) {
+        todoRefreshInFlightRef.current = false;
+        if (mountedRef.current && todoPendingLoadMoreRef.current) {
+          todoPendingLoadMoreRef.current = false;
+          if (todoNextCursorRef.current) {
+            void runLoadMoreTodosRef.current();
+          } else {
+            setTodoLoadingMore(false);
+          }
+        }
+      }
+    }
+  }, []);
+  const loadActionRequiredRef = useRef(loadActionRequired);
+  loadActionRequiredRef.current = loadActionRequired;
+
+  const runLoadMoreTodos = useCallback(async () => {
+    if (todoLoadMoreInFlightRef.current) return;
+    if (todoRefreshInFlightRef.current) {
+      todoPendingLoadMoreRef.current = true;
+      setTodoLoadingMore(true);
+      return;
+    }
+    const cursor = todoNextCursorRef.current;
+    if (!cursor) {
+      todoFailedFromCountRef.current = null;
+      setTodoLoadMoreError(false);
+      setTodoLoadingMore(false);
+      return;
+    }
+    const seq = ++todoSeqRef.current;
+    todoLoadMoreInFlightRef.current = true;
+    setTodoLoadingMore(true);
+
     try {
       const qs = buildTicketsListQuery({
         scope: "action_required",
-        cursor: null,
+        cursor,
         limit: TODO_FETCH_LIMIT,
       });
       const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
       if (!mountedRef.current || seq !== todoSeqRef.current) return;
       const normalized = normalizeTicketListResponse(response.data);
-      setTodoItems(dedupeById(normalized.items));
+      const merged = dedupeById([...todoItemsRef.current, ...normalized.items]);
+      todoItemsRef.current = merged;
+      todoNextCursorRef.current = normalized.next_cursor;
+      setTodoItems(merged);
+      setTodoNextCursor(normalized.next_cursor);
+      todoFailedFromCountRef.current = null;
+      setTodoLoadMoreError(false);
     } catch {
-      return;
+      if (!mountedRef.current || seq !== todoSeqRef.current) return;
+      todoFailedFromCountRef.current = todoItemsRef.current.length;
+      setTodoLoadMoreError(true);
+    } finally {
+      if (seq === todoSeqRef.current) {
+        todoLoadMoreInFlightRef.current = false;
+        if (mountedRef.current) {
+          setTodoLoadingMore(false);
+          if (todoPendingRefreshRef.current) {
+            todoPendingRefreshRef.current = false;
+            void loadActionRequiredRef.current();
+          }
+        }
+      }
     }
   }, []);
-  const loadActionRequiredRef = useRef(loadActionRequired);
-  loadActionRequiredRef.current = loadActionRequired;
+  runLoadMoreTodosRef.current = runLoadMoreTodos;
 
   const loadInitial = useCallback(async () => {
     const epoch = ++filterEpochRef.current;
@@ -383,6 +515,42 @@ export function AgentTicketsList() {
     };
   }, [runSilentRefresh]);
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const startTimer = () => {
+      if (timer !== null) return;
+      timer = setInterval(() => {
+        if (mountedRef.current && !document.hidden) {
+          setTimeNow(Date.now());
+        }
+      }, 60_000);
+    };
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        if (mountedRef.current) {
+          setTimeNow(Date.now());
+        }
+        startTimer();
+      }
+    };
+    if (!document.hidden) {
+      startTimer();
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopTimer();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
     setSearchQuery(searchInput.trim());
@@ -407,14 +575,50 @@ export function AgentTicketsList() {
   }
 
   function handleRowClick(event: MouseEvent<HTMLTableRowElement>) {
+    if (event.detail > 1) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("a, button")) return;
+    if (event.button !== 0 || event.altKey) return;
+    const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+    if (selection && selection.length > 0) return;
+    const link = event.currentTarget.querySelector("a");
+    if (!link) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      const href = link.getAttribute("href");
+      if (href) {
+        window.open(href, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    link.click();
+  }
+
+  function handleRowAuxClick(event: MouseEvent<HTMLTableRowElement>) {
+    if (event.button !== 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("a, button")) return;
     const link = event.currentTarget.querySelector("a");
-    link?.click();
+    const href = link?.getAttribute("href");
+    if (!href) return;
+    event.preventDefault();
+    window.open(href, "_blank", "noopener,noreferrer");
   }
 
   const visibleTodoItems = todoExpanded ? todoItems : todoItems.slice(0, TODO_PREVIEW_LIMIT);
-  const hasMoreTodos = todoItems.length > TODO_PREVIEW_LIMIT;
+  const hasMoreTodos = todoItems.length > TODO_PREVIEW_LIMIT || Boolean(todoNextCursor);
+  const todoTotalCount =
+    summary !== null ? Math.max(summary.action_required, todoItems.length) : null;
+  const todoCountLabel =
+    todoTotalCount !== null
+      ? String(todoTotalCount)
+      : todoNextCursor
+        ? `${todoItems.length}+`
+        : String(todoItems.length);
+  const expandButtonLabel = todoNextCursor
+    ? todoTotalCount !== null
+      ? `查看全部 ${todoTotalCount} 条`
+      : "查看全部"
+    : `查看全部 ${todoItems.length} 条`;
 
   return (
     <main className={styles.page}>
@@ -485,7 +689,7 @@ export function AgentTicketsList() {
           </div>
         )}
 
-        {todoItems.length > 0 && (
+        {(todoItems.length > 0 || todoError) && (
           <section
             className={styles.todoSection}
             aria-label="等你处理"
@@ -493,49 +697,111 @@ export function AgentTicketsList() {
           >
             <h2 className={styles.sectionHeading}>
               <span>等你处理</span>
-              <span className={styles.sectionCount}>{todoItems.length}</span>
+              {(todoItems.length > 0 || (summary !== null && summary.action_required > 0)) && (
+                <span className={styles.sectionCount}>{todoCountLabel}</span>
+              )}
             </h2>
-            <ul className={styles.todoList}>
-              {visibleTodoItems.map((item) => {
-                const meta = getActionRequiredMeta(item.display_status);
-                return (
-                  <li
-                    key={item.id}
-                    className={styles.todoItem}
-                    data-testid="ticket-action-required-item"
-                  >
-                    <div className={styles.todoItemMain}>
-                      <Link
-                        href={`/agent/tickets/${encodeURIComponent(item.id)}`}
-                        className={styles.todoTitleLink}
-                      >
-                        {item.title}
-                      </Link>
-                      <p className={styles.todoHint}>
-                        <span>{formatTicketNo(item.ticket_no)}</span>
-                        <span> · </span>
-                        <span>{meta.hint}</span>
-                      </p>
-                    </div>
-                    <Link
-                      href={`/agent/tickets/${encodeURIComponent(item.id)}`}
-                      className={meta.primary ? styles.primaryBtn : styles.secondaryBtn}
-                    >
-                      {meta.actionLabel}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-            {hasMoreTodos && (
-              <div className={styles.todoExpandRow}>
+            {todoError && (
+              <div className={styles.todoAlertRow} role="alert" data-testid="ticket-action-required-error">
+                <span className={styles.todoAlertMain}>
+                  <AlertTriangle size={14} aria-hidden="true" />
+                  <span>待处理的工单没有加载出来</span>
+                </span>
                 <button
                   type="button"
-                  className={styles.todoExpandBtn}
-                  onClick={() => setTodoExpanded((prev) => !prev)}
+                  className={styles.todoRetryBtn}
+                  onClick={() => void loadActionRequired()}
                 >
-                  {todoExpanded ? "收起" : `查看全部 ${todoItems.length} 条`}
+                  重试
                 </button>
+              </div>
+            )}
+            {todoItems.length > 0 && (
+              <ul className={styles.todoList}>
+                {visibleTodoItems.map((item) => {
+                  const meta = getActionRequiredMeta(item.display_status);
+                  return (
+                    <li
+                      key={item.id}
+                      className={styles.todoItem}
+                      data-testid="ticket-action-required-item"
+                    >
+                      <div className={styles.todoItemMain}>
+                        <Link
+                          href={`/agent/tickets/${encodeURIComponent(item.id)}`}
+                          className={styles.todoTitleLink}
+                        >
+                          {item.title}
+                        </Link>
+                        <p className={styles.todoHint}>
+                          <span>{formatTicketNo(item.ticket_no)}</span>
+                          <span> · </span>
+                          <span>{meta.hint}</span>
+                        </p>
+                      </div>
+                      <Link
+                        href={`/agent/tickets/${encodeURIComponent(item.id)}`}
+                        className={meta.primary ? styles.primaryBtn : styles.secondaryBtn}
+                      >
+                        {meta.actionLabel}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {hasMoreTodos && (
+              <div className={styles.todoExpandRow}>
+                {!todoExpanded ? (
+                  <button
+                    type="button"
+                    className={styles.todoExpandBtn}
+                    onClick={() => setTodoExpanded(true)}
+                  >
+                    {expandButtonLabel}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.todoExpandBtn}
+                      onClick={() => setTodoExpanded(false)}
+                    >
+                      收起
+                    </button>
+                    {todoNextCursor &&
+                      (todoLoadMoreError ? (
+                        <span
+                          className={styles.todoAlertRow}
+                          role="alert"
+                          data-testid="ticket-todo-load-more-error"
+                        >
+                          <span className={styles.todoAlertMain}>
+                            <AlertTriangle size={14} aria-hidden="true" />
+                            <span>没有加载出来</span>
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.todoRetryBtn}
+                            disabled={todoLoadingMore}
+                            onClick={() => void runLoadMoreTodos()}
+                          >
+                            重试
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.todoExpandBtn}
+                          disabled={todoLoadingMore}
+                          onClick={() => void runLoadMoreTodos()}
+                          data-testid="ticket-todo-load-more"
+                        >
+                          {todoLoadingMore ? "加载中..." : "加载更多"}
+                        </button>
+                      ))}
+                  </>
+                )}
               </div>
             )}
           </section>
@@ -654,6 +920,7 @@ export function AgentTicketsList() {
                         key={item.id}
                         data-testid="ticket-row"
                         onClick={handleRowClick}
+                        onAuxClick={handleRowAuxClick}
                       >
                         <td className={styles.ticketNo}>{formatTicketNo(item.ticket_no)}</td>
                         <td className="cell-ellipsis" title={item.title}>
@@ -680,7 +947,7 @@ export function AgentTicketsList() {
                           className={styles.timeText}
                           title={formatBeijing(item.updated_at)}
                         >
-                          {formatTicketRelativeTime(item.updated_at)}
+                          {formatTicketRelativeTime(item.updated_at, { now: timeNow })}
                         </td>
                       </tr>
                     ))}

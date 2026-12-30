@@ -168,7 +168,72 @@
 .bannerWarning {
   border-color: var(--agent-warning-border, #e6c68a);
   background: var(--agent-warning-bg, #fdf8ee);
-  color: var(--agent-pending, #a56500);
+  color: var(--agent-warning-text, #8f5600);
+}
+
+.todoAlertRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--agent-warning-border, #e6c68a);
+  background: var(--agent-warning-bg, #fdf8ee);
+  color: var(--agent-warning-text, #8f5600);
+  font-size: 13px;
+}
+
+.todoAlertMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todoRetryBtn {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--agent-warning-text, #8f5600);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.todoRetryBtn:hover {
+  background: rgb(0 0 0 / 5%);
+}
+
+.todoRetryBtn:focus-visible {
+  outline: 2px solid var(--agent-accent, #176b87);
+  outline-offset: 2px;
+}
+
+.headerActions .notifButton {
+  height: auto;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--agent-text-muted, #647184);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+  gap: 6px;
+}
+
+.headerActions .notifButton:hover {
+  background: transparent;
+  color: var(--agent-text, #172033);
+}
+
+.headerActions .notifButton:focus-visible {
+  outline: 2px solid var(--agent-accent, #176b87);
+  outline-offset: 2px;
 }
 
 .bannerInfo {
@@ -262,7 +327,9 @@
 
 .todoExpandRow {
   display: flex;
+  align-items: center;
   justify-content: flex-start;
+  gap: 16px;
   padding-top: 2px;
 }
 
@@ -633,6 +700,22 @@
   outline-offset: 1px;
 }
 
+.formSelectTrigger {
+  height: 38px;
+  border: 1px solid var(--agent-border, #e0e4e9);
+  border-radius: var(--radius, 6px);
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-text, #172033);
+  padding: 0 10px;
+  font-size: 14px;
+  justify-content: space-between;
+}
+
+.formSelectTrigger:focus-visible {
+  outline: 2px solid var(--agent-accent, #176b87);
+  outline-offset: 1px;
+}
+
 .checkboxRow {
   display: inline-flex;
   align-items: center;
@@ -721,6 +804,7 @@
 
   .tab,
   .selectTrigger,
+  .formSelectTrigger,
   .searchInput,
   .searchSubmit,
   .nativeSelect,
