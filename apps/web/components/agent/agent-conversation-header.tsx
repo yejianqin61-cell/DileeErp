@@ -56,7 +56,11 @@ export function AgentConversationHeader({
       data-testid="agent-topbar"
     >
       <div className="agent-topbar-left">
-        <span className="agent-topbar-title" data-testid="agent-topbar-title">
+        <span
+          className="agent-topbar-title"
+          title={empty ? undefined : title}
+          data-testid="agent-topbar-title"
+        >
           {empty ? t("appName") : title}
         </span>
       </div>

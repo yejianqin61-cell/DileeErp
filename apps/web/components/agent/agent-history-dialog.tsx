@@ -70,7 +70,7 @@ export function AgentHistoryDialog({
                 {editing?.sessionId === entry.session_id
                   ? <input className={`ui-input ${styles.main}`} aria-label={t("sessionName")} autoFocus maxLength={100} value={editing.title} onChange={(event) => setEditing({ sessionId: entry.session_id, title: event.target.value })} onKeyDown={handleKeyDown} />
                   : <button type="button" className={`agent-history-item ${styles.main}`} aria-current={entry.session_id === currentSessionId ? "true" : undefined} onClick={() => onSelect(entry.session_id)} data-testid="agent-history-item" data-session-id={entry.session_id}>
-                    <span className="agent-history-item-title">{entry.title}</span>
+                    <span className="agent-history-item-title" title={entry.title}>{entry.title}</span>
                     <span className="agent-history-item-meta">{entry.runCount === null ? formatBeijingShort(entry.updated_at) : t("historyMeta", { time: formatBeijingShort(entry.updated_at), count: entry.runCount })}</span>
                   </button>}
                 <Button variant="ghost" size="icon" title={t("rename")} aria-label={t("rename")} onClick={() => setEditing({ sessionId: entry.session_id, title: entry.title })}><Pencil size={14} /></Button>

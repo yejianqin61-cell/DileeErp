@@ -624,4 +624,148 @@ test.describe("agent-ui-layout e2e", () => {
       await prisma.agentSession.deleteMany({ where: { id: sessionRow.id } });
     }
   });
+
+  test("sidebar.long_title_ellipsis_no_overflow_and_menu_clickable", async ({ browser }) => {
+    const longTitle = "帮我建一个销售订单筛选栏间距调整以及移动端响应式折行优化还有导出列宽对齐和金额汇总千分位展示修复的综合测试工单标题超过六十字";
+    const shortTitle = "十月订单";
+    const longSession = await prisma.agentSession.create({
+      data: {
+        userId: user.id,
+        title: longTitle,
+      },
+    });
+    const shortSession = await prisma.agentSession.create({
+      data: {
+        userId: user.id,
+        title: shortTitle,
+      },
+    });
+    const runRow = await prisma.agentRun.create({
+      data: {
+        sessionId: longSession.id,
+        userId: user.id,
+        clientMessageId: "00000000-0000-4000-8000-000000000601",
+        question: longTitle,
+        state: "completed",
+        answer: "已收到。",
+        accessLevel: "full",
+      },
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+    const page = await context.newPage();
+    const collector = attachErrorCollector(page);
+    try {
+      await uiLogin(page, baseURL, user.username, user.password);
+      await page.goto(`${baseURL}/agent?session=${encodeURIComponent(longSession.id)}`);
+      const longItem = page.locator(`[data-testid="agent-sidebar-item"][data-session-id="${longSession.id}"]`);
+      const shortItem = page.locator(`[data-testid="agent-sidebar-item"][data-session-id="${shortSession.id}"]`);
+      await expect(longItem).toBeVisible({ timeout: 15_000 });
+      await expect(shortItem).toBeVisible({ timeout: 15_000 });
+
+      const metrics = await page.evaluate(({ longId, shortId }) => {
+        const sidebar = document.querySelector('[data-testid="agent-sidebar"]');
+        const sidebarRect = sidebar.getBoundingClientRect();
+        const sidebarStyle = getComputedStyle(sidebar);
+        const contentLeft = sidebarRect.left + parseFloat(sidebarStyle.borderLeftWidth) + parseFloat(sidebarStyle.paddingLeft);
+        const contentRight = sidebarRect.right - parseFloat(sidebarStyle.borderRightWidth) - parseFloat(sidebarStyle.paddingRight);
+
+        const longBtn = document.querySelector(`[data-testid="agent-sidebar-item"][data-session-id="${longId}"]`);
+        const longRow = longBtn.closest('[data-testid="agent-sidebar-row"]');
+        const shortBtn = document.querySelector(`[data-testid="agent-sidebar-item"][data-session-id="${shortId}"]`);
+        const shortRow = shortBtn.closest('[data-testid="agent-sidebar-row"]');
+        const longMore = longRow.querySelector('[data-testid="agent-sidebar-more"]');
+        const topbarTitle = document.querySelector('[data-testid="agent-topbar-title"]');
+        const topbarTitleRect = topbarTitle.getBoundingClientRect();
+
+        const longRowRect = longRow.getBoundingClientRect();
+        const shortRowRect = shortRow.getBoundingClientRect();
+        const longBtnRect = longBtn.getBoundingClientRect();
+        const longMoreRect = longMore.getBoundingClientRect();
+
+        return {
+          contentLeft,
+          contentRight,
+          longRowLeft: longRowRect.left,
+          longRowRight: longRowRect.right,
+          shortRowLeft: shortRowRect.left,
+          shortRowRight: shortRowRect.right,
+          longBtnScrollWidth: longBtn.scrollWidth,
+          longBtnClientWidth: longBtn.clientWidth,
+          longBtnTextOverflow: getComputedStyle(longBtn).textOverflow,
+          longBtnTitle: longBtn.getAttribute("title"),
+          longBtnRight: longBtnRect.right,
+          longMoreLeft: longMoreRect.left,
+          topbarScrollWidth: topbarTitle.scrollWidth,
+          topbarClientWidth: topbarTitle.clientWidth,
+          topbarTextOverflow: getComputedStyle(topbarTitle).textOverflow,
+          topbarTitle: topbarTitle.getAttribute("title"),
+          topbarTitleWidth: topbarTitleRect.width,
+        };
+      }, { longId: longSession.id, shortId: shortSession.id });
+
+      expect(metrics.longRowRight, "long title row right within sidebar content").toBeLessThanOrEqual(metrics.contentRight + 1);
+      await expectNear(metrics.longRowLeft, metrics.shortRowLeft, "long row left matches short row left");
+      await expectNear(metrics.longRowRight, metrics.shortRowRight, "long row right matches short row right");
+      expect(metrics.longBtnScrollWidth, "long title text overflows button").toBeGreaterThan(metrics.longBtnClientWidth);
+      expect(metrics.longBtnTextOverflow, "long title uses ellipsis").toBe("ellipsis");
+      expect(metrics.longBtnTitle, "full title in title attribute").toBe(longTitle);
+      expect(metrics.longMoreLeft, "more button does not overlap title button").toBeGreaterThanOrEqual(metrics.longBtnRight - 1);
+      expect(metrics.topbarTextOverflow, "topbar title uses ellipsis").toBe("ellipsis");
+      expect(metrics.topbarTitle, "topbar full title in title attribute").toBe(longTitle);
+
+      const longRow = longItem.locator("..");
+      const moreBtn = longRow.getByTestId("agent-sidebar-more");
+      await longRow.hover();
+      await expect(moreBtn).toBeVisible();
+      const hoverOpacity = await moreBtn.evaluate((el) => Number(getComputedStyle(el).opacity));
+      expect(hoverOpacity, "more button visible on hover").toBe(1);
+      await moreBtn.click();
+      await expect(page.getByTestId("agent-sidebar-menu")).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      await longItem.focus();
+      const focusOpacity = await moreBtn.evaluate((el) => Number(getComputedStyle(el).opacity));
+      expect(focusOpacity, "more button visible on keyboard focus").toBe(1);
+
+      const searchInput = page.getByTestId("agent-sidebar-search");
+      await searchInput.fill("综合测试工单标题");
+      await expect(longItem).toBeVisible();
+      const searchRight = await longItem.locator("..").evaluate((el) => el.getBoundingClientRect().right);
+      expect(searchRight, "search result row right within sidebar content").toBeLessThanOrEqual(metrics.contentRight + 1);
+      await searchInput.fill("");
+
+      await page.setViewportSize({ width: 820, height: 800 });
+      await page.getByTestId("agent-history-open").click();
+      const historyDialog = page.getByTestId("agent-history-dialog");
+      await expect(historyDialog).toBeVisible({ timeout: 15_000 });
+      const historyItem = historyDialog.locator(`[data-testid="agent-history-item"][data-session-id="${longSession.id}"]`);
+      await expect(historyItem).toBeVisible({ timeout: 15_000 });
+      const historyMetrics = await page.evaluate((longId) => {
+        const dialog = document.querySelector('[data-testid="agent-history-dialog"]');
+        const dialogRect = dialog.getBoundingClientRect();
+        const item = dialog.querySelector(`[data-testid="agent-history-item"][data-session-id="${longId}"]`);
+        const row = item.closest('[data-testid="agent-history-row"]');
+        const titleEl = item.querySelector(".agent-history-item-title");
+        return {
+          dialogRight: dialogRect.right,
+          rowRight: row.getBoundingClientRect().right,
+          titleScrollWidth: titleEl.scrollWidth,
+          titleClientWidth: titleEl.clientWidth,
+          titleTextOverflow: getComputedStyle(titleEl).textOverflow,
+          titleAttr: titleEl.getAttribute("title"),
+        };
+      }, longSession.id);
+      expect(historyMetrics.rowRight, "history row right within dialog").toBeLessThanOrEqual(historyMetrics.dialogRight + 1);
+      expect(historyMetrics.titleTextOverflow, "history title uses ellipsis").toBe("ellipsis");
+      expect(historyMetrics.titleAttr, "history full title in title attribute").toBe(longTitle);
+      expect(historyMetrics.titleScrollWidth, "history title overflows and truncates").toBeGreaterThan(historyMetrics.titleClientWidth);
+
+      collector.assertNone();
+    } finally {
+      await context.close();
+      await prisma.agentRun.deleteMany({ where: { sessionId: longSession.id } });
+      await prisma.agentSession.deleteMany({ where: { id: { in: [longSession.id, shortSession.id] } } });
+    }
+  });
 });
