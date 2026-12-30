@@ -15,23 +15,31 @@ import {
   sanitizeFromPath,
   saveTicketDraft,
 } from "../../lib/agent-tickets";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { apiPost } from "../../lib/api-client";
 import { SessionContext } from "../../lib/session-context";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
+import { cn } from "../../lib/utils";
 import { ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import {
   TicketAttachmentsUploader,
   type TicketUploadItem,
 } from "./ticket-attachments-uploader";
 import styles from "./agent-tickets.module.css";
+import listStyles from "./agent-tickets-list.module.css";
+
+const MODULE_NONE = "__none__";
 
 export function AgentTicketNewForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useContext(SessionContext);
+  const { theme } = useContext(AgentSettingsContext);
   const ticketSummaryCtx = useTicketSummary();
   const userId = session?.id ?? null;
   const fromParam = sanitizeFromPath(searchParams.get("from"));
@@ -166,183 +174,202 @@ export function AgentTicketNewForm() {
 
   if (loading) {
     return (
-      <main className={styles.page}>
-        <LoadingState label="正在加载提单表单" />
+      <main className={listStyles.page}>
+        <div className={`${listStyles.inner} ${listStyles.innerForm}`}>
+          <LoadingState label="正在加载提单表单" />
+        </div>
       </main>
     );
   }
 
   if (loadError) {
     return (
-      <main className={styles.page}>
-        <Link href="/agent/tickets" className={styles.backLink}>
-          <ArrowLeft size={14} aria-hidden="true" />
-          <span>返回工单列表</span>
-        </Link>
-        <ErrorState message={loadError} onRetry={() => void ticketSummaryCtx?.refresh()} />
+      <main className={listStyles.page}>
+        <div className={`${listStyles.inner} ${listStyles.innerForm}`}>
+          <Link href="/agent/tickets" className={listStyles.backLink}>
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span>返回工单列表</span>
+          </Link>
+          <ErrorState message={loadError} onRetry={() => void ticketSummaryCtx?.refresh()} />
+        </div>
       </main>
     );
   }
 
   if (!summary?.enabled || !summary?.can_create) {
     return (
-      <main className={styles.page}>
-        <header className={styles.header}>
-          <div className={styles.headerMain}>
-            <Link href="/agent/tickets" className={styles.backLink}>
-              <ArrowLeft size={14} aria-hidden="true" />
-              <span>返回工单列表</span>
-            </Link>
-            <h1 className={styles.title}>提需求</h1>
-          </div>
-        </header>
-        <section className={styles.card} data-testid="ticket-create-disabled">
-          <p className={styles.nextStep}>提单功能暂未开放</p>
-        </section>
+      <main className={listStyles.page}>
+        <div className={`${listStyles.inner} ${listStyles.innerForm}`}>
+          <header className={listStyles.header}>
+            <div className={listStyles.headerTitleGroup}>
+              <Link href="/agent/tickets" className={listStyles.backLink}>
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>返回工单列表</span>
+              </Link>
+              <h1 className={listStyles.title}>提需求</h1>
+            </div>
+          </header>
+          <section className={listStyles.formCard} data-testid="ticket-create-disabled">
+            <p className={styles.nextStep}>提单功能暂未开放</p>
+          </section>
+        </div>
       </main>
     );
   }
 
   return (
-    <main className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerMain}>
-          <Link href="/agent/tickets" className={styles.backLink}>
-            <ArrowLeft size={14} aria-hidden="true" />
-            <span>返回工单列表</span>
-          </Link>
-          <h1 className={styles.title}>提需求</h1>
-        </div>
-      </header>
-
-      <div className={`${styles.banner} ${styles.bannerInfo}`} role="status">
-        <span>建议先和 AI 说清楚，AI 会帮你整理</span>
-      </div>
-
-      {!summary.worker.online && (
-        <div className={`${styles.banner} ${styles.bannerWarning}`} role="status">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <span>执行服务离线，需求已保存，恢复后会自动开始</span>
-        </div>
-      )}
-
-      <form className={styles.formCard} onSubmit={handleSubmit} onKeyDown={handleFormKeyDown}>
-        <div className={styles.field}>
-          <label htmlFor="ticket-new-text" className="ui-label">
-            需求描述
-          </label>
-          <Textarea
-            id="ticket-new-text"
-            required
-            rows={5}
-            maxLength={5000}
-            placeholder="请描述遇到的问题或想要的功能调整"
-            value={text}
-            disabled={submitting}
-            onChange={(event) => {
-              setText(event.target.value);
-              setConflictPending(false);
-            }}
-          />
-        </div>
-
-        <div className={styles.fieldGrid}>
-          <div className={styles.field}>
-            <label htmlFor="ticket-new-module" className="ui-label">
-              模块
-            </label>
-            <select
-              id="ticket-new-module"
-              className={styles.filterSelect}
-              value={moduleKey}
-              disabled={submitting}
-              onChange={(event) => {
-                setModuleKey(event.target.value);
-                setConflictPending(false);
-              }}
-            >
-              <option value="">不指定</option>
-              {MODULE_FILTER_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+    <main className={listStyles.page}>
+      <div className={`${listStyles.inner} ${listStyles.innerForm}`}>
+        <header className={listStyles.header}>
+          <div className={listStyles.headerTitleGroup}>
+            <Link href="/agent/tickets" className={listStyles.backLink}>
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>返回工单列表</span>
+            </Link>
+            <h1 className={listStyles.title}>提需求</h1>
           </div>
+        </header>
 
-          <div className={styles.field}>
-            <label htmlFor="ticket-new-page-path" className="ui-label">
-              相关页面
+        <div className={`${listStyles.banner} ${listStyles.bannerInfo}`} role="status">
+          <span>建议先和 AI 说清楚，AI 会帮你整理</span>
+        </div>
+
+        {!summary.worker.online && (
+          <div className={`${listStyles.banner} ${listStyles.bannerWarning}`} role="status">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>执行服务离线，需求已保存，恢复后会自动开始</span>
+          </div>
+        )}
+
+        <form className={listStyles.formCard} onSubmit={handleSubmit} onKeyDown={handleFormKeyDown}>
+          <div className={listStyles.field}>
+            <label htmlFor="ticket-new-text" className={listStyles.fieldLabel}>
+              需求描述
             </label>
-            <Input
-              id="ticket-new-page-path"
-              maxLength={MAX_TICKET_PAGE_PATH_LENGTH}
-              placeholder="例如 /sales/orders"
-              value={pagePath}
+            <Textarea
+              id="ticket-new-text"
+              required
+              rows={5}
+              maxLength={5000}
+              placeholder="请描述遇到的问题或想要的功能调整"
+              value={text}
               disabled={submitting}
               onChange={(event) => {
-                setPagePath(event.target.value);
+                setText(event.target.value);
                 setConflictPending(false);
               }}
             />
           </div>
-        </div>
 
-        <label className={styles.checkboxRow}>
-          <input
-            type="checkbox"
-            checked={financeRelated}
-            disabled={submitting}
-            onChange={(event) => {
-              setFinanceRelated(event.target.checked);
-              setConflictPending(false);
-            }}
-          />
-          <span>涉及金额或财务数据</span>
-        </label>
+          <div className={listStyles.fieldGrid}>
+            <div className={listStyles.field}>
+              <label htmlFor="ticket-new-module" className={listStyles.fieldLabel}>
+                模块
+              </label>
+              <Select
+                value={moduleKey || MODULE_NONE}
+                disabled={submitting}
+                onValueChange={(value) => {
+                  setModuleKey(value === MODULE_NONE ? "" : value);
+                  setConflictPending(false);
+                }}
+              >
+                <SelectTrigger
+                  id="ticket-new-module"
+                  className={listStyles.formSelectTrigger}
+                  aria-label="模块"
+                >
+                  <SelectValue placeholder="不指定" />
+                </SelectTrigger>
+                <SelectContent
+                  className={cn(themeStyles.root, listStyles.selectContent)}
+                  data-agent-theme={theme}
+                >
+                  <SelectItem value={MODULE_NONE}>不指定</SelectItem>
+                  {MODULE_FILTER_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-        {isFinanceTicket && (
-          <div className={`${styles.banner} ${styles.bannerInfo}`} role="status">
-            <span>将按财务工单处理，正文只有你、老板和财务能看到</span>
+            <div className={listStyles.field}>
+              <label htmlFor="ticket-new-page-path" className={listStyles.fieldLabel}>
+                相关页面
+              </label>
+              <Input
+                id="ticket-new-page-path"
+                maxLength={MAX_TICKET_PAGE_PATH_LENGTH}
+                placeholder="例如 /sales/orders"
+                value={pagePath}
+                disabled={submitting}
+                onChange={(event) => {
+                  setPagePath(event.target.value);
+                  setConflictPending(false);
+                }}
+              />
+            </div>
           </div>
-        )}
 
-        <div className={styles.field}>
-          <span className="ui-label">附件</span>
-          <TicketAttachmentsUploader
-            items={uploads}
-            onChange={setUploads}
-            disabled={submitting}
-          />
-        </div>
+          <label className={listStyles.checkboxRow}>
+            <input
+              type="checkbox"
+              checked={financeRelated}
+              disabled={submitting}
+              onChange={(event) => {
+                setFinanceRelated(event.target.checked);
+                setConflictPending(false);
+              }}
+            />
+            <span>涉及金额或财务数据</span>
+          </label>
 
-        {submitError && (
-          <div className={styles.errorText} role="alert">
-            <p className={styles.errorText}>{submitError}</p>
-            {conflictPending && (
-              <Link href="/agent/tickets" className={styles.inlineLink}>
-                去「我的」工单核对
-              </Link>
-            )}
+          {isFinanceTicket && (
+            <div className={`${listStyles.banner} ${listStyles.bannerInfo}`} role="status">
+              <span>将按财务工单处理，正文只有你、老板和财务能看到</span>
+            </div>
+          )}
+
+          <div className={listStyles.field}>
+            <span className={listStyles.fieldLabel}>附件</span>
+            <TicketAttachmentsUploader
+              items={uploads}
+              onChange={setUploads}
+              disabled={submitting}
+            />
           </div>
-        )}
 
-        <div className={styles.submitBar}>
-          <Button
-            type="submit"
-            disabled={submitting || uploading}
-            data-testid="ticket-submit-btn"
-          >
-            {submitting
-              ? "提交中..."
-              : uploading
-                ? "附件上传中..."
-                : conflictPending
-                  ? "换键重发"
-                  : "提交需求"}
-          </Button>
-        </div>
-      </form>
+          {submitError && (
+            <div className={styles.errorText} role="alert">
+              <p className={styles.errorText}>{submitError}</p>
+              {conflictPending && (
+                <Link href="/agent/tickets" className={styles.inlineLink}>
+                  去「我的」工单核对
+                </Link>
+              )}
+            </div>
+          )}
+
+          <div className={listStyles.submitBar}>
+            <Button
+              type="submit"
+              className={listStyles.primaryBtn}
+              disabled={submitting || uploading}
+              data-testid="ticket-submit-btn"
+            >
+              {submitting
+                ? "提交中..."
+                : uploading
+                  ? "附件上传中..."
+                  : conflictPending
+                    ? "换键重发"
+                    : "提交需求"}
+            </Button>
+          </div>
+        </form>
+      </div>
     </main>
   );
 }

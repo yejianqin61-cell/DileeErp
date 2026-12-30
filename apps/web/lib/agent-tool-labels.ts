@@ -1,16 +1,5 @@
-/**
- * Agent 执行步骤的**安全展示**文案。
- *
- * 后端 SSE 的 tool_status 只发 `{tool, operation, status, code}`（见
- * apps/api/src/modules/business-query-agent/agent-orchestrator.ts），
- * 不发模型原始参数、SQL 或查询结果 —— 这里只把这两个英文标识翻译成人话，
- * 并在失败时把内部错误码翻成业务用户能看懂的原因。**不要**在这里展示参数或数据行。
- *
- * operation 清单与后端 tool-registry.ts 的 32 项一一对应：后端改名会先在它的审计测试里红，
- * 不会静默漂移。
- */
+export type AgentToolLocale = "zh-CN" | "en-US";
 
-/** 6 个领域工具 → 数据域名称。 */
 export const AGENT_TOOL_LABELS: Record<string, string> = {
   order_query: "订单",
   sales_query: "销售",
@@ -23,13 +12,23 @@ export const AGENT_TOOL_LABELS: Record<string, string> = {
   ticket_intake: "需求整理",
 };
 
-/** 35 个内部 operation → 业务对象（用户看得懂的词）。 */
+export const AGENT_TOOL_LABELS_EN: Record<string, string> = {
+  order_query: "orders",
+  sales_query: "sales",
+  procurement_query: "procurement",
+  production_query: "production",
+  warehouse_query: "inventory",
+  finance_query: "finance",
+  catalog_query: "tool catalog",
+  report_gap: "gap report",
+  ticket_intake: "ticket intake",
+};
+
 export const AGENT_OPERATION_LABELS: Record<string, string> = {
   describe_module: "查看工具说明",
   declare_gap: "登记缺口",
   ask: "补充信息",
   draft: "整理工单草稿",
-  // order_query
   search_documents: "单号检索",
   search_orders: "销售订单",
   list_documents: "订单列表筛选",
@@ -38,23 +37,19 @@ export const AGENT_OPERATION_LABELS: Record<string, string> = {
   get_order_timeline: "订单时间线",
   get_order_alerts: "订单阻塞告警",
   get_order_attachments: "订单附件",
-  // sales_query
   get_sales_order: "销售单",
   get_customer: "客户资料",
   get_bom: "BOM 物料清单",
   get_sales_returns: "销售退货",
-  // procurement_query
   get_purchase_plans: "采购计划",
   list_overdue_arrivals: "到货超期清单",
   get_purchase_orders: "采购订单",
   get_receipts: "采购到货",
   get_incoming_inspections: "来料检验",
-  // production_query
   get_production_orders: "生产任务",
   get_operation_progress: "工序进度",
   get_operation_reports: "工序报工",
   get_outsource_flow: "外协流转",
-  // warehouse_query
   get_raw_material_balance: "原料库存",
   list_low_stock_materials: "库存不足物料清单",
   get_inventory_facts: "成品库存",
@@ -62,7 +57,6 @@ export const AGENT_OPERATION_LABELS: Record<string, string> = {
   get_finished_goods_qc: "成品质检",
   get_finished_goods_inbounds: "成品入库",
   get_finished_goods_outbounds: "成品出库",
-  // finance_query
   get_receivables: "应收账款",
   get_customer_payments: "客户收款",
   get_payables: "应付账款",
@@ -72,14 +66,60 @@ export const AGENT_OPERATION_LABELS: Record<string, string> = {
   get_order_payroll: "订单工资",
 };
 
-/** 认不出的 operation 用数据域名兜底；连工具名都不认识时用中性的「业务数据」。 */
-export function toolOperationLabel(tool: string, operation: string): string {
+export const AGENT_OPERATION_LABELS_EN: Record<string, string> = {
+  describe_module: "tool documentation",
+  declare_gap: "gap report",
+  ask: "more details",
+  draft: "ticket draft",
+  search_documents: "document lookup",
+  search_orders: "sales orders",
+  list_documents: "order list filter",
+  get_order_overview: "order overview",
+  get_order_status: "order status",
+  get_order_timeline: "order timeline",
+  get_order_alerts: "order alerts",
+  get_order_attachments: "order attachments",
+  get_sales_order: "sales order",
+  get_customer: "customer profile",
+  get_bom: "BOM",
+  get_sales_returns: "sales returns",
+  get_purchase_plans: "purchase plans",
+  list_overdue_arrivals: "overdue arrivals",
+  get_purchase_orders: "purchase orders",
+  get_receipts: "purchase receipts",
+  get_incoming_inspections: "incoming inspections",
+  get_production_orders: "production orders",
+  get_operation_progress: "operation progress",
+  get_operation_reports: "operation reports",
+  get_outsource_flow: "outsource flow",
+  get_raw_material_balance: "raw material stock",
+  list_low_stock_materials: "low stock materials",
+  get_inventory_facts: "finished goods stock",
+  get_material_movements: "material movements",
+  get_finished_goods_qc: "finished goods QC",
+  get_finished_goods_inbounds: "finished goods inbounds",
+  get_finished_goods_outbounds: "finished goods outbounds",
+  get_receivables: "receivables",
+  get_customer_payments: "customer payments",
+  get_payables: "payables",
+  get_supplier_payments: "supplier payments",
+  get_reconciliations: "reconciliations",
+  get_order_cost_profit: "order cost and profit",
+  get_order_payroll: "order payroll",
+};
+
+export function toolDomainLabel(tool: string, locale: AgentToolLocale = "zh-CN"): string {
+  if (locale === "en-US") return AGENT_TOOL_LABELS_EN[tool] ?? "business data";
+  return AGENT_TOOL_LABELS[tool] ?? "业务数据";
+}
+
+export function toolOperationLabel(tool: string, operation: string, locale: AgentToolLocale = "zh-CN"): string {
+  if (locale === "en-US") return AGENT_OPERATION_LABELS_EN[operation] ?? AGENT_TOOL_LABELS_EN[tool] ?? "business data";
   return AGENT_OPERATION_LABELS[operation] ?? AGENT_TOOL_LABELS[tool] ?? "业务数据";
 }
 
 export type AgentToolStepStatus = "pending" | "running" | "success" | "error";
 
-/** 后端发 running/completed/failed；pending 留给未来的排队态，前端先支持四种。 */
 export function normalizeToolStatus(status: string): AgentToolStepStatus {
   if (status === "running") return "running";
   if (status === "completed" || status === "success") return "success";
@@ -87,9 +127,20 @@ export function normalizeToolStatus(status: string): AgentToolStepStatus {
   return "pending";
 }
 
-/** 步骤摘要（默认只展示这一行）：例「正在查询销售订单」「已查询销售订单」。 */
-export function toolStepSummary(tool: string, operation: string, status: string): string {
+export function toolStepSummary(tool: string, operation: string, status: string, locale: AgentToolLocale = "zh-CN"): string {
   if (tool === "ticket_intake") {
+    if (locale === "en-US") {
+      switch (normalizeToolStatus(status)) {
+        case "running":
+          return "Organizing your request";
+        case "success":
+          return operation === "ask" ? "More details needed" : "Ticket draft ready";
+        case "error":
+          return "Could not organize request";
+        default:
+          return "Waiting to organize request";
+      }
+    }
     switch (normalizeToolStatus(status)) {
       case "running":
         return "正在整理需求";
@@ -101,7 +152,19 @@ export function toolStepSummary(tool: string, operation: string, status: string)
         return "等待整理需求";
     }
   }
-  const label = toolOperationLabel(tool, operation);
+  const label = toolOperationLabel(tool, operation, locale);
+  if (locale === "en-US") {
+    switch (normalizeToolStatus(status)) {
+      case "running":
+        return `Querying ${label}`;
+      case "success":
+        return `Queried ${label}`;
+      case "error":
+        return `Could not retrieve ${label}`;
+      default:
+        return `Waiting to query ${label}`;
+    }
+  }
   switch (normalizeToolStatus(status)) {
     case "running":
       return `正在查询${label}`;
@@ -114,8 +177,19 @@ export function toolStepSummary(tool: string, operation: string, status: string)
   }
 }
 
-/** 展开卡片后展示的状态词。 */
-export function toolStepStatusLabel(status: string): string {
+export function toolStepStatusLabel(status: string, locale: AgentToolLocale = "zh-CN"): string {
+  if (locale === "en-US") {
+    switch (normalizeToolStatus(status)) {
+      case "running":
+        return "In progress";
+      case "success":
+        return "Completed";
+      case "error":
+        return "Failed";
+      default:
+        return "Pending";
+    }
+  }
   switch (normalizeToolStatus(status)) {
     case "running":
       return "进行中";
@@ -128,10 +202,6 @@ export function toolStepStatusLabel(status: string): string {
   }
 }
 
-/**
- * 失败原因：把内部错误码翻成业务用户能理解的一句话。
- * 认不出的码不暴露原始细节，统一说「查询没有完成」，避免把内部实现名甩给普通用户。
- */
 const TOOL_ERROR_REASONS: Record<string, string> = {
   AGENT_TOOL_UNKNOWN: "该查询能力暂不可用",
   AGENT_TOOL_ARGUMENT_INVALID: "查询条件不完整，换一种问法可能更好",
@@ -153,7 +223,32 @@ const TOOL_ERROR_REASONS: Record<string, string> = {
   AGENT_GAP_NO_DATA: "查到 0 行，缺的是数据",
 };
 
-export function toolErrorReason(code: string | undefined): string {
+const TOOL_ERROR_REASONS_EN: Record<string, string> = {
+  AGENT_TOOL_UNKNOWN: "This query capability is unavailable",
+  AGENT_TOOL_ARGUMENT_INVALID: "Query conditions are incomplete; try rephrasing",
+  AGENT_OPERATION_NOT_IMPLEMENTED: "This query capability is not available yet",
+  AGENT_TOOL_FORBIDDEN: "Your current access level does not include this query",
+  AGENT_ACCESS_DENIED: "You do not have permission to view this data",
+  AGENT_ACCESS_REVOKED: "Your account access level has changed",
+  AGENT_DISABLED: "Business query is disabled",
+  AGENT_BUSY: "Too many queries are running right now",
+  AGENT_RUN_TIMEOUT: "Query timed out and was interrupted",
+  AGENT_MODEL_TIMEOUT: "Query timed out and was interrupted",
+  AGENT_MODEL_CONTEXT_EXCEEDED: "Question is too long for the model to process",
+  AGENT_MODEL_UNAVAILABLE: "Model service is temporarily unavailable",
+  AGENT_MODEL_AUTH: "Model service configuration error",
+  AGENT_MODEL_ERROR: "Model service returned an error",
+  AGENT_GAP_ARGUMENT_INVALID: "Invalid gap report format",
+  AGENT_GAP_OPERATION_UNKNOWN: "Unknown tool name",
+  AGENT_GAP_PARAM_SUPPORTED: "Existing tool already supports this condition",
+  AGENT_GAP_NO_DATA: "Returned 0 rows; data is missing",
+};
+
+export function toolErrorReason(code: string | undefined, locale: AgentToolLocale = "zh-CN"): string {
+  if (locale === "en-US") {
+    if (!code) return "Query did not complete";
+    return TOOL_ERROR_REASONS_EN[code] ?? "Query did not complete";
+  }
   if (!code) return "查询没有完成";
   return TOOL_ERROR_REASONS[code] ?? "查询没有完成";
 }

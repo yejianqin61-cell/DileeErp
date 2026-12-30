@@ -227,9 +227,11 @@ describe("T11 返工 4: 财务工单可见范围提示", () => {
     await userEvent.clear(pageInput);
     expect(screen.queryByText(hint)).toBeNull();
 
-    await userEvent.selectOptions(moduleSelect, "finance");
+    await userEvent.click(moduleSelect);
+    await userEvent.click(await screen.findByRole("option", { name: "财务" }));
     expect(screen.getByText(hint)).toBeVisible();
-    await userEvent.selectOptions(moduleSelect, "");
+    await userEvent.click(moduleSelect);
+    await userEvent.click(await screen.findByRole("option", { name: "不指定" }));
     expect(screen.queryByText(hint)).toBeNull();
 
     await userEvent.click(checkbox);

@@ -37,9 +37,25 @@ function createPrisma() {
       updateMany: async ({ where = {}, data }) => { const matched = store.sessions.filter((row) => matches(row, where)); for (const row of matched) Object.assign(row, { updatedAt: new Date() }, data); return { count: matched.length }; },
     },
     agentRun: {
-      create: async ({ data }) => { const row = { id: randomUUID(), ...data, createdAt: new Date(), updatedAt: new Date() }; store.runs.push(row); return row; },
+      create: async ({ data }) => { const row = { id: randomUUID(), createdAt: new Date(), updatedAt: new Date(), ...data }; store.runs.push(row); return row; },
       findFirst: async ({ where = {} } = {}) => store.runs.find((row) => matches(row, where)) ?? null,
-      findMany: async ({ where = {} } = {}) => store.runs.filter((row) => matches(row, where)),
+      findMany: async ({ where = {}, orderBy } = {}) => {
+        const found = store.runs.filter((row) => matches(row, where));
+        const orders = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+        if (orders.length) {
+          found.sort((a, b) => {
+            for (const rule of orders) {
+              for (const [key, dir] of Object.entries(rule)) {
+                const av = a[key] instanceof Date ? a[key].getTime() : a[key];
+                const bv = b[key] instanceof Date ? b[key].getTime() : b[key];
+                if (av !== bv) return dir === "desc" ? (av < bv ? 1 : -1) : (av < bv ? -1 : 1);
+              }
+            }
+            return 0;
+          });
+        }
+        return found;
+      },
       updateMany: async ({ where = {}, data }) => { const matched = store.runs.filter((row) => matches(row, where)); for (const row of matched) Object.assign(row, data, { updatedAt: new Date() }); return { count: matched.length }; },
     },
     agentRunEvent: {
@@ -48,6 +64,30 @@ function createPrisma() {
     },
   };
   db.$transaction = async (fn) => fn(db);
+  db.$queryRaw = async (sql) => {
+    const values = Array.isArray(sql?.values) ? sql.values : [];
+    const text = Array.isArray(sql?.strings) ? sql.strings.join("?") : "";
+    if (!text.toUpperCase().includes("DISTINCT ON")) return [];
+    const [userId, ...sessionIds] = values;
+    const sessionSet = new Set(sessionIds);
+    const matching = store.runs
+      .filter((row) => row.userId === userId && sessionSet.has(row.sessionId) && String(row.question ?? "").trim().length > 0)
+      .sort((a, b) => {
+        const sidCmp = String(a.sessionId).localeCompare(String(b.sessionId));
+        if (sidCmp !== 0) return sidCmp;
+        const timeDiff = (a.createdAt instanceof Date ? a.createdAt.getTime() : a.createdAt) - (b.createdAt instanceof Date ? b.createdAt.getTime() : b.createdAt);
+        if (timeDiff !== 0) return timeDiff;
+        return String(a.id).localeCompare(String(b.id));
+      });
+    const seen = new Set();
+    const result = [];
+    for (const row of matching) {
+      if (seen.has(row.sessionId)) continue;
+      seen.add(row.sessionId);
+      result.push({ session_id: row.sessionId, question: row.question });
+    }
+    return result;
+  };
   return db;
 }
 

@@ -239,7 +239,10 @@ describe("T11b 返工对抗反例", () => {
         const limit = url.searchParams.get("limit");
         requestedLimits.push({ scope, limit });
 
-        if (scope === "mine") {
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        if (scope === "all") {
           return HttpResponse.json({
             data: { items: minePage, next_cursor: null },
             meta: {},
@@ -297,7 +300,7 @@ describe("T11b 返工对抗反例", () => {
     });
 
     await waitFor(() =>
-      expect(requestedLimits.some((r) => r.scope === "action_required" && r.limit === "25")).toBe(true),
+      expect(requestedLimits.some((r) => r.scope === "mine" && r.limit === "25")).toBe(true),
     );
     expect(screen.getByText("工单A-25")).toBeVisible();
 
@@ -309,7 +312,7 @@ describe("T11b 返工对抗反例", () => {
     });
     await waitFor(() => expect(resolveStaleRefresh).not.toBeNull());
 
-    await userEvent.click(screen.getByRole("tab", { name: "我的" }));
+    await userEvent.click(screen.getByRole("tab", { name: "全部" }));
     await screen.findByText("我的工单-1");
 
     await act(async () => {

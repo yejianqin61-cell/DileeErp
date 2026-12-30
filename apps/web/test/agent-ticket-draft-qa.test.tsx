@@ -220,6 +220,7 @@ describe("T14 对抗性反例", () => {
       />,
     );
 
+    await userEvent.click(screen.getByTestId("ticket-draft-edit"));
     expect(screen.getByTestId("ticket-draft-title")).toHaveValue("导出报表增加日期筛选");
     await userEvent.click(screen.getByTestId("ticket-draft-submit"));
     await screen.findByTestId("ticket-draft-submitted");

@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ClipboardList, Coins, Factory, History, LayoutDashboard, LogOut, Package, ShieldCheck, Sparkles, UserCog, Users, WalletCards } from "lucide-react";
 import type { ReactNode } from "react";
+import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { clearSessionCache } from "../../lib/clear-session-cache";
 import {
   formatTicketBadgeCount,
@@ -15,9 +17,10 @@ import {
 import { cn } from "../../lib/utils";
 import { ApiClientError, apiGet, apiPost } from "../../lib/api-client";
 import { fetchSessionProfile, type SessionProfile } from "../../lib/session";
-import { SessionContext } from "../../lib/session-context";
+import { SessionContext, syncActiveUser } from "../../lib/session-context";
 import { canVisitPath, surfaceRoleName } from "../../lib/surface-permission";
 import { TicketSummaryContext } from "../../lib/ticket-summary-context";
+import { AgentSettingsMenu } from "../agent/agent-settings-menu";
 import { Button } from "../ui/button";
 import { notifyError } from "../ui/toaster";
 import { AccessDenied } from "./access-denied";
@@ -42,6 +45,8 @@ const navigation = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const isAgentRoute = pathname === "/agent" || pathname.startsWith("/agent/");
+  const appearance = useAgentSettingsState();
   const [ready, setReady] = useState(pathname === "/login");
   const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [authError, setAuthError] = useState("");
@@ -51,16 +56,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const badgeUserRef = useRef<string | null>(null);
+  const authSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const loggingOutRef = useRef(false);
   const profileId = profile?.id ?? null;
   const canVisitAgent = profile ? canVisitPath(profile.surface_sections, "/agent") : false;
   useEffect(() => {
-    if (pathname === "/login") { setReady(true); setAuthError(""); return; }
-    setReady(false); setAuthError("");
+    if (pathname === "/login") {
+      authSeqRef.current += 1;
+      setReady(true);
+      setAuthError("");
+      return;
+    }
+    const seq = ++authSeqRef.current;
+    let cancelled = false;
+    setReady(false);
+    setAuthError("");
     fetchSessionProfile().then((result) => {
+      if (cancelled || seq !== authSeqRef.current) return;
       if (badgeUserRef.current !== result.id) {
         badgeUserRef.current = result.id;
+        syncActiveUser(result.id);
         summarySeqRef.current += 1;
         setTicketSummary(null);
         setTicketSummaryLoaded(false);
@@ -69,12 +85,27 @@ export function AppShell({ children }: { children: ReactNode }) {
       setProfile(result);
       setReady(true);
     }).catch((cause) => {
-      if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) {
+      if (cancelled || seq !== authSeqRef.current) return;
+      if (
+        cause instanceof ApiClientError &&
+        SESSION_LOST_CODES.includes(cause.code)
+      ) {
+        badgeUserRef.current = null;
+        syncActiveUser(null);
+        summarySeqRef.current += 1;
+        setTicketSummary(null);
+        setTicketSummaryLoaded(false);
+        setTicketSummaryError("");
+        setProfile(null);
         void clearSessionCache().finally(() => { window.location.href = "/login"; });
         return;
       }
-      setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试"); setReady(true);
+      setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试");
+      setReady(true);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
   const refreshTicketSummary = useCallback(async () => {
     if (!profileId || !canVisitAgent) return;
@@ -145,6 +176,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     }
     badgeUserRef.current = null;
+    syncActiveUser(null);
     summarySeqRef.current += 1;
     setTicketSummary(null);
     setTicketSummaryLoaded(false);
@@ -160,6 +192,76 @@ export function AppShell({ children }: { children: ReactNode }) {
   const visibleNavigation = navigation.filter(([, href]) => canVisitPath(profile.surface_sections, href));
   const allowed = canVisitPath(profile.surface_sections, pathname);
   const roles = profile.surface_roles.length ? profile.surface_roles.map(surfaceRoleName).join("、") : "未分配角色";
+  if (isAgentRoute) {
+    const accountLabel = `${profile.display_name}（${roles}）`;
+    return <AgentSettingsProvidedContext.Provider value={true}>
+      <AgentSettingsContext.Provider value={appearance}>
+      <div className={cn("app-shell app-shell-agent", themeStyles.root)} data-agent-theme={appearance.theme}>
+        <aside className="agent-rail" data-testid="app-icon-rail">
+          <Link href="/" className="agent-rail-logo" title="迪礼管理系统" aria-label="迪礼管理系统">迪</Link>
+          <nav aria-label="主导航" data-testid="app-nav" className="agent-rail-nav">
+            {visibleNavigation.map(([label, href, Icon]) => {
+              const badge = href === "/agent" ? formatTicketBadgeCount(ticketBadgeCount) : null;
+              const active = pathname === href || (href === "/agent" && pathname.startsWith("/agent/"));
+              return <Link
+                key={href}
+                href={href}
+                data-testid={`nav-link-${href === "/" ? "dashboard" : href.slice(1).replace(/\//g, "-")}`}
+                aria-label={label}
+                title={label}
+                data-tooltip={label}
+                aria-current={active ? "page" : undefined}
+                className={cn("agent-rail-item", active && "agent-rail-item-active")}
+              >
+                <Icon size={18} strokeWidth={1.6} />
+                {badge && <span className="agent-rail-badge" data-testid="agent-tickets-badge" aria-label={`${ticketBadgeCount} 个待处理工单`}>{badge}</span>}
+              </Link>;
+            })}
+          </nav>
+          <div className="agent-rail-sp" />
+          <div className="agent-rail-footer">
+            <AgentSettingsMenu placement="right-end" buttonClassName="agent-rail-item" iconSize={18} />
+            <Link
+              href="/account"
+              className="agent-rail-avatar"
+              data-testid="user-menu-account"
+              title={accountLabel}
+              aria-label={accountLabel}
+              data-tooltip={accountLabel}
+            >
+              {profile.display_name.slice(0, 1) || "-"}
+            </Link>
+            <div className="agent-rail-logout">
+              {logoutError && <span role="alert" className="agent-rail-error" data-testid="logout-error">{logoutError}</span>}
+              <Button
+                variant="ghost"
+                size="icon"
+                className="agent-rail-item"
+                title="退出登录"
+                aria-label="退出登录"
+                data-tooltip="退出登录"
+                disabled={loggingOut}
+                onClick={() => void logout()}
+                data-testid="logout-button"
+              >
+                <LogOut size={18} strokeWidth={1.6} />
+              </Button>
+            </div>
+          </div>
+        </aside>
+        <div className="shell-main shell-main-agent">
+          <main className="content-area" data-testid="app-main" data-layout="fixed" data-shell="rail">
+            <SessionContext.Provider value={profile}>
+              <TicketSummaryContext.Provider value={ticketSummaryValue}>
+                {allowed ? children : <AccessDenied profile={profile} pathname={pathname} />}
+              </TicketSummaryContext.Provider>
+            </SessionContext.Provider>
+          </main>
+        </div>
+      </div>
+    </AgentSettingsContext.Provider>
+    </AgentSettingsProvidedContext.Provider>;
+  }
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark">迪</span><div><strong>迪礼管理系统</strong><small>厂内业务系统</small></div></div>
@@ -177,8 +279,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="user-menu">
           <Link href="/account" className="user-menu-account" data-testid="user-menu-account" title="账号中心：改姓名、改密码、查看权限范围">
             <span className="user-dot">{profile.display_name.slice(0, 1) || "-"}</span>
-            <span className="user-menu-name">{profile.display_name}</span>
-            <span className="user-menu-role" data-testid="user-menu-role">{roles}</span>
+            <span className="user-menu-name" title={profile.display_name}>{profile.display_name}</span>
+            <span className="user-menu-role" data-testid="user-menu-role" title={roles}>{roles}</span>
           </Link>
           {logoutError && <span role="alert" className="feedback-error" data-testid="logout-error">{logoutError}</span>}
           <Button variant="ghost" size="icon" title="退出登录" aria-label="退出登录" disabled={loggingOut} onClick={() => void logout()} data-testid="logout-button"><LogOut size={16} /></Button>

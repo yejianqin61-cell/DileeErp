@@ -2,7 +2,7 @@
 
 import { useTranslate } from "../../features/agent-chat/i18n";
 import { memo, useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw } from "lucide-react";
 import type { MessageVersions } from "../../features/agent-chat/chat/branches";
 import type { AgentTurn } from "../../lib/agent-chat";
 import { canRetryTurn } from "../../lib/agent-chat";
@@ -81,17 +81,15 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
   const t = useTranslate();
   const streaming = turn.status === "streaming";
   const retryable = Boolean(onRetry) && canRetryTurn(turn);
+  const isAskTurn = turn.toolSteps.some((step) => step.tool === "ticket_intake" && step.operation === "ask" && (step.status === "completed" || step.status === "success"));
   return <div className="agent-msg agent-msg-assistant" data-testid="agent-message-assistant">
-    <span className="agent-avatar" aria-hidden="true"><Sparkles size={14} strokeWidth={1.9} /></span>
     <div className="agent-answer">
       <AgentToolSteps steps={turn.toolSteps} />
 
-      {/* 流式期间还没有任何正文：给一句轻量状态，而不是空白等在那儿。 */}
       {streaming && !turn.answer && <p className="agent-answer-note" data-testid="agent-answer-pending">{t("answerPending")}</p>}
 
       {turn.answer && <div data-testid="business-query-answer">
-        {/* 流式光标由 Markdown 渲染器挂在最后一个段落末尾（贴着最后一个字），不是单独一行方块 */}
-        <AgentMarkdown text={turn.answer} caret={streaming} />
+        <AgentMarkdown text={turn.answer} caret={streaming} askCard={isAskTurn} />
       </div>}
 
       {turn.status === "error" && <p className="agent-answer-error" data-testid="business-query-error" role="alert">
@@ -117,7 +115,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
         />
       )}
 
-      <div className="agent-answer-actions">
+      <div className={`agent-answer-actions${turn.status === "error" ? " agent-answer-actions-always" : ""}`}>
         {turn.answer && <CopyButton text={turn.answer} />}
         {retryable && <Button variant="ghost" size="sm" onClick={() => onRetry?.(turn.question)} title={t("retryHint")} data-testid="agent-retry"><RotateCcw size={12} />{t("retry")}</Button>}
       </div>

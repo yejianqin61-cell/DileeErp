@@ -43,7 +43,7 @@ export type AgentSnapshotRun = {
 };
 
 /** 会话列表项（GET /business-query/sessions）：后端只给这两个时间，没有标题字段。 */
-export type AgentSessionSummary = { session_id: string; title?: string | null; created_at: string; updated_at: string };
+export type AgentSessionSummary = { session_id: string; title?: string | null; display_title?: string | null; created_at: string; updated_at: string };
 
 /**
  * 阶段文案：与既有 E2E（tests/e2e/business-query-recovery.spec.mjs）逐字对齐，
@@ -162,6 +162,12 @@ export function canRetryTurn(turn: AgentTurn): boolean {
  * 会话标题：后端没有 title 字段，取**首个非空问题**当标题（与 ChatGPT 侧栏同思路）。
  * 没有 run（空会话）时给「空会话」，由调用方决定要不要隐藏它。
  */
+export function truncateSessionTitle(question: string, maxCodePoints = 40): string {
+  const collapsed = question.trim().replace(/\s+/g, " ");
+  if (!collapsed) return "";
+  return Array.from(collapsed).slice(0, maxCodePoints).join("");
+}
+
 export function sessionTitleFromRuns(runs: AgentSnapshotRun[]): string {
   const first = runs.find((run) => run.question.trim().length > 0);
   if (!first) return "空会话";

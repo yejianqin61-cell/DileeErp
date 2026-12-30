@@ -164,7 +164,7 @@ describe("T11 返工与 T11b 对抗性回归", () => {
       </AppShell>,
     );
 
-    await screen.findByText("迪礼管理系统");
+    await screen.findByTestId("app-nav");
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
     });

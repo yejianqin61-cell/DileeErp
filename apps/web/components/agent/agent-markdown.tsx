@@ -9,6 +9,7 @@ import { useThrottledText } from "../../features/agent-chat/markdown/use-throttl
 import { cn } from "../../lib/utils";
 
 const Streaming = createContext(false);
+const AskCard = createContext(false);
 
 type BlockProps = { block: RootContent; source: string; caret: boolean };
 
@@ -19,17 +20,19 @@ const TopBlock = memo(
   (previous, next) => previous.source === next.source && previous.caret === next.caret,
 );
 
-export function AgentMarkdown({ text, className, caret = false }: { text: string; className?: string; caret?: boolean }) {
+export function AgentMarkdown({ text, className, caret = false, askCard = false }: { text: string; className?: string; caret?: boolean; askCard?: boolean }) {
   const shown = useThrottledText(text, caret);
   const blocks = useMemo(() => toMdAst(shown).children, [shown]);
 
   return (
     <div className={cn("agent-md", className)} data-testid="agent-markdown">
-      <Streaming.Provider value={caret}>
-        {blocks.map((block, index) => (
-          <TopBlock key={index} block={block} source={shown.slice(block.position?.start.offset, block.position?.end.offset)} caret={caret && index === blocks.length - 1} />
-        ))}
-      </Streaming.Provider>
+      <AskCard.Provider value={askCard}>
+        <Streaming.Provider value={caret}>
+          {blocks.map((block, index) => (
+            <TopBlock key={index} block={block} source={shown.slice(block.position?.start.offset, block.position?.end.offset)} caret={caret && index === blocks.length - 1} />
+          ))}
+        </Streaming.Provider>
+      </AskCard.Provider>
     </div>
   );
 }
@@ -73,13 +76,21 @@ function renderBlock(block: RootContent, caret: boolean): ReactNode {
   }
 }
 
+function OrderedList({ block, caret }: { block: List; caret: boolean }) {
+  const askCard = useContext(AskCard);
+  const items = block.children.map((item, index) => (
+    <li key={index} className="agent-md-li">{renderListItem(item, Boolean(block.spread || item.spread), caret && index === block.children.length - 1)}</li>
+  ));
+  const style = askCard && block.start && block.start !== 1 ? { counterReset: `ask-item ${block.start - 1}` } : undefined;
+  return <ol className={cn("agent-md-ol", askCard && "agent-md-ol-ask")} start={block.start && block.start !== 1 ? block.start : undefined} style={style}>{items}</ol>;
+}
+
 function renderList(list: List, caret: boolean): ReactNode {
+  if (list.ordered) return <OrderedList block={list} caret={caret} />;
   const items = list.children.map((item, index) => (
     <li key={index} className="agent-md-li">{renderListItem(item, Boolean(list.spread || item.spread), caret && index === list.children.length - 1)}</li>
   ));
-  return list.ordered
-    ? <ol className="agent-md-ol" start={list.start && list.start !== 1 ? list.start : undefined}>{items}</ol>
-    : <ul className="agent-md-ul">{items}</ul>;
+  return <ul className="agent-md-ul">{items}</ul>;
 }
 
 function renderListItem(item: ListItem, spread: boolean, caret: boolean): ReactNode {

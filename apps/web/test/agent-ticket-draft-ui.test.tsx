@@ -141,6 +141,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
 
     const card = await screen.findByTestId("ticket-draft-card");
     expect(card).toBeVisible();
+    await userEvent.click(screen.getByTestId("ticket-draft-edit"));
     expect(screen.getByTestId("ticket-draft-title")).toHaveValue("导出报表增加日期筛选");
     const original = screen.getByTestId("ticket-draft-original");
     expect(original.tagName).toBe("DETAILS");
@@ -216,6 +217,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
 
     renderWithSummary(<AgentPage />);
     await screen.findByTestId("ticket-draft-card");
+    await userEvent.click(screen.getByTestId("ticket-draft-edit"));
     expect(screen.getByTestId("ticket-draft-title")).toHaveValue("用户改过的标题");
     expect(screen.getByTestId("ticket-draft-acceptance-0")).toHaveValue("支持选择起止日期");
   });
@@ -295,6 +297,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     );
 
     renderWithSummary(<AgentPage />);
+    await userEvent.click(await screen.findByTestId("ticket-draft-edit"));
     const titleInput = await screen.findByTestId("ticket-draft-title");
     await userEvent.clear(titleInput);
     await userEvent.type(titleInput, "新标题");
@@ -598,6 +601,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     );
 
     renderWithSummary(<AgentPage />);
+    await userEvent.click(await screen.findByTestId("ticket-draft-edit"));
     const titleInput = await screen.findByTestId("ticket-draft-title");
     await userEvent.clear(titleInput);
     await userEvent.type(titleInput, "我的标题");
@@ -780,6 +784,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     );
 
     renderWithSummary(<AgentPage />);
+    await userEvent.click(await screen.findByTestId("ticket-draft-edit"));
     expect(await screen.findByTestId("ticket-draft-title")).toHaveValue("新 AI 标题");
 
     await clearPrivateData(null, browserSessionStore());
@@ -833,6 +838,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     );
 
     renderWithSummary(<AgentPage />);
+    await userEvent.click(await screen.findByTestId("ticket-draft-edit"));
     const titleInput = await screen.findByTestId("ticket-draft-title");
     await userEvent.clear(titleInput);
     await userEvent.type(titleInput, "保留的标题");
@@ -882,7 +888,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     expect(await screen.findByTestId("ticket-draft-unknown")).toHaveTextContent(
       "暂时查不到是否已建单，请稍后刷新",
     );
-    expect(screen.getByTestId("ticket-draft-title")).toHaveValue("导出报表增加日期筛选");
+    expect(screen.getByText("导出报表增加日期筛选")).toBeVisible();
     expect(screen.getByTestId("ticket-draft-submit")).toBeDisabled();
   });
 
@@ -901,7 +907,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     const listView = renderWithSummary(<AgentTicketsList />);
     const mainBtn = await screen.findByTestId("ticket-create-link");
     expect(mainBtn).toHaveAttribute("href", "/agent?intent=ticket");
-    expect(mainBtn).toHaveTextContent("和 AI 说需求");
+    expect(mainBtn).toHaveTextContent("提需求");
     const manualLink = screen.getByTestId("ticket-manual-link");
     expect(manualLink).toHaveAttribute("href", "/agent/tickets/new");
     expect(manualLink).toHaveTextContent("手动填写");

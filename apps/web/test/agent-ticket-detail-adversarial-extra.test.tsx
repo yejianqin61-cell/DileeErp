@@ -241,7 +241,7 @@ describe("ticket detail loading adversarial cases", () => {
 });
 
 describe("agent-tool-steps query-only parity", () => {
-  it("renders separate single-step cards for query-only steps", () => {
+  it("merges multiple query-only steps into one row and surfaces failure", () => {
     render(
       <AgentSettingsContext.Provider value={zhSettings()}>
         <AgentToolSteps
@@ -253,8 +253,8 @@ describe("agent-tool-steps query-only parity", () => {
       </AgentSettingsContext.Provider>,
     );
     const items = screen.getAllByTestId("agent-tool-step");
-    expect(items).toHaveLength(2);
-    expect(items[0]).toHaveAttribute("data-status", "success");
-    expect(items[1]).toHaveAttribute("data-status", "error");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("已查询销售订单，业务数据 没有查到");
   });
 });

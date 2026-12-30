@@ -1,8 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Bell } from "lucide-react";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
+import { cn } from "../../lib/utils";
 import {
   formatNotificationKind,
   formatTicketBadgeCount,
@@ -24,6 +27,7 @@ import {
   SheetTrigger,
 } from "../ui/sheet";
 import styles from "./agent-tickets.module.css";
+import listStyles from "./agent-tickets-list.module.css";
 
 type TicketNotificationsPanelProps = {
   unreadCount: number;
@@ -38,6 +42,7 @@ export function TicketNotificationsPanel({
   refreshSignal = 0,
   onAfterRead,
 }: TicketNotificationsPanelProps) {
+  const { theme } = useContext(AgentSettingsContext);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<TicketNotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -122,9 +127,9 @@ export function TicketNotificationsPanel({
       <SheetTrigger asChild>
         <Button
           type="button"
-          variant="secondary"
+          variant="ghost"
           size="sm"
-          className={styles.notifButton}
+          className={`${styles.notifButton} ${listStyles.notifButton}`}
           data-testid="ticket-notifications-button"
         >
           <Bell size={14} aria-hidden="true" />
@@ -140,7 +145,12 @@ export function TicketNotificationsPanel({
           )}
         </Button>
       </SheetTrigger>
-      <SheetContent side="right" className={styles.notifSheet} data-testid="ticket-notifications-panel">
+      <SheetContent
+        side="right"
+        className={cn(themeStyles.root, styles.notifSheet)}
+        data-agent-theme={theme}
+        data-testid="ticket-notifications-panel"
+      >
         <SheetHeader>
           <SheetTitle>站内通知</SheetTitle>
           <SheetDescription>最近 20 条工单动态</SheetDescription>
@@ -151,6 +161,7 @@ export function TicketNotificationsPanel({
             type="button"
             variant="secondary"
             size="sm"
+            className={styles.notifMarkAllBtn}
             disabled={!canLoad || unreadIds.length === 0 || markingAll}
             onClick={() => void handleMarkAllRead()}
           >

@@ -334,9 +334,12 @@ describe("T11b 返工 4: 切回前台时概况只请求一次", () => {
         summaryCalls += 1;
         return HttpResponse.json(makeSummary(2, 1));
       }),
-      http.get("/api/v1/business-query/tickets", () =>
-        HttpResponse.json({ data: { items: [makeListItem()], next_cursor: null }, meta: {} }),
-      ),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({ data: { items: [makeListItem()], next_cursor: null }, meta: {} });
+      }),
     );
 
     render(
@@ -374,7 +377,10 @@ describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略
         summaryCalls += 1;
         return HttpResponse.json(makeSummary(1, 1));
       }),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         listCalls += 1;
         return HttpResponse.json({
           data: { items: [makeListItem(TICKET_ID, `工单-${listCalls}`)], next_cursor: null },

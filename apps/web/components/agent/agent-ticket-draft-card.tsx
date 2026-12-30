@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { Check, CircleDollarSign, Link2, Paperclip, Plus, Store, X } from "lucide-react";
 import { useTranslate } from "../../features/agent-chat/i18n";
 import {
   formatTicketNo,
@@ -13,6 +13,7 @@ import { ApiClientError, apiPost } from "../../lib/api-client";
 import type { TicketDraftTicketInfo, TicketDraftView } from "../../lib/business-query-state";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { TicketAttachmentsUploader, type TicketUploadItem } from "./ticket-attachments-uploader";
 import { TicketStatusBadge } from "./ticket-status-badge";
@@ -41,6 +42,20 @@ type StoredDraftState = {
 };
 
 const STORAGE_PREFIX = "dilee:ticket-draft:";
+const MODULE_NONE = "__none__";
+
+const MODULE_LABEL_KEY = {
+  sales: "draftModuleSales",
+  procurement: "draftModuleProcurement",
+  production: "draftModuleProduction",
+  warehouse: "draftModuleWarehouse",
+  finance: "draftModuleFinance",
+  hr: "draftModuleHr",
+  qc: "draftModuleQc",
+  home: "draftModuleHome",
+  reports: "draftModuleReports",
+  other: "draftModuleOther",
+} as const;
 
 function storageKey(runId: string): string {
   return `${STORAGE_PREFIX}${runId}`;
@@ -160,6 +175,7 @@ export function AgentTicketDraftCard({
   );
   const [localTicket, setLocalTicket] = useState<TicketDraftTicketInfo | null>(draft.ticket);
   const [edit, setEdit] = useState<DraftEditState>(() => loadEditState(runId, draft) ?? initialEditState(draft));
+  const [isEditing, setIsEditing] = useState(false);
   const [uploads, setUploads] = useState<TicketUploadItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -167,6 +183,8 @@ export function AgentTicketDraftCard({
   const [financeUncheckWarning, setFinanceUncheckWarning] = useState(false);
   const submitLockRef = useRef(false);
   const mountedRef = useRef(true);
+  const editSnapshotRef = useRef<DraftEditState | null>(null);
+  const attachInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveStatus =
     localStatus === "submitted"
@@ -215,28 +233,23 @@ export function AgentTicketDraftCard({
 
   if (effectiveStatus === "submitted" && activeTicket) {
     return (
-      <section className={styles.card} data-testid="ticket-draft-submitted">
-        <div className={styles.header}>
-          <h3 className={styles.heading}>{t("draftSubmitted")}</h3>
-          <div className={styles.submittedMeta}>
-            <span className={styles.ticketNo} data-testid="ticket-draft-ticket-no">
-              {formatTicketNo(displayTicketNo)}
-            </span>
-            <TicketStatusBadge status={displayStatus} />
-          </div>
-        </div>
-        <div className={styles.field}>
-          <p className={styles.readonlyValue} data-testid="ticket-draft-submitted-title">
-            {activeTicket.title || edit.title || draft.title}
-          </p>
-        </div>
-        <div className={styles.footer}>
-          <Button asChild size="sm" variant="secondary" data-testid="ticket-draft-view-link">
-            <Link href={`/agent/tickets/${encodeURIComponent(activeTicket.id)}`} style={{ textDecoration: "none" }}>
-              {t("draftViewTicket")}
-            </Link>
-          </Button>
-        </div>
+      <section className={styles.submittedRow} data-testid="ticket-draft-submitted">
+        <span className={styles.submittedLabel}>{t("draftSubmitted")}</span>
+        <p className={styles.submittedTitle} data-testid="ticket-draft-submitted-title">
+          {activeTicket.title || edit.title || draft.title}
+        </p>
+        <span className={styles.ticketNo} data-testid="ticket-draft-ticket-no">
+          {formatTicketNo(displayTicketNo)}
+        </span>
+        <TicketStatusBadge status={displayStatus} />
+        <Link
+          href={`/agent/tickets/${encodeURIComponent(activeTicket.id)}`}
+          className={styles.btnSecondary}
+          data-testid="ticket-draft-view-link"
+          style={{ textDecoration: "none" }}
+        >
+          {t("draftViewTicket")}
+        </Link>
       </section>
     );
   }
@@ -247,6 +260,42 @@ export function AgentTicketDraftCard({
     .filter((item) => item.status === "uploaded" && item.attachmentId)
     .map((item) => item.attachmentId as string);
   const disabled = submitting || isUnknown || turnStreaming;
+  const attachmentDisabled = submitting || isUnknown;
+  const tipId = `ticket-draft-attach-tip-${runId}`;
+
+  const moduleLabel =
+    edit.module && edit.module in MODULE_LABEL_KEY
+      ? t(MODULE_LABEL_KEY[edit.module as keyof typeof MODULE_LABEL_KEY])
+      : "";
+  const visibleAcceptance = edit.acceptance.map((item) => item.trim()).filter((item) => item.length > 0);
+  const visibleOpenQuestions = edit.openQuestions.map((item) => item.trim()).filter((item) => item.length > 0);
+
+  function enterEditMode() {
+    editSnapshotRef.current = {
+      ...edit,
+      acceptance: [...edit.acceptance],
+      openQuestions: [...edit.openQuestions],
+    };
+    setError("");
+    setIsEditing(true);
+  }
+
+  function handleDoneEdit() {
+    editSnapshotRef.current = null;
+    setError("");
+    setIsEditing(false);
+  }
+
+  function handleCancelEdit() {
+    if (editSnapshotRef.current) {
+      const restored = editSnapshotRef.current;
+      setEdit(restored);
+      setFinanceUncheckWarning(draft.finance_related && !restored.financeRelated);
+    }
+    editSnapshotRef.current = null;
+    setError("");
+    setIsEditing(false);
+  }
 
   async function handleConfirm() {
     if (submitLockRef.current || submitting || uploading || isUnknown || turnStreaming) return;
@@ -258,14 +307,17 @@ export function AgentTicketDraftCard({
       .filter((item) => item.length > 0);
 
     if (!title) {
+      setIsEditing(true);
       setError(t("draftTitleRequired"));
       return;
     }
     if (!goal) {
+      setIsEditing(true);
       setError(t("draftGoalRequired"));
       return;
     }
     if (acceptance.length < 1 || acceptance.length > 5) {
+      setIsEditing(true);
       setError(t("draftAcceptanceRequired"));
       return;
     }
@@ -319,249 +371,437 @@ export function AgentTicketDraftCard({
   }
 
   return (
-    <section className={styles.card} data-testid="ticket-draft-card">
-      <div className={styles.header}>
-        <h3 className={styles.heading}>{t("draftHeading")}</h3>
-      </div>
+    <div className={styles.wrapper}>
+      <section className={styles.card} data-testid="ticket-draft-card">
+        {isEditing ? (
+          <div className={styles.formBody}>
+            <p className={styles.eyebrow}>{t("draftHeading")}</p>
 
-      {isUnknown && (
-        <div className={styles.banner} role="status" data-testid="ticket-draft-unknown">
-          {t("draftUnknownNotice")}
-        </div>
-      )}
+            {isUnknown && (
+              <div className={styles.banner} role="status" data-testid="ticket-draft-unknown">
+                {t("draftUnknownNotice")}
+              </div>
+            )}
 
-      <div className={styles.field}>
-        <label htmlFor={`draft-title-${runId}`} className={styles.label}>
-          {t("draftTitleLabel")}
-        </label>
-        <Input
-          id={`draft-title-${runId}`}
-          maxLength={60}
-          value={edit.title}
-          disabled={submitting || isUnknown}
-          onChange={(event) => setEdit((prev) => ({ ...prev, title: event.target.value }))}
-          data-testid="ticket-draft-title"
-        />
-      </div>
-
-      <div className={styles.field}>
-        <label htmlFor={`draft-goal-${runId}`} className={styles.label}>
-          {t("draftGoalLabel")}
-        </label>
-        <Textarea
-          id={`draft-goal-${runId}`}
-          rows={3}
-          maxLength={3000}
-          value={edit.goal}
-          disabled={submitting || isUnknown}
-          onChange={(event) => setEdit((prev) => ({ ...prev, goal: event.target.value }))}
-          data-testid="ticket-draft-goal"
-        />
-      </div>
-
-      <div className={styles.field}>
-        <span className={styles.label}>{t("draftAcceptanceLabel")}</span>
-        <div className={styles.acceptanceList}>
-          {edit.acceptance.map((item, idx) => (
-            <div key={idx} className={styles.acceptanceRow}>
+            <div className={styles.field}>
+              <label htmlFor={`draft-title-${runId}`} className={styles.label}>
+                {t("draftTitleLabel")}
+              </label>
               <Input
-                maxLength={200}
-                value={item}
-                aria-label={`${t("draftAcceptanceItem")} ${idx + 1}`}
+                id={`draft-title-${runId}`}
+                maxLength={60}
+                value={edit.title}
                 disabled={submitting || isUnknown}
-                onChange={(event) =>
-                  setEdit((prev) => ({
-                    ...prev,
-                    acceptance: prev.acceptance.map((entry, i) =>
-                      i === idx ? event.target.value : entry,
-                    ),
-                  }))
-                }
-                data-testid={`ticket-draft-acceptance-${idx}`}
+                onChange={(event) => setEdit((prev) => ({ ...prev, title: event.target.value }))}
+                data-testid="ticket-draft-title"
               />
-              {edit.acceptance.length > 1 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={submitting || isUnknown}
-                  aria-label={`${t("draftRemoveAcceptance")} ${idx + 1}`}
-                  onClick={() =>
-                    setEdit((prev) => ({
-                      ...prev,
-                      acceptance: prev.acceptance.filter((_, i) => i !== idx),
-                    }))
-                  }
-                  data-testid={`ticket-draft-remove-acceptance-${idx}`}
-                >
-                  <X size={14} aria-hidden="true" />
-                </Button>
-              )}
             </div>
-          ))}
-          {edit.acceptance.length < 5 && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={submitting || isUnknown}
-              onClick={() =>
-                setEdit((prev) => ({
-                  ...prev,
-                  acceptance: [...prev.acceptance, ""],
-                }))
-              }
-              data-testid="ticket-draft-add-acceptance"
-            >
-              <Plus size={13} aria-hidden="true" />
-              <span>{t("draftAddAcceptance")}</span>
-            </Button>
-          )}
-        </div>
-      </div>
 
-      {edit.openQuestions.length > 0 && (
-        <div className={styles.field}>
-          <span className={styles.label}>{t("draftOpenQuestionsLabel")}</span>
-          <div className={styles.acceptanceList}>
-            {edit.openQuestions.map((item, idx) => (
-              <Input
-                key={idx}
-                maxLength={200}
-                value={item}
-                aria-label={`${t("draftOpenQuestionsLabel")} ${idx + 1}`}
+            <div className={styles.field}>
+              <label htmlFor={`draft-goal-${runId}`} className={styles.label}>
+                {t("draftGoalLabel")}
+              </label>
+              <Textarea
+                id={`draft-goal-${runId}`}
+                rows={3}
+                maxLength={3000}
+                value={edit.goal}
                 disabled={submitting || isUnknown}
-                onChange={(event) =>
-                  setEdit((prev) => ({
-                    ...prev,
-                    openQuestions: prev.openQuestions.map((entry, i) =>
-                      i === idx ? event.target.value : entry,
-                    ),
-                  }))
-                }
+                onChange={(event) => setEdit((prev) => ({ ...prev, goal: event.target.value }))}
+                data-testid="ticket-draft-goal"
               />
-            ))}
+            </div>
+
+            <div className={styles.field}>
+              <span className={styles.label}>{t("draftAcceptanceLabel")}</span>
+              <div className={styles.acceptanceList}>
+                {edit.acceptance.map((item, idx) => (
+                  <div key={idx} className={styles.acceptanceRow}>
+                    <Input
+                      maxLength={200}
+                      value={item}
+                      aria-label={`${t("draftAcceptanceItem")} ${idx + 1}`}
+                      disabled={submitting || isUnknown}
+                      onChange={(event) =>
+                        setEdit((prev) => ({
+                          ...prev,
+                          acceptance: prev.acceptance.map((entry, i) =>
+                            i === idx ? event.target.value : entry,
+                          ),
+                        }))
+                      }
+                      data-testid={`ticket-draft-acceptance-${idx}`}
+                    />
+                    {edit.acceptance.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={submitting || isUnknown}
+                        aria-label={`${t("draftRemoveAcceptance")} ${idx + 1}`}
+                        onClick={() =>
+                          setEdit((prev) => ({
+                            ...prev,
+                            acceptance: prev.acceptance.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        data-testid={`ticket-draft-remove-acceptance-${idx}`}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                {edit.acceptance.length < 5 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={styles.addAcceptanceBtn}
+                    disabled={submitting || isUnknown}
+                    onClick={() =>
+                      setEdit((prev) => ({
+                        ...prev,
+                        acceptance: [...prev.acceptance, ""],
+                      }))
+                    }
+                    data-testid="ticket-draft-add-acceptance"
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>{t("draftAddAcceptance")}</span>
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {edit.openQuestions.length > 0 && (
+              <div className={styles.field}>
+                <span className={styles.label}>{t("draftOpenQuestionsLabel")}</span>
+                <div className={styles.acceptanceList}>
+                  {edit.openQuestions.map((item, idx) => (
+                    <Input
+                      key={idx}
+                      maxLength={200}
+                      value={item}
+                      aria-label={`${t("draftOpenQuestionsLabel")} ${idx + 1}`}
+                      disabled={submitting || isUnknown}
+                      onChange={(event) =>
+                        setEdit((prev) => ({
+                          ...prev,
+                          openQuestions: prev.openQuestions.map((entry, i) =>
+                            i === idx ? event.target.value : entry,
+                          ),
+                        }))
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className={styles.fieldGrid}>
+              <div className={styles.field}>
+                <label htmlFor={`draft-module-${runId}`} className={styles.label}>
+                  {t("draftModuleLabel")}
+                </label>
+                <Select
+                  value={edit.module || MODULE_NONE}
+                  disabled={submitting || isUnknown}
+                  onValueChange={(value) =>
+                    setEdit((prev) => ({ ...prev, module: value === MODULE_NONE ? "" : value }))
+                  }
+                >
+                  <SelectTrigger
+                    id={`draft-module-${runId}`}
+                    className={styles.selectTrigger}
+                    aria-label={t("draftModuleLabel")}
+                    data-testid="ticket-draft-module"
+                  >
+                    <SelectValue placeholder={t("draftModuleUnset")} />
+                  </SelectTrigger>
+                  <SelectContent className={styles.selectContent}>
+                    <SelectItem value={MODULE_NONE}>{t("draftModuleUnset")}</SelectItem>
+                    {MODULE_FILTER_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {t(MODULE_LABEL_KEY[option.value])}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className={styles.field}>
+                <label htmlFor={`draft-page-path-${runId}`} className={styles.label}>
+                  {t("draftPagePathLabel")}
+                </label>
+                <Input
+                  id={`draft-page-path-${runId}`}
+                  className={styles.pagePathInput}
+                  maxLength={300}
+                  value={edit.pagePath}
+                  disabled={submitting || isUnknown}
+                  onChange={(event) => setEdit((prev) => ({ ...prev, pagePath: event.target.value }))}
+                  data-testid="ticket-draft-page-path"
+                />
+              </div>
+            </div>
+
+            <label className={styles.checkboxRow}>
+              <input
+                type="checkbox"
+                checked={edit.financeRelated}
+                disabled={submitting || isUnknown}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setFinanceUncheckWarning(draft.finance_related && !checked);
+                  setEdit((prev) => ({ ...prev, financeRelated: checked }));
+                }}
+                data-testid="ticket-draft-finance"
+              />
+              <span>{t("draftFinanceLabel")}</span>
+            </label>
+
+            {financeUncheckWarning && (
+              <div className={styles.banner} role="status" data-testid="ticket-draft-finance-warning">
+                {t("draftFinanceUncheckWarning")}
+              </div>
+            )}
+
+            <div className={styles.attachmentsArea}>
+              <TicketAttachmentsUploader
+                items={uploads}
+                onChange={setUploads}
+                disabled={attachmentDisabled}
+                inputTestId={`ticket-draft-attachment-${runId}`}
+                compact
+                hideTrigger
+                externalInputRef={attachInputRef}
+                labels={{
+                  add: t("draftAddAttachment"),
+                  uploadAria: t("draftAddAttachment"),
+                  tip: t("draftAttachmentTip"),
+                  uploading: t("draftUploadingShort"),
+                  uploaded: t("draftUploadedShort"),
+                  failed: t("draftUploadFailedShort"),
+                  retry: t("draftRetry"),
+                  remove: t("draftRemove"),
+                }}
+              />
+            </div>
+
+            {draft.original_text && (
+              <details className={styles.details} data-testid="ticket-draft-original">
+                <summary className={styles.detailsSummary}>{t("draftOriginalLabel")}</summary>
+                <p className={styles.originalText}>{draft.original_text}</p>
+              </details>
+            )}
+
+            {draft.similar.length > 0 && (
+              <div className={styles.extraSection} data-testid="ticket-draft-similar">
+                <span className={styles.extraLabel}>{t("draftSimilarLabel")}</span>
+                <ul className={styles.similarList}>
+                  {draft.similar.map((item) => (
+                    <li key={item.ticket_id} className={styles.similarItem}>
+                      <a
+                        href={`/agent/tickets/${encodeURIComponent(item.ticket_id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={styles.similarLink}
+                      >
+                        {formatTicketNo(item.ticket_no)} · {item.title}
+                      </a>
+                      <TicketStatusBadge status={item.display_status} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className={styles.body}>
+            <p className={styles.eyebrow}>{t("draftHeading")}</p>
+            <h3 className={styles.title}>{edit.title || draft.title}</h3>
+            <p className={styles.goal}>{edit.goal || draft.goal}</p>
+
+            {isUnknown && (
+              <div className={styles.banner} role="status" data-testid="ticket-draft-unknown">
+                {t("draftUnknownNotice")}
+              </div>
+            )}
+
+            {visibleAcceptance.length > 0 && (
+              <>
+                <p className={styles.sectionLabel}>{t("draftDoneWhenLabel")}</p>
+                <ul className={styles.checklist}>
+                  {visibleAcceptance.map((item, idx) => (
+                    <li key={idx} className={styles.checkItem}>
+                      <Check size={16} strokeWidth={2} className={styles.checkIcon} aria-hidden="true" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+
+            <div className={styles.metaRow}>
+              {moduleLabel && (
+                <span className={styles.metaItem}>
+                  <Store size={14} strokeWidth={1.6} className={styles.metaIcon} aria-hidden="true" />
+                  <span>{moduleLabel}</span>
+                </span>
+              )}
+              {edit.pagePath.trim() && (
+                <span className={styles.metaItem}>
+                  <Link2 size={14} strokeWidth={1.6} className={styles.metaIcon} aria-hidden="true" />
+                  <span>{edit.pagePath.trim()}</span>
+                </span>
+              )}
+              <span className={styles.metaItem}>
+                <CircleDollarSign size={14} strokeWidth={1.6} className={styles.metaIcon} aria-hidden="true" />
+                <span>{edit.financeRelated ? t("draftFinanceLabel") : t("draftFinanceNo")}</span>
+              </span>
+            </div>
+
+            {financeUncheckWarning && (
+              <div className={styles.banner} role="status" data-testid="ticket-draft-finance-warning">
+                {t("draftFinanceUncheckSummaryWarning")}
+              </div>
+            )}
+
+            {visibleOpenQuestions.length > 0 && (
+              <div className={styles.extraSection} data-testid="ticket-draft-open-questions">
+                <span className={styles.extraLabel}>{t("draftOpenQuestionsLabel")}</span>
+                <ul className={styles.questionList}>
+                  {visibleOpenQuestions.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {draft.similar.length > 0 && (
+              <div className={styles.extraSection} data-testid="ticket-draft-similar">
+                <span className={styles.extraLabel}>{t("draftSimilarLabel")}</span>
+                <ul className={styles.similarList}>
+                  {draft.similar.map((item) => (
+                    <li key={item.ticket_id} className={styles.similarItem}>
+                      <a
+                        href={`/agent/tickets/${encodeURIComponent(item.ticket_id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={styles.similarLink}
+                      >
+                        {formatTicketNo(item.ticket_no)} · {item.title}
+                      </a>
+                      <TicketStatusBadge status={item.display_status} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className={styles.attachmentsArea}>
+              <TicketAttachmentsUploader
+                items={uploads}
+                onChange={setUploads}
+                disabled={attachmentDisabled}
+                inputTestId={`ticket-draft-attachment-${runId}`}
+                compact
+                hideTrigger
+                externalInputRef={attachInputRef}
+                labels={{
+                  add: t("draftAddAttachment"),
+                  uploadAria: t("draftAddAttachment"),
+                  tip: t("draftAttachmentTip"),
+                  uploading: t("draftUploadingShort"),
+                  uploaded: t("draftUploadedShort"),
+                  failed: t("draftUploadFailedShort"),
+                  retry: t("draftRetry"),
+                  remove: t("draftRemove"),
+                }}
+              />
+            </div>
+
+            {draft.original_text && (
+              <details className={styles.details} data-testid="ticket-draft-original">
+                <summary className={styles.detailsSummary}>{t("draftOriginalLabel")}</summary>
+                <p className={styles.originalText}>{draft.original_text}</p>
+              </details>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <p className={styles.errorText} role="alert" data-testid="ticket-draft-error">
+            {error}
+          </p>
+        )}
+
+        <div className={styles.bar} data-testid="ticket-draft-bar">
+          <button
+            type="button"
+            className={styles.attachTrigger}
+            disabled={attachmentDisabled}
+            title={t("draftAttachmentTip")}
+            aria-describedby={tipId}
+            onClick={() => attachInputRef.current?.click()}
+          >
+            <Paperclip size={15} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t("draftAddAttachment")}</span>
+          </button>
+          <span id={tipId} className="sr-only">
+            {t("draftAttachmentTip")}
+          </span>
+          <span className={styles.spacer} />
+          <div className={styles.barActions}>
+            {isEditing ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.btnSecondary}
+                  disabled={submitting}
+                  onClick={handleCancelEdit}
+                  data-testid="ticket-draft-cancel-edit"
+                >
+                  {t("draftCancelEdit")}
+                </button>
+                <button
+                  type="button"
+                  className={styles.btnSecondary}
+                  disabled={submitting}
+                  onClick={handleDoneEdit}
+                  data-testid="ticket-draft-done-edit"
+                >
+                  {t("draftDoneEdit")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className={styles.btnSecondary}
+                disabled={submitting || isUnknown}
+                onClick={enterEditMode}
+                data-testid="ticket-draft-edit"
+              >
+                {t("draftEdit")}
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.btnPrimary}
+              disabled={disabled || uploading}
+              onClick={() => void handleConfirm()}
+              data-testid="ticket-draft-submit"
+            >
+              {submitting
+                ? t("draftSubmitting")
+                : uploading
+                  ? t("draftUploading")
+                  : t("draftConfirm")}
+            </button>
           </div>
         </div>
-      )}
-
-      <div className={styles.fieldGrid}>
-        <div className={styles.field}>
-          <label htmlFor={`draft-module-${runId}`} className={styles.label}>
-            {t("draftModuleLabel")}
-          </label>
-          <select
-            id={`draft-module-${runId}`}
-            className={styles.select}
-            value={edit.module}
-            disabled={submitting || isUnknown}
-            onChange={(event) => setEdit((prev) => ({ ...prev, module: event.target.value }))}
-            data-testid="ticket-draft-module"
-          >
-            <option value="">{t("draftModuleUnset")}</option>
-            {MODULE_FILTER_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className={styles.field}>
-          <label htmlFor={`draft-page-path-${runId}`} className={styles.label}>
-            {t("draftPagePathLabel")}
-          </label>
-          <Input
-            id={`draft-page-path-${runId}`}
-            maxLength={300}
-            value={edit.pagePath}
-            disabled={submitting || isUnknown}
-            onChange={(event) => setEdit((prev) => ({ ...prev, pagePath: event.target.value }))}
-            data-testid="ticket-draft-page-path"
-          />
-        </div>
-      </div>
-
-      <label className={styles.checkboxRow}>
-        <input
-          type="checkbox"
-          checked={edit.financeRelated}
-          disabled={submitting || isUnknown}
-          onChange={(event) => {
-            const checked = event.target.checked;
-            setFinanceUncheckWarning(draft.finance_related && !checked);
-            setEdit((prev) => ({ ...prev, financeRelated: checked }));
-          }}
-          data-testid="ticket-draft-finance"
-        />
-        <span>{t("draftFinanceLabel")}</span>
-      </label>
-
-      {financeUncheckWarning && (
-        <div className={styles.banner} role="status" data-testid="ticket-draft-finance-warning">
-          {t("draftFinanceUncheckWarning")}
-        </div>
-      )}
-
-      <div className={styles.field}>
-        <span className={styles.label}>{t("draftAttachmentsLabel")}</span>
-        <TicketAttachmentsUploader
-          items={uploads}
-          onChange={setUploads}
-          disabled={submitting || isUnknown}
-          inputTestId={`ticket-draft-attachment-${runId}`}
-        />
-      </div>
-
-      {draft.original_text && (
-        <details className={styles.details} data-testid="ticket-draft-original">
-          <summary className={styles.detailsSummary}>{t("draftOriginalLabel")}</summary>
-          <p className={styles.originalText}>{draft.original_text}</p>
-        </details>
-      )}
-
-      {draft.similar.length > 0 && (
-        <div className={styles.field} data-testid="ticket-draft-similar">
-          <span className={styles.label}>{t("draftSimilarLabel")}</span>
-          <ul className={styles.similarList}>
-            {draft.similar.map((item) => (
-              <li key={item.ticket_id}>
-                <a
-                  href={`/agent/tickets/${encodeURIComponent(item.ticket_id)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={styles.similarLink}
-                >
-                  {formatTicketNo(item.ticket_no)} · {item.title}
-                </a>{" "}
-                <TicketStatusBadge status={item.display_status} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {error && (
-        <p className={styles.errorText} role="alert" data-testid="ticket-draft-error">
-          {error}
-        </p>
-      )}
-
-      <div className={styles.footer}>
-        <Button
-          type="button"
-          size="sm"
-          disabled={disabled || uploading}
-          onClick={() => void handleConfirm()}
-          data-testid="ticket-draft-submit"
-        >
-          {submitting
-            ? t("draftSubmitting")
-            : uploading
-              ? t("draftUploading")
-              : t("draftConfirm")}
-        </Button>
-        <p className={styles.hint}>{t("draftConfirmHint")}</p>
-      </div>
-    </section>
+      </section>
+      <p className={styles.hint}>{t("draftConfirmHint")}</p>
+    </div>
   );
 }

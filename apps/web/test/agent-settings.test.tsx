@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import AgentPage from "../app/agent/page";
+import { AgentSettingsMenu } from "../components/agent/agent-settings-menu";
 import { DICTIONARIES } from "../features/agent-chat/i18n";
+import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../features/agent-chat/settings/settings";
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../lib/api-client", () => ({ ApiClientError: class extends Error {}, apiGet: api.get, apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn() }));
@@ -27,8 +29,20 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function AgentWithRailSettings() {
+  const appearance = useAgentSettingsState();
+  return (
+    <AgentSettingsProvidedContext.Provider value={true}>
+      <AgentSettingsContext.Provider value={appearance}>
+        <AgentSettingsMenu placement="right-end" />
+        <AgentPage />
+      </AgentSettingsContext.Provider>
+    </AgentSettingsProvidedContext.Provider>
+  );
+}
+
 async function open() {
-  const view = render(<AgentPage />);
+  const view = render(<AgentWithRailSettings />);
   const workspace = await screen.findByTestId("page-agent");
   return { view, workspace };
 }
@@ -70,7 +84,7 @@ describe("顾问页 · 主题", () => {
     const { workspace } = await open();
 
     expect(workspace).toHaveAttribute("data-agent-theme", "light");
-    expect(screen.getByText("今天有什么可以帮您？")).toBeVisible();
+    expect(screen.getByText("今天想查什么？")).toBeVisible();
   });
 
   it("历史弹窗跟随主题", async () => {
@@ -102,13 +116,13 @@ describe("顾问页 · 中英切换", () => {
     const first = await open();
     await choose("English");
     await userEvent.click(screen.getByTestId("agent-settings-open"));
-    expect(screen.getByText("How can I help today?")).toBeVisible();
+    expect(screen.getByText("What would you like to check today?")).toBeVisible();
     expect(first.workspace.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     first.view.unmount();
 
     const second = await open();
 
-    await waitFor(() => expect(screen.getByText("How can I help today?")).toBeVisible());
+    await waitFor(() => expect(screen.getByText("What would you like to check today?")).toBeVisible());
     expect(second.workspace.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     expect(screen.getByLabelText("Business question")).toBeVisible();
   });

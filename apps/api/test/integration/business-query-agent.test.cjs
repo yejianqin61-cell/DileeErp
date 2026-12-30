@@ -10,6 +10,7 @@ const { test } = require("node:test");
 const { randomUUID } = require("node:crypto");
 const { PrismaClient } = require("@prisma/client");
 const { cleanup, requireTestDatabaseUrl, testRun } = require("../../../../tests/helpers/test-context.cjs");
+const { AgentStateManager } = require("../../dist/modules/business-query-agent/state-manager.js");
 
 const TEST_DATABASE_URL = requireTestDatabaseUrl();
 const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
@@ -97,6 +98,123 @@ test("只读账号对业务表与 agent 表都写不进（R-1 的数据库层证
       context.prefix.replaceAll("-", "_") + "_read_only",
     ).catch(() => {});
     await prisma.$executeRawUnsafe(`DROP ROLE IF EXISTS ${roleName}`).catch(() => {});
+  }
+});
+
+test("firstQuestionsBySession 在真实库上一次查询返回各会话首条非空问题并折叠空白", async () => {
+  const state = new AgentStateManager(prisma);
+  const ownerId = randomUUID();
+  const s1 = randomUUID();
+  const s2 = randomUUID();
+  try {
+    await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now()), ($3::uuid, $2::uuid, now())`, s1, ownerId, s2);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, $4, ' 这周  有哪些订单 ', 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+         ($5::uuid, $2::uuid, $3::uuid, $6, '第二个问题', 'operational', 'completed', '2026-12-30T02:00:00Z', now()),
+         ($7::uuid, $8::uuid, $3::uuid, $9, '   ', 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+         ($10::uuid, $8::uuid, $3::uuid, $11, $12, 'operational', 'completed', '2026-12-30T02:00:00Z', now())`,
+      randomUUID(), s1, ownerId, `${context.prefix}-fq-1`,
+      randomUUID(), `${context.prefix}-fq-2`,
+      randomUUID(), s2, `${context.prefix}-fq-3`,
+      randomUUID(), `${context.prefix}-fq-4`, "长".repeat(45),
+    );
+    const map = await state.firstQuestionsBySession(ownerId, [s1, s2]);
+    assert.equal(map.get(s1), "这周 有哪些订单");
+    assert.equal(map.get(s2), "长".repeat(40));
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id = $1::uuid`, ownerId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id = $1::uuid`, ownerId);
+  }
+});
+
+test("firstQuestionsBySession 真实库：10 个会话各 20 条仅返回 10 行，含空白首问且隔离他人会话", async () => {
+  const ownerId = randomUUID();
+  const otherId = randomUUID();
+  const sessionIds = Array.from({ length: 10 }, () => randomUUID());
+  const otherSessionId = randomUUID();
+  let returnedRows = -1;
+  const origQueryRaw = prisma.$queryRaw.bind(prisma);
+  const wrappedPrisma = new Proxy(prisma, {
+    get(target, prop) {
+      if (prop === "$queryRaw") {
+        return async (...args) => {
+          const rows = await origQueryRaw(...args);
+          returnedRows = rows.length;
+          return rows;
+        };
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const state = new AgentStateManager(wrappedPrisma);
+  try {
+    for (const sid of sessionIds) {
+      await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, sid, ownerId);
+      for (let i = 0; i < 20; i += 1) {
+        const question = i === 0 ? "   \n\t " : i === 1 ? `  会话-${sid.slice(0, 6)}  首问 ` : `后续-${i}`;
+        const createdAt = new Date(Date.parse("2026-12-30T01:00:00Z") + i * 1000).toISOString();
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'operational', 'completed', $6::timestamptz, now())`,
+          randomUUID(), sid, ownerId, `${context.prefix}-10x20-${sid.slice(0, 4)}-${i}`, question, createdAt,
+        );
+      }
+    }
+    await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, otherSessionId, otherId);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '他人秘密问题', 'operational', 'completed', '2026-12-30T01:00:00Z', now())`,
+      randomUUID(), otherSessionId, otherId, `${context.prefix}-other`,
+    );
+
+    const map = await state.firstQuestionsBySession(ownerId, [...sessionIds, otherSessionId]);
+    assert.equal(returnedRows, 10);
+    assert.equal(map.size, 10);
+    assert.equal(map.has(otherSessionId), false);
+    for (const sid of sessionIds) {
+      assert.equal(map.get(sid), `会话-${sid.slice(0, 6)} 首问`);
+    }
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id IN ($1::uuid, $2::uuid)`, ownerId, otherId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id IN ($1::uuid, $2::uuid)`, ownerId, otherId);
+  }
+});
+
+test("firstQuestionsBySession 跳过 JS trim 定义的全部 Unicode 空白字符", async () => {
+  const state = new AgentStateManager(prisma);
+  const ownerId = randomUUID();
+  const wsChars = [
+    "\ufeff",
+    "\u1680",
+    "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005",
+    "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+    "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+    "\u00a0", " \t\n\r\v\f",
+  ];
+  const sessionIds = wsChars.map(() => randomUUID());
+  try {
+    for (let i = 0; i < wsChars.length; i += 1) {
+      const sid = sessionIds[i];
+      await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, sid, ownerId);
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+         VALUES
+           ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+           ($6::uuid, $2::uuid, $3::uuid, $7, $8, 'operational', 'completed', '2026-12-30T02:00:00Z', now())`,
+        randomUUID(), sid, ownerId, `${context.prefix}-ws-${i}-a`, wsChars[i],
+        randomUUID(), `${context.prefix}-ws-${i}-b`, `真问题-${i}`,
+      );
+    }
+    const map = await state.firstQuestionsBySession(ownerId, sessionIds);
+    for (let i = 0; i < wsChars.length; i += 1) {
+      assert.equal(map.get(sessionIds[i]), `真问题-${i}`, `char U+${wsChars[i].charCodeAt(0).toString(16)} should be treated as blank`);
+    }
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id = $1::uuid`, ownerId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id = $1::uuid`, ownerId);
   }
 });
 

@@ -45,7 +45,25 @@ export class BusinessQueryAgentController {
     const principal = requirePrincipal(request);
     const sessions = await this.state.listSessions(principal.user.id);
     const hidden = principal.accessLevel === "full" ? new Set<string>() : await this.state.sessionIdsWithFullRuns(principal.user.id);
-    return { data: { sessions: sessions.map((session) => ({ session_id: session.id, title: hidden.has(session.id) ? null : session.title, created_at: session.createdAt, updated_at: session.updatedAt })) }, meta: {} };
+    const needsFallback = sessions.slice(0, 20).filter((session) => !hidden.has(session.id) && !session.title?.trim()).map((session) => session.id);
+    const firstQuestions = await this.state.firstQuestionsBySession(principal.user.id, needsFallback);
+    return {
+      data: {
+        sessions: sessions.map((session) => {
+          const isHidden = hidden.has(session.id);
+          const title = isHidden ? null : session.title;
+          const displayTitle = isHidden ? null : (title?.trim() ? title : (firstQuestions.get(session.id) ?? null));
+          return {
+            session_id: session.id,
+            title,
+            display_title: displayTitle,
+            created_at: session.createdAt,
+            updated_at: session.updatedAt,
+          };
+        }),
+      },
+      meta: {},
+    };
   }
 
   @Patch("sessions/:id")

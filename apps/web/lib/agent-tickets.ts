@@ -301,10 +301,109 @@ export const STATUS_FILTER_OPTIONS: ReadonlyArray<{ value: TicketDisplayStatus; 
 ];
 
 export const SCOPE_OPTIONS: ReadonlyArray<{ value: TicketScope; label: string }> = [
-  { value: "action_required", label: "等我处理" },
   { value: "mine", label: "我的" },
   { value: "all", label: "全部" },
 ];
+
+export type ActionRequiredMeta = {
+  hint: string;
+  actionLabel: string;
+  primary: boolean;
+};
+
+export function getActionRequiredMeta(displayStatus: string | null | undefined): ActionRequiredMeta {
+  if (displayStatus === "awaiting_acceptance") {
+    return {
+      hint: "改动已上线，请你看看对不对",
+      actionLabel: "去验收",
+      primary: true,
+    };
+  }
+  if (displayStatus === "needs_info") {
+    return {
+      hint: "需要你补充说明",
+      actionLabel: "去回答",
+      primary: false,
+    };
+  }
+  return {
+    hint: "需要你处理",
+    actionLabel: "查看",
+    primary: false,
+  };
+}
+
+const BEIJING_PARTS_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function getBeijingParts(date: Date): {
+  year: number;
+  month: number;
+  day: number;
+  hour: string;
+  minute: string;
+  dayMs: number;
+} {
+  const map: Record<string, string> = {};
+  for (const part of BEIJING_PARTS_FORMATTER.formatToParts(date)) {
+    map[part.type] = part.value;
+  }
+  const year = Number(map.year);
+  const month = Number(map.month);
+  const day = Number(map.day);
+  const hour = map.hour === "24" ? "00" : map.hour;
+  const minute = map.minute;
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    dayMs: Date.UTC(year, month - 1, day),
+  };
+}
+
+export function formatTicketRelativeTime(
+  value: string | number | Date | null | undefined,
+  options?: { now?: string | number | Date },
+): string {
+  if (value === null || value === undefined || value === "") return "";
+  const target = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(target.getTime())) return "";
+  const nowRaw = options?.now;
+  const now = nowRaw === undefined ? new Date() : nowRaw instanceof Date ? nowRaw : new Date(nowRaw);
+  if (Number.isNaN(now.getTime())) return "";
+
+  const diffMs = now.getTime() - target.getTime();
+  if (diffMs >= 0 && diffMs < 60 * 60 * 1000) {
+    const minutes = Math.max(1, Math.floor(diffMs / 60_000));
+    return `${minutes} 分钟前`;
+  }
+
+  const targetParts = getBeijingParts(target);
+  const nowParts = getBeijingParts(now);
+  const dayDiff = Math.round((nowParts.dayMs - targetParts.dayMs) / 86_400_000);
+
+  if (dayDiff === 0) {
+    return `今天 ${targetParts.hour}:${targetParts.minute}`;
+  }
+  if (dayDiff === 1) {
+    return "昨天";
+  }
+  if (targetParts.year === nowParts.year) {
+    return `${targetParts.month}月${targetParts.day}日`;
+  }
+  const mm = String(targetParts.month).padStart(2, "0");
+  const dd = String(targetParts.day).padStart(2, "0");
+  return `${targetParts.year}-${mm}-${dd}`;
+}
 
 export const MODULE_LABELS: Record<TicketModule, string> = {
   sales: "销售",
@@ -443,31 +542,63 @@ export function formatMessageAuthor(
 export function getNextStepText(
   displayStatus: string,
   revertedByTicketNo: string | null | undefined,
+  permissions?: {
+    canAccept?: boolean;
+    canAppend?: boolean;
+    canRedeploy?: boolean;
+    canRetry?: boolean;
+    canRevert?: boolean;
+  },
 ): string {
   if (revertedByTicketNo) {
     return `这张工单的改动已被 ${revertedByTicketNo} 撤销。`;
   }
+  const canAccept = permissions?.canAccept ?? true;
+  const canAppend = permissions?.canAppend ?? true;
+  const canRedeploy = permissions?.canRedeploy ?? true;
+  const canRetry = permissions?.canRetry ?? true;
+  const canRevert = permissions?.canRevert ?? true;
   switch (displayStatus) {
     case "queued":
       return "已收到需求，正在排队等待执行。";
     case "needs_info":
-      return "需要补充说明，请在下方填写后提交。";
+      return canAppend
+        ? "需要补充说明，请在下方填写后提交。"
+        : "等待提单人补充说明。";
     case "building":
       return "正在处理修改，有进展会自动更新。";
     case "deploying":
       return "修改已完成，正在上线中。";
     case "not_live":
-      return "改动尚未上线，可尝试重新上线或联系管理员查看。";
+      return canRedeploy
+        ? "改动尚未上线，可尝试重新上线或联系管理员查看。"
+        : "改动尚未上线，等待重新上线或管理员处理。";
     case "awaiting_acceptance":
-      return "改动已上线，请核对后选择「可以了」或「还不对」完成验收。";
+      return canAccept
+        ? "改动已上线，请核对后选择「可以了」或「还不对」完成验收。"
+        : "改动已上线，等待提单人验收。";
     case "completed":
-      return "工单已完成。如发现问题，可查看是否支持撤销。";
+      return canRevert
+        ? "工单已完成。如发现问题，可查看是否支持撤销。"
+        : "工单已完成。";
     case "failed":
-      return "本次执行未成功，可查看说明后选择重试或补充信息。";
+      if (canRetry && canAppend) {
+        return "本次执行未成功，可查看说明后选择重试或补充说明。";
+      }
+      if (canRetry) {
+        return "本次执行未成功，可查看说明后选择重试。";
+      }
+      if (canAppend) {
+        return "本次执行未成功，可查看说明后补充说明。";
+      }
+      if (canRedeploy) {
+        return "本次执行未成功，可查看说明后选择重新上线。";
+      }
+      return "本次执行未成功，等待后续处理。";
     case "cancelled":
       return "工单已取消，不再继续处理。";
     default:
-      return "当前状态暂无法识别，请稍后刷新查看。";
+      return "当前状态暂无法识别。";
   }
 }
 

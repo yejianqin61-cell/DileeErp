@@ -112,8 +112,21 @@ export function AgentThread({
           })}
         </div>}
     </div>
-    {!empty && !following && <button type="button" className="agent-scroll-bottom" onClick={() => { setFollowing(true); stickToBottom(); }} title={t("scrollToBottom")} aria-label={t("scrollToBottom")} data-testid="agent-scroll-bottom">
-      <ArrowDown size={15} />
-    </button>}
+    {!empty && (
+      <div className="agent-scroll-bottom-band">
+        {!following && (
+          <button
+            type="button"
+            className="agent-scroll-bottom"
+            onClick={() => { setFollowing(true); stickToBottom(); }}
+            title={t("scrollToBottom")}
+            aria-label={t("scrollToBottom")}
+            data-testid="agent-scroll-bottom"
+          >
+            <ArrowDown size={15} />
+          </button>
+        )}
+      </div>
+    )}
   </div>;
 }

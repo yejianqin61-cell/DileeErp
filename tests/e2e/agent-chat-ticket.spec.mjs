@@ -443,6 +443,7 @@ test.describe("agent-chat-ticket e2e", () => {
 
       await sendChatMessage(page, "销售订单列表的筛选栏间距太挤，改成 12px");
       await expect(page.getByTestId("ticket-draft-card")).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId("ticket-draft-edit").click();
       await page.getByTestId("ticket-draft-goal").fill("将销售订单列表筛选栏间距统一调整为 12px");
       await saveShot(page, "chat-draft.png");
 
@@ -566,7 +567,7 @@ test.describe("agent-chat-ticket e2e", () => {
       await sendChatMessage(page, "还有表头文字就叫“入库备注”");
       await expect(page.getByTestId("ticket-draft-card")).toHaveCount(1, { timeout: 15_000 });
       await expect(page.getByTestId("ticket-draft-superseded")).toHaveCount(2, { timeout: 15_000 });
-      await expect(page.getByTestId("ticket-draft-title")).toHaveValue("采购入库导出补齐入库备注列");
+      await expect(page.getByTestId("ticket-draft-card")).toContainText("采购入库导出补齐入库备注列");
 
       collector.assertNone();
     } finally {
@@ -714,7 +715,7 @@ test.describe("agent-chat-ticket e2e", () => {
       await page.goto(`${baseURL}/agent`);
       await sendChatMessage(page, "隔离测试：仅甲可见的草稿需求");
       await expect(page.getByTestId("ticket-draft-card")).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByTestId("ticket-draft-title")).toHaveValue("仅甲可见的私密草稿");
+      await expect(page.getByTestId("ticket-draft-card")).toContainText("仅甲可见的私密草稿");
 
       await page.getByTestId("logout-button").click();
       await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
@@ -726,6 +727,9 @@ test.describe("agent-chat-ticket e2e", () => {
       await expect(page.getByText("仅甲可见的私密草稿")).toHaveCount(0);
       await expect(page.getByText("隔离测试：仅甲可见的草稿需求")).toHaveCount(0);
 
+      await expect(page.getByTestId("agent-sidebar")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("agent-sidebar")).not.toContainText("隔离测试");
+      await page.setViewportSize({ width: 900, height: 800 });
       await page.getByTestId("agent-history-open").click();
       await expect(page.getByTestId("agent-history-dialog")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId("agent-history-dialog")).not.toContainText("隔离测试");

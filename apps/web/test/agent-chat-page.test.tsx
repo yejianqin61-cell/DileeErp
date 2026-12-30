@@ -77,14 +77,13 @@ function emit(options: StreamOptions, event: StreamEvent) {
 }
 
 describe("迪礼顾问 · 空态与输入", () => {
-  it("无消息时展示 AI 图标、标题、副标题与四个推荐问题", async () => {
+  it("无消息时展示标题与四个推荐问题", async () => {
     stubBootstrap([]);
 
     await renderPage();
 
     expect(screen.getByTestId("agent-welcome")).toBeVisible();
-    expect(screen.getByText("今天有什么可以帮您？")).toBeVisible();
-    expect(screen.getByText("查询订单、追踪生产进度、了解采购与库存情况")).toBeVisible();
+    expect(screen.getByText("今天想查什么？")).toBeVisible();
     expect(screen.getAllByTestId("agent-suggestion").map((card) => card.textContent)).toEqual([
       "最近有哪些销售订单？",
       "哪些生产任务即将延期？",
@@ -191,7 +190,8 @@ describe("迪礼顾问 · 第一条消息后进入对话", () => {
 
     emit(options, { seq: 3, type: "completed", data: { answer: "查到 2 张订单：\n\n| 订单号 | 状态 |\n| --- | --- |\n| SO-1 | 已确认 |\n\n请以单据为准。", sources: [{ business_type: "sales_order", business_no: "SO-1" }] } });
 
-    await waitFor(() => expect(screen.getByTestId("business-query-phase")).toHaveTextContent("已完成"));
+    await waitFor(() => expect(screen.queryByTestId("business-query-phase")).toBeNull());
+    expect(screen.getByTestId("agent-input-status")).toHaveTextContent("已完成");
     expect(screen.getByTestId("business-query-answer")).toHaveTextContent("SO-1");
     expect(screen.getByTestId("business-query-sources")).toHaveTextContent("销售单 SO-1");
     expect(screen.getByTestId("agent-copy")).toBeVisible();
@@ -217,8 +217,8 @@ describe("迪礼顾问 · 工具调用与结构化内容", () => {
 
     await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
     const detail = await screen.findByTestId("agent-tool-step-detail");
-    expect(detail).toHaveTextContent("查询项：销售订单");
-    expect(detail).toHaveTextContent("状态：已完成");
+    expect(detail).toHaveTextContent("销售订单");
+    expect(detail).toHaveTextContent("已完成");
     expect(detail).toHaveTextContent("执行详情只含查询名称与状态");
     expect(detail.textContent).not.toMatch(/search_orders|order_query|SELECT/i);
   });
