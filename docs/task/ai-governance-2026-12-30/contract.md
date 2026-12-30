@@ -124,3 +124,21 @@
 ## 8. 对话草稿提交的分支语义
 
 `POST /business-query/tickets/from-draft` 可选接收 `context_run_ids`。若提供，必须非空、包含 `run_id` 自身，且全部属于当前用户的同一会话，否则返回 400 `CONTEXT_INVALID`。分支由客户端选择是产品设计（用户可以编辑旧消息重来），合法的旧分支允许提交；服务端仅在提供的分支里检查是否存在更新且当前用户可见的草稿，存在时返回 409 `DRAFT_SUPERSEDED`。
+
+## 9. 工单编辑
+
+`PATCH /business-query/tickets/:id`
+- 请求 `{title?, module?, brief?, expected_updated_at}`，`expected_updated_at` 必填且为 ISO 8601 UTC；至少提供一个可改字段；`title` ≤120 字且非空，`brief` ≤8000 字且非空，`module` 取枚举值。原话不可修改。
+- 权限：提单人、`laoban`、`administrator`。不可见工单返回 404 `TICKET_NOT_FOUND`；其他普通用户返回 403 `FORBIDDEN`。看不到正文的管理员（`redacted`）仅可修改 `module`，修改 `title` 或 `brief` 返回 403 `FORBIDDEN` 且响应不含正文。
+- 财务可见的工单，非财务提单人仍可编辑自己的工单。
+- 状态：未取消且未完成验收时可修改 `title` 与 `module`；模块改为 `finance` 时可见性升为 `finance`，从 `finance` 改走不自动降低可见性。`brief` 仅在 `submit` 命令仍为 `pending` 且从未被领取（`attempt = 0`）时可改，并同一事务更新命令 payload 的 `brief`（手动建单无 `brief` 时允许补写）。
+- 同步：`submit` 命令仍为 `pending` 且未被领取时，修改 `title` 会同步更新命令 payload 中已存在的 `title`；payload 中原本没有的字段（如 `module`）不新增。
+- 响应：更新后的工单详情（与 `GET /business-query/tickets/:id` 一致，`redacted` 时不含正文）。`available_actions`（响应字段 `actions`）包含服务端计算的 `edit` 与 `edit_brief`。
+- 错误码：
+  - 400 `VALIDATION_ERROR`：缺少可改字段、字段为空或超长、`expected_updated_at` 无效。
+  - 403 `FORBIDDEN`：无权编辑或无权修改脱敏工单正文。
+  - 404 `TICKET_NOT_FOUND`：工单不存在或当前用户不可见。
+  - 409 `INVALID_STATE`：工单已取消或已完成验收。
+  - 409 `TICKET_CHANGED`：`expected_updated_at` 与当前 `updated_at` 不一致。
+  - 409 `TICKET_ALREADY_STARTED`：整理稿对应的 `submit` 命令不存在、已被领取或已处理，提示「已开始处理，请用补充说明」。
+  - 503 `AGENT_TICKETS_DISABLED`：工单开关关闭。

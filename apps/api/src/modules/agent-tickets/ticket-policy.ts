@@ -5,6 +5,8 @@ export type TicketReadLevel = "full" | "redacted" | "none";
 export type TicketAcceptanceKind = "user" | "delegate";
 
 export type TicketActionName =
+  | "edit"
+  | "edit_brief"
   | "append"
   | "cancel"
   | "kill"
@@ -33,6 +35,7 @@ export type TicketPolicyState = {
   revertOfTicketId: string | null;
   revertedByTicketNo: string | null;
   hasPendingFeedback?: boolean;
+  canEditBrief?: boolean;
 };
 
 export type TicketActionRequiredState = {
@@ -141,6 +144,13 @@ export function resolveAvailableActions(
   const actions: TicketActionName[] = [];
   const execState = state.execState;
   const isRevertTicket = state.revertOfTicketId != null;
+
+  if (perms.canOperate && state.acceptedAt == null) {
+    actions.push("edit");
+    if (perms.readLevel === "full" && state.canEditBrief === true) {
+      actions.push("edit_brief");
+    }
+  }
 
   if (perms.canAppend && !isRevertTicket) {
     actions.push("append");

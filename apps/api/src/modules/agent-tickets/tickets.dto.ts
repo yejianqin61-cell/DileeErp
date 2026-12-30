@@ -6,6 +6,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -200,4 +201,23 @@ export class AcceptTicketDto {
   @IsString()
   @MaxLength(5000)
   body?: string;
+}
+
+export class EditTicketDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  title?: string;
+
+  @IsOptional()
+  @IsIn(TICKET_MODULES)
+  module?: (typeof TICKET_MODULES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8000)
+  brief?: string;
+
+  @IsISO8601()
+  expected_updated_at!: string;
 }

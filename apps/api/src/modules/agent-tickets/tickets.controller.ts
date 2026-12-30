@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
 import type { CurrentUser as CurrentUserType } from "../../platform/auth/auth.service";
@@ -9,6 +9,7 @@ import {
   AppendMessageDto,
   CreateTicketDto,
   CreateTicketFromDraftDto,
+  EditTicketDto,
   ListTicketsQueryDto,
   TicketActionDto,
 } from "./tickets.dto";
@@ -54,6 +55,15 @@ export class TicketsController {
   @Get(":id")
   async detail(@CurrentUser() user: CurrentUserType, @Param("id", new ParseUUIDPipe()) id: string) {
     return this.tickets.getTicket(user, id);
+  }
+
+  @Patch(":id")
+  async edit(
+    @CurrentUser() user: CurrentUserType,
+    @Param("id", new ParseUUIDPipe()) id: string,
+    @Body() dto: EditTicketDto,
+  ) {
+    return this.tickets.editTicket(user, id, dto);
   }
 
   @Post(":id/messages")

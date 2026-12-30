@@ -103,29 +103,32 @@ test("resolveAvailableActions 状态矩阵", () => {
     revertedByTicketNo: null,
   };
 
-  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, ticketNo: null }), ["append", "cancel"]);
+  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, ticketNo: null }), ["edit", "append", "cancel"]);
+  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, ticketNo: null, canEditBrief: true }), ["edit", "edit_brief", "append", "cancel"]);
   assert.deepEqual(resolveAvailableActions(["sales"], false, "normal", { ...base, ticketNo: null }), ["append"]);
-  assert.deepEqual(resolveAvailableActions(["administrator"], false, "finance", { ...base, ticketNo: null }), ["cancel"]);
+  assert.deepEqual(resolveAvailableActions(["administrator"], false, "finance", { ...base, ticketNo: null, canEditBrief: true }), ["edit", "cancel"]);
   assert.deepEqual(resolveAvailableActions(["sales"], false, "finance", { ...base, ticketNo: null }), []);
 
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "queued" }), ["append", "cancel"]);
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "needs_info" }), ["append", "cancel", "retry"]);
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "building" }), ["append", "kill"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "queued" }), ["edit", "append", "cancel"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "needs_info" }), ["edit", "append", "cancel", "retry"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "building" }), ["edit", "append", "kill"]);
   assert.deepEqual(
     resolveAvailableActions(["laoban"], false, "normal", {
       ...base,
       execState: "building",
       execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", detail: "stuck", decided: null } },
     }),
-    ["append", "kill", "continue"],
+    ["edit", "append", "kill", "continue"],
   );
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "deploying" }), ["append"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "deploying" }), ["edit", "append"]);
   assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "done", hasPendingFeedback: true }), [
+    "edit",
     "append",
     "revert_preview",
     "revert_confirm",
   ]);
   assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done", hasPendingFeedback: true }), [
+    "edit",
     "append",
     "revert_preview",
     "revert_confirm",
@@ -136,12 +139,13 @@ test("resolveAvailableActions 状态矩阵", () => {
       execState: "gated",
       execSnapshot: { deploy: { ok: false } },
     }),
-    ["append", "redeploy"],
+    ["edit", "append", "redeploy"],
   );
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "rolled_back" }), ["append", "redeploy"]);
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "failed" }), ["append", "retry"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "rolled_back" }), ["edit", "append", "redeploy"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "failed" }), ["edit", "append", "retry"]);
 
   assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done" }), [
+    "edit",
     "append",
     "revert_preview",
     "revert_confirm",
@@ -153,11 +157,12 @@ test("resolveAvailableActions 状态矩阵", () => {
     "revert_confirm",
   ]);
   assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "done", revertedByTicketNo: "T-0002" }), [
+    "edit",
     "append",
     "accept",
   ]);
   assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "queued", cancelledAt: new Date() }), []);
-  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done", revertOfTicketId: "00000000-0000-0000-0000-000000000001" }), ["accept"]);
+  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done", revertOfTicketId: "00000000-0000-0000-0000-000000000001" }), ["edit", "accept"]);
 });
 
 test("isTicketActionRequired 统一规则矩阵", () => {

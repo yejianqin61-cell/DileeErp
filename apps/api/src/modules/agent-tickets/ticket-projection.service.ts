@@ -518,9 +518,11 @@ export class TicketProjectionService {
       snap.original_text.length > 0
     ) {
       nextOriginalText = snap.original_text;
-      nextTitle = defaultTitle(snap.original_text, ticket.ticketNo ?? event.ticket_no);
       data.originalText = nextOriginalText;
-      data.title = nextTitle;
+      if (ticket.title.length === 0 || (ticket.ticketNo !== null && ticket.title === ticket.ticketNo)) {
+        nextTitle = defaultTitle(snap.original_text, ticket.ticketNo ?? event.ticket_no);
+        data.title = nextTitle;
+      }
     }
 
     let nextLiveAt = ticket.liveAt;
