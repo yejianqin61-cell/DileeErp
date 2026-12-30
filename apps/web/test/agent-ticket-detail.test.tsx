@@ -1,0 +1,403 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import AgentTicketDetailPage from "../app/agent/tickets/[id]/page";
+import { SessionContext } from "../lib/session-context";
+import type { SessionProfile } from "../lib/session";
+
+const TICKET_ID = "11111111-1111-4111-8111-111111111111";
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: TICKET_ID }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
+vi.mock("../lib/agent-tickets-stream", () => ({
+  followTicketsStream: vi.fn(() => new Promise<void>(() => {})),
+}));
+
+const profile: SessionProfile = {
+  id: "u-1",
+  username: "staff",
+  display_name: "员工",
+  role_keys: ["qita"],
+  surface_roles: ["qita"],
+  surface_scope: "general",
+  surface_sections: ["business-query"],
+  module_keys: [],
+};
+
+const server = setupServer();
+
+beforeAll(() => {
+  server.listen({ onUnhandledRequest: "error" });
+});
+
+afterEach(() => {
+  server.resetHandlers();
+});
+
+afterAll(() => {
+  server.close();
+});
+
+function makeDetail(overrides: Record<string, unknown> = {}) {
+  return {
+    id: TICKET_ID,
+    ticket_no: "T-0070",
+    source: "web",
+    requester_id: "u-1",
+    title: "调整销售单显示",
+    original_text: "请把销售单备注列加宽一些",
+    brief: null,
+    module: "sales",
+    page_path: "/sales/orders",
+    visibility: "normal",
+    redacted: false,
+    exec_state: "done",
+    display_status: "awaiting_acceptance",
+    display_label: "待验收",
+    exec_snapshot: {
+      state: "done",
+      branch: "fix/t-0070",
+      base_sha: "abcdef123456",
+      result: {
+        outcome: "completed",
+        summary: "已调整备注列宽度",
+        duration_ms: 12000,
+        at: "2026-12-30T10:00:00.000Z",
+      },
+      deploy: {
+        ok: true,
+        rolled_back: false,
+        release: "rel-20261230",
+        failure: null,
+        warning: null,
+        at: "2026-12-30T10:02:00.000Z",
+      },
+    },
+    live_release: "rel-20261230",
+    live_at: "2026-12-30T10:02:00.000Z",
+    accepted_at: null,
+    accepted_by: null,
+    acceptance_kind: null,
+    cancelled_at: null,
+    revert_of_ticket_id: null,
+    reverted_by_ticket_no: null,
+    messages: [],
+    attachments: [],
+    notices: [],
+    actions: ["append", "revert_preview", "revert_confirm", "accept"],
+    pending_commands: [],
+    last_revert_preview: null,
+    created_at: "2026-12-30T09:00:00.000Z",
+    updated_at: "2026-12-30T10:02:00.000Z",
+    ...overrides,
+  };
+}
+
+function renderDetail() {
+  return render(
+    <SessionContext.Provider value={profile}>
+      <AgentTicketDetailPage />
+    </SessionContext.Provider>,
+  );
+}
+
+describe("工单详情页", () => {
+  it("用例 2：actions 为空时不渲染任何操作按钮", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail({ actions: [] }), meta: {} }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("T-0070")).toBeVisible();
+    const actionArea = screen.getByTestId("ticket-actions");
+    expect(within(actionArea).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("用例 3：点击「可以了」发送 ok，成功后显示已完成", async () => {
+    let accepted = false;
+    let bodySent: Record<string, unknown> | null = null;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: accepted
+            ? makeDetail({
+                display_status: "completed",
+                display_label: "已完成",
+                accepted_at: "2026-12-30T10:10:00.000Z",
+                accepted_by: "u-1",
+                acceptance_kind: "user",
+                actions: ["revert_preview", "revert_confirm"],
+              })
+            : makeDetail(),
+          meta: {},
+        }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/acceptance`, async ({ request }) => {
+        bodySent = (await request.json()) as Record<string, unknown>;
+        accepted = true;
+        return HttpResponse.json({
+          data: {
+            ticket_id: TICKET_ID,
+            verdict: "ok",
+            command_id: null,
+            acceptance_kind: "user",
+            display_status: "completed",
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    renderDetail();
+
+    await userEvent.click(await screen.findByRole("button", { name: "可以了" }));
+    await waitFor(() => expect(screen.getByTestId("ticket-status-badge")).toHaveTextContent("已完成"));
+    expect((bodySent as Record<string, unknown> | null)?.verdict).toBe("ok");
+  });
+
+  it("用例 4：点击「还不对」不填说明时不发送并提示填写", async () => {
+    let postCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/acceptance`, () => {
+        postCount += 1;
+        return HttpResponse.json({ data: {}, meta: {} });
+      }),
+    );
+
+    renderDetail();
+
+    await userEvent.click(await screen.findByRole("button", { name: "还不对" }));
+    expect(await screen.findByTestId("ticket-acceptance-error")).toHaveTextContent("请填写");
+    expect(postCount).toBe(0);
+  });
+
+  it("用例 5：撤销全程先请求一次预览，确认前没有 revert_confirm 请求", async () => {
+    const actionsSent: Array<Record<string, unknown>> = [];
+    const previewCommandId = "22222222-2222-4222-8222-222222222222";
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/actions`, async ({ request }) => {
+        const payload = (await request.json()) as Record<string, unknown>;
+        actionsSent.push(payload);
+        if (payload.action === "revert_preview") {
+          return HttpResponse.json({ data: { command_id: previewCommandId }, meta: {} });
+        }
+        return HttpResponse.json({
+          data: { command_id: "33333333-3333-4333-8333-333333333333", ticket_id: "44444444-4444-4444-8444-444444444444" },
+          meta: {},
+        });
+      }),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}/commands/${previewCommandId}`, () =>
+        HttpResponse.json({
+          data: {
+            command_id: previewCommandId,
+            ticket_id: TICKET_ID,
+            type: "revert_preview",
+            status: "accepted",
+            ticket_no: null,
+            code: null,
+            message: null,
+            created_at: new Date().toISOString(),
+            settled_at: new Date().toISOString(),
+            data: {
+              main_sha: "deadbeef",
+              merges: ["abc123"],
+              files: ["apps/web/a.tsx"],
+              later_overlaps: [],
+              touches_database: false,
+              already_reverted_by: null,
+            },
+          },
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    await userEvent.click(await screen.findByRole("button", { name: "撤销" }));
+    const dialog = await screen.findByTestId("ticket-revert-dialog");
+    expect(within(dialog).getByText("apps/web/a.tsx")).toBeVisible();
+    expect(actionsSent.filter((a) => a.action === "revert_preview")).toHaveLength(1);
+    expect(actionsSent.filter((a) => a.action === "revert_confirm")).toHaveLength(0);
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "确认撤销" }));
+    await waitFor(() => {
+      expect(actionsSent.filter((a) => a.action === "revert_confirm")).toHaveLength(1);
+    });
+    expect(actionsSent.find((a) => a.action === "revert_confirm")?.preview_command_id).toBe(previewCommandId);
+  });
+
+  it("用例 6：提交超时后重试，两次 client_request_id 相同且输入仍在", async () => {
+    const requestIds: string[] = [];
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/messages`, async ({ request }) => {
+        const payload = (await request.json()) as { client_request_id: string };
+        requestIds.push(payload.client_request_id);
+        if (requestIds.length === 1) {
+          return HttpResponse.json(
+            { error: { code: "REQUEST_TIMEOUT", message: "请求超时，请重试", details: [] } },
+            { status: 504 },
+          );
+        }
+        return HttpResponse.json({
+          data: { message_id: "m-1", command_id: "c-1" },
+          meta: {},
+        });
+      }),
+    );
+
+    renderDetail();
+
+    const textarea = await screen.findByLabelText("补充说明");
+    await userEvent.type(textarea, "请顺便把导出按钮也对齐");
+    await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
+
+    expect(await screen.findByTestId("ticket-append-error")).toHaveTextContent("请求超时");
+    expect(textarea).toHaveValue("请顺便把导出按钮也对齐");
+
+    await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
+    await waitFor(() => expect(requestIds).toHaveLength(2));
+    expect(requestIds[0]).toBe(requestIds[1]);
+  });
+
+  it("用例 7：财务工单受限返回时显示说明且不渲染正文", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            title: "财务工单",
+            visibility: "finance",
+            redacted: true,
+            original_text: undefined,
+            brief: undefined,
+            page_path: undefined,
+            messages: [],
+            attachments: [],
+            notices: [],
+            actions: ["cancel"],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("正文仅提单人、老板和财务可见")).toBeVisible();
+    expect(screen.queryByText("请把销售单备注列加宽一些")).toBeNull();
+  });
+
+  it("用例 9：正文含 img onerror 时按纯文字显示不执行", async () => {
+    const xss = '<img src=x onerror="window.__xss_ran=true">';
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            original_text: xss,
+            messages: [
+              {
+                id: "m-1",
+                author_id: "u-1",
+                kind: "append",
+                body: xss,
+                attachments: [],
+                created_at: "2026-12-30T10:01:00.000Z",
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findAllByText(xss)).toHaveLength(2);
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("pending_commands 显示处理中并禁用同类按钮", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            exec_state: "needs_info",
+            display_status: "needs_info",
+            display_label: "需要补充",
+            actions: ["append", "cancel", "retry"],
+            pending_commands: [
+              { command_id: "c-1", type: "retry", created_at: "2026-12-30T10:03:00.000Z" },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByTestId("ticket-pending-commands")).toHaveTextContent("处理中");
+    expect(screen.getByRole("button", { name: /重试/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "取消工单" })).toBeEnabled();
+  });
+
+  it("409 FEEDBACK_PENDING 显示中文说明", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/acceptance`, () =>
+        HttpResponse.json(
+          { error: { code: "FEEDBACK_PENDING", message: "", details: [] } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    renderDetail();
+
+    await userEvent.click(await screen.findByRole("button", { name: "可以了" }));
+    expect(await screen.findByTestId("ticket-acceptance-error")).toHaveTextContent("处理中");
+  });
+
+  it("超时完成与代验收显示对应中文文案，技术信息默认折叠", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            display_status: "completed",
+            display_label: "已完成",
+            accepted_at: "2026-12-30T10:05:00.000Z",
+            accepted_by: null,
+            acceptance_kind: "timeout",
+            actions: [],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("7 天未反馈，系统自动完成")).toBeVisible();
+    const tech = screen.getByTestId("ticket-tech-info") as HTMLDetailsElement;
+    expect(tech.open).toBe(false);
+  });
+});

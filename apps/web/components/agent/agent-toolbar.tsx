@@ -1,8 +1,10 @@
 "use client";
 
+import { useContext } from "react";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import { useTranslate } from "../../features/agent-chat/i18n";
 import Link from "next/link";
-import { History, LayoutDashboard, Plus, Sparkles } from "lucide-react";
+import { ClipboardList, History, LayoutDashboard, Plus, Sparkles } from "lucide-react";
 import { Button } from "../ui/button";
 import { AgentSettingsMenu } from "./agent-settings-menu";
 
@@ -12,6 +14,9 @@ import { AgentSettingsMenu } from "./agent-settings-menu";
  */
 export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy: boolean; onNewConversation: () => void; onOpenHistory: () => void }) {
   const t = useTranslate();
+  const { settings } = useContext(AgentSettingsContext);
+  const ticketsLabel = settings.locale === "en-US" ? "Tickets" : "工单";
+  const ticketsTitle = settings.locale === "en-US" ? "View tickets" : "查看工单";
   // 运行中禁止切会话：后端同一时刻只允许一个活动 run，切走只会留下一条无人接管的流。
   const blockedHint = busy ? t("busyHint") : undefined;
   return <header className="agent-toolbar">
@@ -24,6 +29,7 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy:
       <span className="agent-toolbar-sub">{t("appSubtitle")}</span>
     </div>
     <div className="agent-toolbar-actions">
+      <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets"><ClipboardList size={14} />{ticketsLabel}</Link></Button>
       <Button variant="ghost" size="sm" onClick={onOpenHistory} disabled={busy} title={blockedHint ?? t("historyHint")} data-testid="agent-history-open"><History size={14} />{t("history")}</Button>
       <Button variant="secondary" size="sm" onClick={onNewConversation} disabled={busy} title={blockedHint ?? t("newConversationHint")} data-testid="agent-new-conversation"><Plus size={14} />{t("newConversation")}</Button>
       <AgentSettingsMenu />
