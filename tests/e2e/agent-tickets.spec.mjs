@@ -340,11 +340,19 @@ async function runWorkerToDone(worker, ticketId, ticketText, seqStart = 1) {
   return { ticketNo, botTicketId };
 }
 
-async function cleanupE2eData() {
-  if (!dbUrl) return false;
-  const parsed = new URL(dbUrl);
+function assertTestDatabase(url) {
+  if (!url) {
+    throw new Error("TEST_DATABASE_URL or DATABASE_URL is required for e2e tests");
+  }
+  const parsed = new URL(url);
   const dbName = parsed.pathname.replace(/^\//, "").split("?")[0];
-  if (!dbName.toLowerCase().includes("test")) return false;
+  if (!dbName.toLowerCase().includes("test")) {
+    throw new Error(`Refusing to run e2e tests against non-test database: ${dbName}`);
+  }
+}
+
+async function cleanupE2eData() {
+  assertTestDatabase(dbUrl);
   const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
   try {
     const ownedTickets =
@@ -455,6 +463,7 @@ test.describe("agent-tickets e2e", () => {
   let users = {};
 
   test.beforeAll(async () => {
+    assertTestDatabase(dbUrl);
     mkdirSync(shotsDir, { recursive: true });
     worker = new FakeWorkerClient(apiBaseURL, workerKey);
     await worker.heartbeat(0, null);

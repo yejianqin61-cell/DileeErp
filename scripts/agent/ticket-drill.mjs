@@ -211,6 +211,24 @@ function bareHasFile(bareDir, file) {
   }
 }
 
+function readDeployLog(rootDir) {
+  const logPath = join(rootDir, 'state/deploy-runs.jsonl')
+  if (!existsSync(logPath)) return []
+  const raw = readFileSync(logPath, 'utf8').trim()
+  if (!raw) return []
+  return raw.split('\n').map((line) => JSON.parse(line))
+}
+
+function withTimeout(promise, timeoutMs, label) {
+  let timer
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timeout waiting for ${label} (${timeoutMs}ms)`)), timeoutMs)
+    }),
+  ])
+}
+
 function writeFakeDsh(tempRoot, dshPath, dshLogPath, dshControlPath) {
   const code = `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -229,20 +247,28 @@ const sessionMatch = args.indexOf('--session-id')
 const existingSession = sessionMatch >= 0 ? args[sessionMatch + 1] : null
 const sessionId = existingSession || ('sess-' + process.pid + '-' + Date.now())
 
+const rawControl = controlPath && existsSync(controlPath)
+  ? JSON.parse(readFileSync(controlPath, 'utf8'))
+  : {}
+const matchedRule = Array.isArray(rawControl.rules)
+  ? rawControl.rules.find((rule) => rule.match && prompt.includes(rule.match))
+  : null
+const control = matchedRule ? { ...rawControl, ...matchedRule } : rawControl
+
+const fileName = control.fileName || 'feature.txt'
+const fileContent = control.fileContent || ('drill output ' + sessionId + '\\n')
+
 appendFileSync(logPath, JSON.stringify({
   pid: process.pid,
   at: new Date().toISOString(),
   sessionId,
   cwd: process.cwd(),
+  fileName,
   promptPreview: prompt.slice(0, 120),
 }) + '\\n')
 
-const control = controlPath && existsSync(controlPath)
-  ? JSON.parse(readFileSync(controlPath, 'utf8'))
-  : {}
-
 if (control.markerPath) {
-  writeFileSync(control.markerPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + '\\n')
+  writeFileSync(control.markerPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), fileName }) + '\\n')
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -256,8 +282,6 @@ if (control.sleepMs > 0) {
   await wait(control.sleepMs)
 }
 
-const fileName = control.fileName || 'feature.txt'
-const fileContent = control.fileContent || ('drill output ' + sessionId + '\\n')
 if (control.commit !== false) {
   writeFileSync(join(process.cwd(), fileName), fileContent)
   const gitEnv = {
@@ -292,6 +316,7 @@ ROOT="\${DILEE_ROOT}"
 SHA="$(git --git-dir="${bareDir}" rev-parse refs/heads/main)"
 mkdir -p "$ROOT/state"
 printf '{"last_processed":"%s","last_deployed":"%s","last_error":null}\\n' "$SHA" "$SHA" > "$ROOT/state/deploy-state.json"
+printf '{"sha":"%s","at":"%s"}\\n' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$ROOT/state/deploy-runs.jsonl"
 exit 0
 `
   writeFileSync(scriptPath, script, 'utf8')
@@ -342,17 +367,53 @@ function createCaseWorkspace(tempRoot, label) {
 }
 
 function createAckInterceptProxy(targetPort, onIntercept) {
-  let armed = true
+  let predicate = null
   const sockets = new Set()
   const proxyReqs = new Set()
   const server = http.createServer((req, res) => {
     const urlPath = req.url || ''
-    if (armed && req.method === 'POST' && /\/internal\/ticket-worker\/commands\/[^/]+\/ack$/.test(urlPath)) {
-      armed = false
-      req.resume()
+    if (predicate && req.method === 'POST' && /\/internal\/ticket-worker\/commands\/[^/]+\/ack$/.test(urlPath)) {
+      const chunks = []
+      req.on('data', (chunk) => chunks.push(chunk))
       req.on('end', () => {
-        onIntercept(urlPath)
-        res.destroy()
+        const rawBody = Buffer.concat(chunks)
+        let parsed = null
+        try {
+          parsed = JSON.parse(rawBody.toString('utf8'))
+        } catch {
+          parsed = null
+        }
+        if (predicate && predicate(urlPath, parsed)) {
+          predicate = null
+          onIntercept(urlPath, parsed)
+          res.destroy()
+          return
+        }
+        const proxyReq = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: targetPort,
+            path: urlPath,
+            method: req.method,
+            headers: req.headers,
+          },
+          (proxyRes) => {
+            res.writeHead(proxyRes.statusCode || 502, proxyRes.headers)
+            proxyRes.pipe(res)
+          },
+        )
+        proxyReqs.add(proxyReq)
+        proxyReq.on('close', () => proxyReqs.delete(proxyReq))
+        res.on('close', () => {
+          if (!res.writableEnded && !proxyReq.destroyed) {
+            proxyReq.destroy()
+          }
+        })
+        proxyReq.on('error', () => {
+          if (!res.headersSent) res.writeHead(502)
+          res.end()
+        })
+        proxyReq.end(rawBody)
       })
       return
     }
@@ -391,6 +452,9 @@ function createAckInterceptProxy(targetPort, onIntercept) {
       const addr = server.address()
       resolveProxy({
         port: addr.port,
+        arm: (fn) => {
+          predicate = fn
+        },
         close: () =>
           new Promise((r) => {
             const done = setTimeout(() => {
@@ -867,68 +931,194 @@ async function main() {
     {
       const ws = createCaseWorkspace(tempRoot, 'case2')
       activeWs = ws
-      writeFileSync(ws.dshControlPath, JSON.stringify({ fileName: 'case2.txt', fileContent: 'v2\n', commit: true }), 'utf8')
+      const markerAPath = join(ws.dir, 'case2a.started')
+      const continueAPath = join(ws.dir, 'case2a.continue')
+      writeFileSync(
+        ws.dshControlPath,
+        JSON.stringify({
+          commit: true,
+          rules: [
+            {
+              match: 'case2a.txt',
+              fileName: 'case2a.txt',
+              fileContent: 'v2a\n',
+              markerPath: markerAPath,
+              waitForFile: continueAPath,
+              waitTimeoutMs: 120_000,
+            },
+            {
+              match: 'case2b.txt',
+              fileName: 'case2b.txt',
+              fileContent: 'v2b\n',
+            },
+          ],
+        }),
+        'utf8',
+      )
 
+      let intercepted = null
       let ackInterceptedResolve
       const ackIntercepted = new Promise((r) => {
         ackInterceptedResolve = r
       })
-      activeProxy = await createAckInterceptProxy(apiPort, (urlPath) => {
-        ackInterceptedResolve(urlPath)
+      activeProxy = await createAckInterceptProxy(apiPort, (urlPath, body) => {
+        process.kill(firstBot.pid, 'SIGKILL')
+        const diskTickets = readBotTickets(ws.ticketsDir)
+        intercepted = { urlPath, body, diskTickets }
+        ackInterceptedResolve(intercepted)
       })
 
       const firstBot = startBot(ws, activeProxy.port, `${DRILL_TAG}-w2a`)
 
-      const created = await apiReq(baseUrl, 'POST', '/business-query/tickets', {
-        client_request_id: `${DRILL_TAG}_c2_create`,
-        text: '新增 case2.txt',
+      const createdA = await apiReq(baseUrl, 'POST', '/business-query/tickets', {
+        client_request_id: `${DRILL_TAG}_c2a_create`,
+        text: '新增 case2a.txt',
       })
-      assert.equal(created.status, 201)
-      const ticketId = created.json.data.id
-      createdTicketIds.add(ticketId)
+      assert.equal(createdA.status, 201)
+      const ticketAId = createdA.json.data.id
+      createdTicketIds.add(ticketAId)
 
-      await waitFor('case2 ack intercept', STEP_TIMEOUT_MS, async () => {
-        const hit = await Promise.race([
-          ackIntercepted.then((v) => v),
-          sleep(200).then(() => null),
-        ])
-        return hit
+      await waitFor('case2a dsh started', STEP_TIMEOUT_MS, () => existsSync(markerAPath))
+      await waitFor('case2a building state in DB', STEP_TIMEOUT_MS, async () => {
+        const row = await prisma.agentTicket.findUnique({ where: { id: ticketAId } })
+        return row && row.execState === 'building'
       })
+      const dbTicketABuilding = await prisma.agentTicket.findUnique({ where: { id: ticketAId } })
+      const ticketANo = dbTicketABuilding.ticketNo
 
-      await killPid(firstBot.pid, 'SIGKILL')
+      activeProxy.arm(
+        (_urlPath, body) =>
+          body?.status === 'accepted' &&
+          typeof body?.ticket_no === 'string' &&
+          body.ticket_no !== ticketANo &&
+          typeof body?.data?.bot_ticket_id === 'string',
+      )
+
+      const createdB = await apiReq(baseUrl, 'POST', '/business-query/tickets', {
+        client_request_id: `${DRILL_TAG}_c2b_create`,
+        text: '新增 case2b.txt',
+      })
+      assert.equal(createdB.status, 201)
+      const ticketBId = createdB.json.data.id
+      createdTicketIds.add(ticketBId)
+
+      const hit = await withTimeout(ackIntercepted, STEP_TIMEOUT_MS, 'case2b submit ack intercept')
+      const diskTicketBAtKill = hit.diskTickets.find((t) => t.webTicketId === ticketBId)
+      const diskTicketAAtKill = hit.diskTickets.find((t) => t.webTicketId === ticketAId)
+      assert.ok(diskTicketBAtKill, 'ticket B must exist on disk at kill')
+      assert.equal(diskTicketBAtKill.state, 'queued', `ticket B must be queued on disk at kill, got ${diskTicketBAtKill.state}`)
+      assert.equal(diskTicketBAtKill.no, hit.body.ticket_no)
+      assert.ok(diskTicketAAtKill, 'ticket A must exist on disk at kill')
+      assert.equal(diskTicketAAtKill.state, 'building')
+
+      await waitFor('first bot exited after SIGKILL', 5_000, () => !isPidAlive(firstBot.pid))
       botChild = null
       activeBotWorkerId = null
       trackedPids.delete(firstBot.pid)
       assert.equal(isPidAlive(firstBot.pid), false, `first bot process ${firstBot.pid} is still alive after SIGKILL`)
       await activeProxy.close()
       activeProxy = null
-      await assertHeartbeatStopped(`${DRILL_TAG}-w2a`)
+
+      const markerA = JSON.parse(readFileSync(markerAPath, 'utf8'))
+      const oldDshAAlive = isPidAlive(markerA.pid)
+      writeLog('LOG', `[drill] CASE 2 old fake DSH pid=${markerA.pid} aliveAfterBotKill=${oldDshAAlive}`)
+      if (oldDshAAlive) {
+        await killPid(markerA.pid, 'SIGKILL')
+        assert.equal(isPidAlive(markerA.pid), false, `old fake DSH ${markerA.pid} is still alive after SIGKILL`)
+      }
+      writeFileSync(continueAPath, 'go\n', 'utf8')
 
       startBot(ws, apiPort, `${DRILL_TAG}-w2b`)
 
-      await waitFor('case2 awaiting_acceptance after lease retry', LEASE_TIMEOUT_MS, async () => {
-        const res = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketId}`)
+      await waitFor('case2a failed and case2b awaiting_acceptance after restart', LEASE_TIMEOUT_MS, async () => {
+        const resA = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketAId}`)
+        const resB = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketBId}`)
+        return (
+          resA.status === 200 &&
+          resA.json.data.display_status === 'failed' &&
+          resB.status === 200 &&
+          resB.json.data.display_status === 'awaiting_acceptance'
+        )
+      })
+
+      await waitFor('case2b submit command re-claimed and accepted', LEASE_TIMEOUT_MS, async () => {
+        const cmd = await prisma.agentTicketCommand.findFirst({
+          where: { ticketId: ticketBId, type: 'submit' },
+        })
+        return cmd && cmd.state === 'accepted'
+      })
+
+      const dbTicketA = await prisma.agentTicket.findUnique({ where: { id: ticketAId } })
+      const dbTicketB = await prisma.agentTicket.findUnique({ where: { id: ticketBId } })
+      const dbAll = await prisma.agentTicket.findMany({ where: { requesterId: createdUserId } })
+      const botTickets = readBotTickets(ws.ticketsDir)
+      const dshAfterRestart = readDshLog(ws.dshLogPath)
+      const cmdBSubmit = await prisma.agentTicketCommand.findFirst({
+        where: { ticketId: ticketBId, type: 'submit' },
+      })
+
+      assert.equal(dbAll.length, 2)
+      assert.equal(botTickets.length, 2)
+      assert.equal(dbTicketB.execState, 'done')
+      assert.equal(dbTicketB.ticketNo, diskTicketBAtKill.no)
+      assert.ok(cmdBSubmit)
+      assert.equal(cmdBSubmit.state, 'accepted')
+      assert.ok(cmdBSubmit.attempt >= 2, `expected submit command re-claimed (attempt>=2), got ${cmdBSubmit.attempt}`)
+      assert.equal(botTickets.find((t) => t.webTicketId === ticketBId)?.state, 'done')
+      assert.equal(dshAfterRestart.filter((r) => r.fileName === 'case2b.txt').length, 1)
+      assert.ok(repoFiles(ws.repoPath).includes('case2b.txt'))
+      assert.ok(bareHasFile(ws.bareDir, 'case2b.txt'))
+
+      const failSummary = dbTicketA.execSnapshot?.result?.summary
+      assert.equal(dbTicketA.execState, 'failed')
+      assert.equal(typeof failSummary, 'string')
+      assert.match(failSummary, /[\u4e00-\u9fff]/)
+      assert.notEqual(dbTicketA.execSnapshot?.deploy?.ok, true)
+      assert.equal(repoFiles(ws.repoPath).includes('case2a.txt'), false)
+      assert.equal(bareHasFile(ws.bareDir, 'case2a.txt'), false)
+      assert.equal(dshAfterRestart.filter((r) => r.fileName === 'case2a.txt').length, 1)
+      const deployCountBeforeRetry = readDeployLog(ws.rootDir).length
+      assert.equal(deployCountBeforeRetry, 1)
+
+      const retryRes = await apiReq(baseUrl, 'POST', `/business-query/tickets/${ticketAId}/actions`, {
+        client_request_id: `${DRILL_TAG}_c2a_retry`,
+        action: 'retry',
+      })
+      assert.equal(retryRes.status, 200, `case2a retry failed: ${JSON.stringify(retryRes)}`)
+
+      await waitFor('case2a awaiting_acceptance after retry', STEP_TIMEOUT_MS, async () => {
+        const res = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketAId}`)
         return res.status === 200 && res.json.data.display_status === 'awaiting_acceptance'
       })
 
-      const dbTicket = await prisma.agentTicket.findUnique({ where: { id: ticketId } })
-      const dbAll = await prisma.agentTicket.findMany({ where: { requesterId: createdUserId } })
-      const botTickets = readBotTickets(ws.ticketsDir)
+      const dbTicketAFinal = await prisma.agentTicket.findUnique({ where: { id: ticketAId } })
+      const dbAllFinal = await prisma.agentTicket.findMany({ where: { requesterId: createdUserId } })
+      const botTicketsFinal = readBotTickets(ws.ticketsDir)
       const dshFinal = readDshLog(ws.dshLogPath)
+      const deployCountAfterRetry = readDeployLog(ws.rootDir).length
 
-      assert.equal(dbAll.length, 1)
-      assert.equal(dbTicket.execState, 'done')
-      assert.equal(botTickets.length, 1)
-      assert.equal(botTickets[0].state, 'done')
-      assert.equal(botTickets[0].no, dbTicket.ticketNo)
-      assert.ok(repoFiles(ws.repoPath).includes('case2.txt'))
-      assert.ok(bareHasFile(ws.bareDir, 'case2.txt'))
-      assert.equal(dshFinal.length, 1)
+      assert.equal(dbAllFinal.length, 2)
+      assert.equal(botTicketsFinal.length, 2)
+      assert.equal(dbTicketAFinal.execState, 'done')
+      assert.equal(dbTicketAFinal.ticketNo, ticketANo)
+      assert.equal(dbTicketAFinal.execSnapshot?.deploy?.ok, true)
+      assert.ok(repoFiles(ws.repoPath).includes('case2a.txt'))
+      assert.ok(bareHasFile(ws.bareDir, 'case2a.txt'))
+      assert.equal(dshFinal.filter((r) => r.fileName === 'case2a.txt').length, 2)
+      assert.equal(dshFinal.filter((r) => r.fileName === 'case2b.txt').length, 1)
+      assert.equal(deployCountAfterRetry - deployCountBeforeRetry, 1)
 
       await stopBot()
       await clearCaseTickets()
-      results.push({ case: 2, ok: true, detail: `ticket=${dbTicket.ticketNo}, dshRuns=${dshFinal.length}` })
-      writeLog('LOG', `[drill] CASE 2 PASS (${dbTicket.ticketNo}, dshRuns=${dshFinal.length})`)
+      results.push({
+        case: 2,
+        ok: true,
+        detail: `A=${ticketANo}(dsh=2,deploy=1), B=${dbTicketB.ticketNo}(dsh=1,attempt=${cmdBSubmit.attempt}), oldDshAlive=${oldDshAAlive}`,
+      })
+      writeLog(
+        'LOG',
+        `[drill] CASE 2 + 2b PASS (A=${ticketANo}, B=${dbTicketB.ticketNo}, attempt=${cmdBSubmit.attempt}, oldDshAlive=${oldDshAAlive})`,
+      )
     }
 
     activeCase = 'case-3'
