@@ -1119,3 +1119,68 @@ test("返工8: 父目录名含反斜杠且 --source 带尾斜杠时备份成功"
     assert.deepEqual(readdirSync(dest).sort(), Object.keys(files).sort());
   });
 });
+
+test("对抗: cp 暂存期间收到 SIGTERM 时不残留 .tickets-restore-* 目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "sigterm-parent");
+    const dest = join(parent, "dest");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeCp = join(fakeBin, "cp");
+    writeFileSync(
+      fakeCp,
+      `#!/usr/bin/env bash
+/bin/cp "$@"
+kill -TERM "$PPID"
+sleep 1
+`,
+      "utf8",
+    );
+    chmodSync(fakeCp, 0o755);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.equal(r.signal, "SIGTERM");
+    assert.deepEqual(readdirSync(parent), []);
+  });
+});
+
+test("对抗: 空目标目录在校验后 rmdir 前被写入时恢复非 0 且原文件不变不留暂存目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "race-parent");
+    const dest = join(parent, "dest");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(dest, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeRmdir = join(fakeBin, "rmdir");
+    writeFileSync(
+      fakeRmdir,
+      `#!/usr/bin/env bash
+echo '{"concurrent":true}' > "${dest}/concurrent.json"
+exec /bin/rmdir "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeRmdir, 0o755);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(readdirSync(parent), ["dest"]);
+    assert.deepEqual(readdirSync(dest), ["concurrent.json"]);
+    assert.equal(readFileSync(join(dest, "concurrent.json"), "utf8"), '{"concurrent":true}\n');
+  });
+});
