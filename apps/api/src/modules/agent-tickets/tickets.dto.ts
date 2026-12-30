@@ -1,6 +1,7 @@
 import { Type } from "class-transformer";
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -14,18 +15,9 @@ import {
   MinLength,
 } from "class-validator";
 
-export const TICKET_MODULES = [
-  "sales",
-  "procurement",
-  "production",
-  "warehouse",
-  "finance",
-  "hr",
-  "qc",
-  "home",
-  "reports",
-  "other",
-] as const;
+import { TICKET_MODULES } from "./ticket-intake-utils";
+
+export { TICKET_MODULES };
 
 export const TICKET_SCOPES = ["mine", "all", "action_required"] as const;
 
@@ -75,6 +67,60 @@ export class CreateTicketDto {
   @ArrayMaxSize(5)
   @IsUUID("all", { each: true })
   attachment_ids?: string[];
+}
+
+export class CreateTicketFromDraftDto {
+  @IsUUID()
+  run_id!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(60)
+  title!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(3000)
+  goal!: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5)
+  @IsString({ each: true })
+  @MaxLength(200, { each: true })
+  acceptance!: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsString({ each: true })
+  @MaxLength(200, { each: true })
+  open_questions?: string[];
+
+  @IsOptional()
+  @IsIn(TICKET_MODULES)
+  module?: (typeof TICKET_MODULES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  page_path?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  finance_related?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsUUID("all", { each: true })
+  attachment_ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID("all", { each: true })
+  context_run_ids?: string[];
 }
 
 export class ListTicketsQueryDto {

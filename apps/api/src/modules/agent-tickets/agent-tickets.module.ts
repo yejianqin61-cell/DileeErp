@@ -11,6 +11,7 @@ import { TICKET_CLOCK, TicketProjectionService } from "./ticket-projection.servi
 import { TicketEventsService } from "./ticket-events.service";
 import { TicketNotificationsService } from "./ticket-notifications.service";
 import { TicketAutoCompleteService } from "./ticket-auto-complete.service";
+import { TicketIntakeReadService } from "./ticket-intake-read.service";
 
 @Module({
   imports: [AuditModule, AttachmentsModule],
@@ -24,6 +25,7 @@ import { TicketAutoCompleteService } from "./ticket-auto-complete.service";
     TicketProjectionService,
     TicketAutoCompleteService,
     TicketsService,
+    TicketIntakeReadService,
   ],
   exports: [
     TICKET_CLOCK,
@@ -33,6 +35,7 @@ import { TicketAutoCompleteService } from "./ticket-auto-complete.service";
     TicketProjectionService,
     TicketAutoCompleteService,
     TicketsService,
+    TicketIntakeReadService,
   ],
 })
 export class AgentTicketsModule {}

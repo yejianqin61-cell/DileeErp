@@ -14,6 +14,8 @@ import { ToolExecutor } from "./tools/tool-executor";
 import { FakeLlmProvider } from "./fake-llm-provider";
 import { AgentOrchestrator } from "./agent-orchestrator";
 import { GapCandidateService, LoggingGapTicketBuilder } from "./gap-candidates";
+import { AgentTicketsModule } from "../agent-tickets/agent-tickets.module";
+import { TicketIntakeReadService } from "../agent-tickets/ticket-intake-read.service";
 import { StreamTransport } from "./stream-transport";
 import { BusinessQueryAgentController } from "./business-query-agent.controller";
 import type { AgentRoleReader } from "./query-permission.guard";
@@ -63,6 +65,7 @@ export class AgentLifecycle implements OnModuleInit, OnApplicationShutdown {
  * 全部用工厂注入：Nest 解析不了 interface token。
  */
 @Module({
+  imports: [AgentTicketsModule],
   controllers: [BusinessQueryAgentController],
   providers: [
     {
@@ -102,7 +105,7 @@ export class AgentLifecycle implements OnModuleInit, OnApplicationShutdown {
       }),
     },
     { provide: GapCandidateService, inject: [AGENT_STATE_CLIENT], useFactory: (client: PrismaClient) => new GapCandidateService(client, new LoggingGapTicketBuilder()) },
-    { provide: AgentOrchestrator, inject: [AgentStateManager, ToolExecutor, AGENT_LLM_PROVIDER, AGENT_ROLE_READER, AgentContextManager, AgentObservability, ConfigService, GapCandidateService], useFactory: (state: AgentStateManager, executor: ToolExecutor, provider: AgentLlmProvider, roleReader: AgentRoleReader, context: AgentContextManager, observability: AgentObservability, config: ConfigService, gapCandidates: GapCandidateService) => new AgentOrchestrator(state, executor, provider, roleReader, context, { runTimeoutMs: Number(config.get<string>("AGENT_RUN_TIMEOUT_MS") ?? 0) || undefined, observability, gapCandidates }) },
+    { provide: AgentOrchestrator, inject: [AgentStateManager, ToolExecutor, AGENT_LLM_PROVIDER, AGENT_ROLE_READER, AgentContextManager, AgentObservability, ConfigService, GapCandidateService, TicketIntakeReadService], useFactory: (state: AgentStateManager, executor: ToolExecutor, provider: AgentLlmProvider, roleReader: AgentRoleReader, context: AgentContextManager, observability: AgentObservability, config: ConfigService, gapCandidates: GapCandidateService, ticketRead: TicketIntakeReadService) => new AgentOrchestrator(state, executor, provider, roleReader, context, { runTimeoutMs: Number(config.get<string>("AGENT_RUN_TIMEOUT_MS") ?? 0) || undefined, observability, gapCandidates, ticketRead, similarTickets: async (userId, title, originalText) => { const roleKeys = await roleReader.readActiveRoleKeys(userId); return ticketRead.findSimilarTickets(userId, roleKeys, title, originalText); } }) },
     { provide: StreamTransport, inject: [AgentStateManager, AGENT_ROLE_READER], useFactory: (state: AgentStateManager, roleReader: AgentRoleReader) => new StreamTransport(state, roleReader) },
     AgentLifecycle,
   ],

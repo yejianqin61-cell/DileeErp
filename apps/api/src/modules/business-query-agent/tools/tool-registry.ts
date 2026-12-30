@@ -16,7 +16,10 @@ export const CATALOG_TOOL = "catalog_query";
 export const DESCRIBE_MODULE_OPERATION = "describe_module";
 export const GAP_TOOL = "report_gap";
 export const DECLARE_GAP_OPERATION = "declare_gap";
-export type AgentCallableToolName = AgentToolName | typeof CATALOG_TOOL | typeof GAP_TOOL;
+export const TICKET_INTAKE_TOOL = "ticket_intake";
+export const TICKET_ASK_OPERATION = "ask";
+export const TICKET_DRAFT_OPERATION = "draft";
+export type AgentCallableToolName = AgentToolName | typeof CATALOG_TOOL | typeof GAP_TOOL | typeof TICKET_INTAKE_TOOL;
 
 export type ToolCapability = {
   tool: AgentToolName;

@@ -11,7 +11,7 @@ export type GapCheckResult = { accepted: true; gap: AcceptedGap } | { accepted: 
 
 const reject = (code: string, message: string): GapCheckResult => ({ accepted: false, code, message });
 
-const MONEY_TERMS = /金额|单价|价格|多少钱|应收|应付|收款|付款|回款|对账|利润|毛利|成本|工资|薪|工价|人工费|费用|科目|凭证|财务/;
+export const MONEY_TERMS = /金额|单价|价格|多少钱|应收|应付|收款|付款|回款|对账|利润|毛利|成本|工资|薪|工价|人工费|费用|科目|凭证|财务/;
 
 export function checkGap(declaration: GapDeclaration, context: { accessLevel: AgentAccessLevel; executed: readonly ExecutedOperation[]; question?: string }): GapCheckResult {
   const { nearest_operation: nearest, missing_param: param } = declaration;

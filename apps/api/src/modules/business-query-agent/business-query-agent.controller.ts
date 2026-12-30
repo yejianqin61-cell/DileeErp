@@ -1,6 +1,8 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, Logger, NotFoundException, Optional, Param, ParseUUIDPipe, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
 import { AuthenticationGuard } from "../../platform/authorization/authentication.guard";
+import { resolveDisplayStatus } from "../agent-tickets/display-status";
+import { TicketIntakeReadService, type TicketLookupRow } from "../agent-tickets/ticket-intake-read.service";
 import { AgentStateManager, AgentStateTransitionError } from "./state-manager";
 import { CreateRunDto, UpdateSessionDto } from "./business-query-agent.dto";
 import { AgentOrchestrator } from "./agent-orchestrator";
@@ -19,6 +21,7 @@ import { QueryPermissionGuard, type AgentAuthenticatedRequest, type AgentPrincip
 export class BusinessQueryAgentController {
   /** runId → AbortController：cancel 时中断本进程编排（多副本部署前不共享）。 */
   private readonly aborts = new Map<string, AbortController>();
+  private readonly logger = new Logger("business-query-agent");
 
   constructor(
     private readonly state: AgentStateManager,
@@ -26,6 +29,7 @@ export class BusinessQueryAgentController {
     private readonly transport: StreamTransport,
     private readonly gate: ConcurrencyGate,
     private readonly observability: AgentObservability,
+    @Optional() private readonly ticketRead?: TicketIntakeReadService,
   ) {}
 
   @Post("sessions")
@@ -70,17 +74,69 @@ export class BusinessQueryAgentController {
     await this.requireSession(sessionId, principal.user.id);
     const runs = await this.state.listRuns(sessionId, principal.user.id);
     const visible = runs.filter((run) => isReadableAt(principal, run));
+    const draftEvents = await this.state.listTicketDraftEvents(runs.map((run) => run.id));
+    const draftByRunId = new Map<string, (typeof draftEvents)[number]>();
+    let latestDraftRunCreatedAt: number | null = null;
+    const runCreatedAtById = new Map(runs.map((run) => [run.id, run.createdAt.getTime()]));
+    for (const event of draftEvents) {
+      draftByRunId.set(event.runId, event);
+      const createdAt = runCreatedAtById.get(event.runId) ?? 0;
+      if (latestDraftRunCreatedAt === null || createdAt > latestDraftRunCreatedAt) {
+        latestDraftRunCreatedAt = createdAt;
+      }
+    }
+    const draftRunIds = [...draftByRunId.keys()];
+    let tickets: TicketLookupRow[] = [];
+    let ticketLookupFailed = false;
+    if (draftRunIds.length > 0 && this.ticketRead) {
+      try {
+        tickets = await this.ticketRead.listTicketsByClientRequestIds(
+          principal.user.id,
+          draftRunIds.map((id) => `run:${id}`),
+        );
+      } catch (error) {
+        ticketLookupFailed = true;
+        const reason = error instanceof Error ? error.name : "unknown";
+        this.logger.error(`快照查询工单状态失败（sessionId=${sessionId}，draftCount=${draftRunIds.length}，error=${reason}）`);
+      }
+    }
+    const ticketByKey = new Map(tickets.map((ticket) => [ticket.clientRequestId, ticket]));
     const data = [];
     for (const run of visible) {
       const events = await this.state.eventsAfter(run.id, 0);
       const deltas = events.filter((event) => event.type === "answer_delta").map((event) => String((event.payload as { text?: unknown }).text ?? ""));
       const sources = events.filter((event) => event.type === "source").flatMap((event) => (event.payload as { sources?: unknown[] }).sources ?? []);
+      const draftEvent = draftByRunId.get(run.id);
+      let ticketDraft: Record<string, unknown> | null = null;
+      if (draftEvent) {
+        const matched = ticketLookupFailed ? undefined : ticketByKey.get(`run:${run.id}`);
+        const isSuperseded = !ticketLookupFailed && !matched && latestDraftRunCreatedAt !== null && run.createdAt.getTime() < latestDraftRunCreatedAt;
+        const status = ticketLookupFailed ? "unknown" : matched ? "submitted" : isSuperseded ? "superseded" : "open";
+        ticketDraft = {
+          ...(draftEvent.payload as Record<string, unknown>),
+          status,
+          ticket: matched
+            ? {
+                id: matched.id,
+                ticket_no: matched.ticketNo,
+                display_status: resolveDisplayStatus({
+                  execState: matched.execState,
+                  execSnapshot: matched.execSnapshot,
+                  cancelledAt: matched.cancelledAt,
+                  acceptedAt: matched.acceptedAt,
+                  revertedByTicketNo: matched.revertedByTicketNo,
+                }).display_status,
+              }
+            : null,
+        };
+      }
       data.push({
         run_id: run.id,
         state: run.state,
         question: run.question,
         answer: run.answer ?? deltas.join(""),
         sources,
+        ticket_draft: ticketDraft,
         latest_seq: events.length ? events[events.length - 1].seq : 1,
         error_code: run.errorCode,
         access_level: run.accessLevel,

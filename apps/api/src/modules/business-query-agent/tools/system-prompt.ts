@@ -1,3 +1,4 @@
+import { isTicketIntakeEnabled } from "../../agent-tickets/ticket-intake-utils";
 import type { AgentAccessLevel } from "../access-level";
 import { renderL1 } from "./tool-catalog";
 
@@ -12,11 +13,21 @@ const NEAREST_HINT = "判断缺口时：先在上面的模块里找最接近用�
 
 const PERMISSION_HINT = "当前账号没有财务权限：金额、单价、应收应付、收付款、对账、成本利润、工资这些数据系统里有，但本账号看不到。用户问到时直接说明没有权限、需要财务权限的账号，不要说系统查不到或没有这个功能，也不要调用 report_gap。";
 
+const INTAKE_HINT = [
+  "需求与问题提单（ticket_intake）：",
+  "- 用户反馈问题、想改功能或要新功能时，先判断现有功能能否解决；能就直接说明怎么用，不起草。",
+  "- 不清楚时用 ticket_intake（operation=ask）问：哪个页面、现在怎样、希望怎样、怎样算做好。已经说过的不再问。问题用业务语言，不提技术名词。",
+  "- 清楚后调用 ticket_intake（operation=draft），然后请用户核对草稿并点「确认建单」。用户只回复「可以」时也提醒点按钮，绝不声称已经建单。",
+  "- 同一段对话合并成一张草稿；用户补充或更正时重新起草。",
+  "- 查询类问题照常回答，不起草。缺口被接受后，告诉用户可以说「帮我提需求」。",
+].join("\n");
+
 export function buildBaseSystemPrompt(accessLevel: AgentAccessLevel): string {
   return `${PREFIX}\n\n${renderL1(accessLevel)}\n${CATALOG_HINT}`;
 }
 
-export function buildSystemPrompt(accessLevel: AgentAccessLevel): string {
-  const prompt = `${buildBaseSystemPrompt(accessLevel)}\n\n${GAP_HINT}\n\n${NEAREST_HINT}`;
-  return accessLevel === "full" ? prompt : `${prompt}\n\n${PERMISSION_HINT}`;
+export function buildSystemPrompt(accessLevel: AgentAccessLevel, intakeEnabled: boolean = isTicketIntakeEnabled()): string {
+  const base = `${buildBaseSystemPrompt(accessLevel)}\n\n${GAP_HINT}\n\n${NEAREST_HINT}`;
+  const withPermission = accessLevel === "full" ? base : `${base}\n\n${PERMISSION_HINT}`;
+  return intakeEnabled ? `${withPermission}\n\n${INTAKE_HINT}` : withPermission;
 }
