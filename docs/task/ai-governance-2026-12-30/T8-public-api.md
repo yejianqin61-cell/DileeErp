@@ -19,6 +19,10 @@
 - 权限只由纯函数 `ticket-policy.ts` 判断，控制器和服务都调用它。
 - 写操作在一个事务里写消息、命令和审计（`AuditService.record` 传事务客户端），审计不写正文。
 - 每个写请求带 `client_request_id`（8–64 字符）。相同键相同内容返回原结果；内容不同返回 409 `IDEMPOTENCY_CONFLICT`。
+- 附件关联复用 `attachment_links`：随提单的 `entity_type=agent_ticket`、`entity_id=工单 id`；随补充的 `entity_type=agent_ticket_message`、`entity_id=消息 id`。
+- 幂等的内容比对用已存的原字段与命令 `payload`，附件按 id 集合比较；不加哈希列。
+- 确认撤销时先对目标工单加行锁（事务内条件更新 `updated_at`），再检查有无未结束的撤销单，防止并发建两张。
+- 网页端造成的任何变化（补充、验收、取消）都要更新 `agent_tickets.updated_at`，T9 靠它推送。
 - 新代码不写解释性注释。
 
 **边界与测试缝**
