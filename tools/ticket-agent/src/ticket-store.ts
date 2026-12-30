@@ -18,12 +18,27 @@ import { join } from 'node:path'
 
 import type { RequestHint } from './prompt-builder.ts'
 
+export interface TicketAttachmentRef {
+  readonly id: string
+  readonly fileName: string
+}
+
+export interface TicketDeploy {
+  ok: boolean
+  rolledBack: boolean
+  release: string
+  failure: string | null
+  warning: string | null
+  at: string
+}
+
 export interface StoredTicket {
   /** 内部 uuid，文件名用。 */
   readonly id: string
   /** 对外短号，形如 T-0001。 */
   readonly no: string
   readonly chatId: string
+  readonly webTicketId?: string | null
   /** 该工单主卡片的 message_id。「回复卡片 = 追加」靠它反查。 */
   cardMessageId: string | null
   /** DSH 会话 id。首轮跑完才有值。 */
@@ -45,11 +60,14 @@ export interface StoredTicket {
      * 挂工单会把上一轮的期望带到下一轮的 prompt 里。为空表示模型没抽到。
      */
     hint?: RequestHint | null
+    brief?: string | null
+    attachments?: TicketAttachmentRef[]
   }>
   /** 施工进度。run 期间覆盖更新；旧工单没有这个字段。 */
   progress?: TicketProgress | null
   /** 最近一次 run 的结论。状态回答与卡片用。 */
   result?: TicketResult | null
+  deploy?: TicketDeploy | null
   /** 本单的工单分支（`ticket/T-00XX`）。2026-11-23 起每单一条。 */
   branch?: string | null
   /** 开工瞬间的主干 HEAD，用于追溯「这单从哪开始改的」。 */
@@ -173,12 +191,35 @@ export class TicketStore {
   private readonly dir: string
   private readonly indexPath: string
   private readonly byCardPath: string
+  private readonly listeners = new Set<(ticket: StoredTicket) => void>()
 
   constructor(dir: string) {
     this.dir = dir
     this.indexPath = join(dir, 'index.json')
     this.byCardPath = join(dir, 'by-card.json')
     mkdirSync(dir, { recursive: true })
+  }
+
+  onChange(listener: (ticket: StoredTicket) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emitChange(ticket: StoredTicket): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(ticket)
+      } catch {
+      }
+    }
+  }
+
+  private save(ticket: StoredTicket): StoredTicket {
+    writeJsonAtomic(this.ticketPath(ticket.id), ticket)
+    this.emitChange(ticket)
+    return ticket
   }
 
   private ticketPath(id: string): string {
@@ -222,6 +263,9 @@ export class TicketStore {
     state: string
     hint?: RequestHint | null
     revertOf?: string
+    webTicketId?: string | null
+    brief?: string | null
+    attachments?: TicketAttachmentRef[]
   }): StoredTicket {
     const id = `tk_${createHash('sha256').update(input.messageId).digest('hex').slice(0, 24)}`
     const existing = this.get(id)
@@ -241,14 +285,16 @@ export class TicketStore {
           at: input.at,
           kind: 'create',
           hint: input.hint ?? null,
+          ...(input.brief === undefined ? {} : { brief: input.brief }),
+          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         },
       ],
       createdAt: input.at,
       updatedAt: input.at,
       ...(input.revertOf === undefined ? {} : { revertOf: input.revertOf }),
+      ...(input.webTicketId === undefined ? {} : { webTicketId: input.webTicketId }),
     }
-    writeJsonAtomic(this.ticketPath(id), ticket)
-    return ticket
+    return this.save(ticket)
   }
 
   get(id: string): StoredTicket | null {
@@ -284,8 +330,7 @@ export class TicketStore {
     writeJsonAtomic(this.byCardPath, map)
 
     const next: StoredTicket = { ...ticket, cardMessageId, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录 DSH 会话 id。只在首轮跑完时写一次。 */
@@ -293,8 +338,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, sessionId, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录或更新施工进度（重置时可传 `null` 清空旧轮次进度）。 */
@@ -302,8 +346,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, progress, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录最近一次 run 的结论。 */
@@ -311,8 +354,14 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, result, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
+  }
+
+  setDeploy(id: string, deploy: TicketDeploy | null, at: string): StoredTicket {
+    const ticket = this.get(id)
+    if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
+    const next: StoredTicket = { ...ticket, deploy, updatedAt: at }
+    return this.save(next)
   }
 
   /**
@@ -321,7 +370,14 @@ export class TicketStore {
    */
   appendTurn(
     id: string,
-    input: { messageId: string; text: string; at: string; hint?: RequestHint | null },
+    input: {
+      messageId: string
+      text: string
+      at: string
+      hint?: RequestHint | null
+      brief?: string | null
+      attachments?: TicketAttachmentRef[]
+    },
   ): StoredTicket {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
@@ -335,12 +391,13 @@ export class TicketStore {
           at: input.at,
           kind: 'append',
           hint: input.hint ?? null,
+          ...(input.brief === undefined ? {} : { brief: input.brief }),
+          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         },
       ],
       updatedAt: input.at,
     }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录本单的工单分支与基线。开工时写一次。 */
@@ -348,8 +405,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, branch, baseSha, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录收尾 stash 的 ref。没有残留时不调用。 */
@@ -357,24 +413,21 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, stashRef, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   setState(id: string, state: string, at: string): StoredTicket {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, state, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   setRevertedBy(id: string, revertedBy: string, at: string): StoredTicket {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, revertedBy, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /** 记录已消费的轮次数游标。 */
@@ -382,8 +435,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, consumedTurns, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /**
@@ -396,8 +448,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, watch, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 
   /**
@@ -410,8 +461,7 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, resume, updatedAt: at }
-    writeJsonAtomic(this.ticketPath(id), next)
-    return next
+    return this.save(next)
   }
 }
 

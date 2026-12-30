@@ -131,6 +131,14 @@ export async function executeDeployBatch(
 
   const outcomeState = result.ok ? 'done' : result.rolledBack ? 'rolled_back' : 'gated'
   const finishedAt = deps.stamp()
+  const deployRecord = {
+    ok: result.ok,
+    rolledBack: result.rolledBack,
+    release: result.release,
+    failure: result.failure,
+    warning: result.warning,
+    at: finishedAt,
+  }
   const settled: StoredTicket[] = []
   for (const snapshot of gated) {
     const current = deps.store.get(snapshot.id)
@@ -143,6 +151,7 @@ export async function executeDeployBatch(
       )
       continue
     }
+    deps.store.setDeploy(current.id, deployRecord, finishedAt)
     if (hasAppendedTurns) {
       deps.store.setState(current.id, 'queued', finishedAt)
       deps.log(

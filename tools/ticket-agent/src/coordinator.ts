@@ -12,6 +12,15 @@ import {
   summarize,
   type RouteDecision,
 } from './coordinator-cards.ts'
+import {
+  CANCELLED_SUMMARY,
+  executeWorkerCommand,
+  formatTurnText,
+  type CommandOutcome,
+  type CommandRejectCode,
+  type WorkerCommand,
+  type WorkerCommandType,
+} from './coordinator-commands.ts'
 import { executeDeployBatch, type DeployTrigger } from './coordinator-deploy.ts'
 import {
   combineAppendTurnsText,
@@ -74,7 +83,16 @@ import {
 import { TicketStore, parseTicketNo, type StoredTicket } from './ticket-store.ts'
 
 export { decideRoute, resultCard, summarize }
-export type { CpuSampler, RouteDecision, StartupRecoveryResult, WatchdogConfig }
+export type {
+  CommandOutcome,
+  CommandRejectCode,
+  CpuSampler,
+  RouteDecision,
+  StartupRecoveryResult,
+  WatchdogConfig,
+  WorkerCommand,
+  WorkerCommandType,
+}
 
 export interface CoordinatorOptions {
   store: TicketStore
@@ -221,6 +239,38 @@ export class Coordinator {
         .all()
         .find((ticket) => ticket.turns.some((turn) => turn.messageId === messageId)) ?? null
     )
+  }
+
+  async executeCommand(command: WorkerCommand): Promise<CommandOutcome> {
+    try {
+      return await executeWorkerCommand(command, {
+        store: this.opts.store,
+        transport: this.opts.transport,
+        workspace: this.opts.workspace,
+        deployConfig: this.opts.deployConfig,
+        stamp: () => this.stamp(),
+        log: this.opts.log,
+        pendingAhead: () => this.pendingAhead(),
+        enqueue: (ticket) => this.enqueue(ticket),
+        markRerun: (ticketId) => {
+          this.rerunTicketIds.add(ticketId)
+        },
+        enqueueDeploy: (ticket) =>
+          this.enqueueDeploy({
+            kind: 'auto',
+            chatId: ticket.chatId,
+            ticketNo: ticket.no,
+            messageId: ticket.turns[0]?.messageId ?? null,
+          }),
+        activeRun: () => this.activeRun,
+        watchdogDeps: () => this.watchdogDeps(),
+        reply: (messageId, text) => this.reply(messageId, text),
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.opts.log(`[coord] executeCommand failed type=${command.type}: ${message}`)
+      return { status: 'rejected', code: 'INTERNAL_ERROR', message }
+    }
   }
 
   async handle(message: IncomingMessage): Promise<HandleOutcome> {
@@ -712,6 +762,11 @@ export class Coordinator {
   private async runTicket(ticket: StoredTicket): Promise<void> {
     const latest = this.opts.store.get(ticket.id)
     if (latest === null) return
+    if (latest.state === 'failed' && latest.result?.summary === CANCELLED_SUMMARY) {
+      this.rerunTicketIds.delete(latest.id)
+      this.opts.log(`[coord] skip cancelled ${latest.no}`)
+      return
+    }
 
     if (latest.revertOf !== undefined) {
       this.rerunTicketIds.delete(latest.id)
@@ -829,8 +884,8 @@ export class Coordinator {
     const activeTurns =
       unconsumedTurns.length > 0 ? unconsumedTurns : turnsSnapshot.slice(-1)
     const userTextForRun = hasPriorSession
-      ? combineAppendTurnsText(activeTurns)
-      : combineCreateTurnsText(turnsSnapshot)
+      ? combineAppendTurnsText(activeTurns.map((turn) => ({ ...turn, text: formatTurnText(turn) })))
+      : combineCreateTurnsText(turnsSnapshot.map((turn) => ({ ...turn, text: formatTurnText(turn) })))
     const lastHint =
       [...(hasPriorSession ? activeTurns : turnsSnapshot)]
         .reverse()

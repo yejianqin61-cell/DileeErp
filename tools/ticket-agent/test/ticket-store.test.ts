@@ -163,3 +163,53 @@ test('目录不存在时自动创建', () => {
     rmSync(base, { recursive: true, force: true })
   }
 })
+
+test('case 9: 读取没有新字段的旧工单正常', () => {
+  withStore((store, dir) => {
+    const legacy = {
+      id: 'tk_legacy000000000000000001',
+      no: 'T-0001',
+      chatId: 'oc_1',
+      cardMessageId: null,
+      sessionId: null,
+      state: 'done',
+      turns: [{ messageId: 'om_1', text: 'old', at, kind: 'create' }],
+      createdAt: at,
+      updatedAt: at,
+    }
+    writeFileSync(join(dir, `${legacy.id}.json`), JSON.stringify(legacy), 'utf8')
+    const loaded = store.get(legacy.id)
+    assert.equal(loaded?.no, 'T-0001')
+    assert.equal(loaded?.webTicketId, undefined)
+    assert.equal(loaded?.deploy, undefined)
+  })
+})
+
+test('onChange 同步通知且监听器抛错不影响写入', () => {
+  withStore((store) => {
+    const seen: string[] = []
+    store.onChange(() => {
+      throw new Error('listener boom')
+    })
+    store.onChange((ticket) => {
+      seen.push(`${ticket.no}:${ticket.state}`)
+    })
+    const created = store.create({
+      messageId: 'om_cb',
+      chatId: 'web:w1',
+      text: 'x',
+      at,
+      state: 'received',
+      webTicketId: 'w1',
+    })
+    store.setState(created.id, 'queued', at)
+    store.setDeploy(
+      created.id,
+      { ok: true, rolledBack: false, release: 'a'.repeat(40), failure: null, warning: null, at },
+      at,
+    )
+    assert.equal(store.get(created.id)?.state, 'queued')
+    assert.equal(store.get(created.id)?.deploy?.ok, true)
+    assert.deepEqual(seen, ['T-0001:received', 'T-0001:queued', 'T-0001:queued'])
+  })
+})
