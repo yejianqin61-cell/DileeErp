@@ -373,3 +373,122 @@ describe("button link underline removal", () => {
     expect(screen.getByTestId("ticket-draft-view-link")).toHaveStyle({ textDecoration: "none" });
   });
 });
+
+describe("agent-tool-steps adversarial edge cases", () => {
+  it.each([
+    {
+      name: "query pending × intake draft completed",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "pending" as const },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expectedStatus: "error",
+      expectedText: "数据没有查到，需求已整理",
+    },
+    {
+      name: "query pending × intake ask completed",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "pending" as const },
+        { tool: "ticket_intake", operation: "ask", status: "completed" as const },
+      ],
+      expectedStatus: "error",
+      expectedText: "数据没有查到，需要你补充信息",
+    },
+    {
+      name: "query running × intake draft completed",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "running" as const },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expectedStatus: "running",
+      expectedText: "正在查询业务数据",
+    },
+    {
+      name: "query unknown status × intake draft completed",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "mystery" as unknown as "pending" },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expectedStatus: "error",
+      expectedText: "数据没有查到，需求已整理",
+    },
+    {
+      name: "query completed × intake unknown status",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "completed" as const },
+        { tool: "ticket_intake", operation: "draft", status: "mystery" as unknown as "pending" },
+      ],
+      expectedStatus: "pending",
+      expectedText: "等待整理需求",
+    },
+    {
+      name: "reversed order: intake draft completed before query failed",
+      steps: [
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+        { tool: "order_query", operation: "search_orders", status: "failed" as const },
+      ],
+      expectedStatus: "error",
+      expectedText: "数据没有查到，需求已整理",
+    },
+    {
+      name: "reversed order: intake ask completed before partial query",
+      steps: [
+        { tool: "ticket_intake", operation: "ask", status: "completed" as const },
+        { tool: "order_query", operation: "get_order", status: "failed" as const },
+        { tool: "order_query", operation: "search_orders", status: "completed" as const },
+      ],
+      expectedStatus: "success",
+      expectedText: "部分数据没有查到，需要你补充信息",
+    },
+    {
+      name: "last intake operation wins: ask then draft with partial query",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "completed" as const },
+        { tool: "order_query", operation: "get_order", status: "failed" as const },
+        { tool: "ticket_intake", operation: "ask", status: "completed" as const },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expectedStatus: "success",
+      expectedText: "部分数据没有查到，需求已整理",
+    },
+    {
+      name: "query success with only query running keeps running",
+      steps: [
+        { tool: "order_query", operation: "search_orders", status: "completed" as const },
+        { tool: "order_query", operation: "get_order", status: "running" as const },
+        { tool: "ticket_intake", operation: "draft", status: "completed" as const },
+      ],
+      expectedStatus: "running",
+      expectedText: "正在查询业务数据",
+    },
+  ])("edge: $name", ({ steps, expectedStatus, expectedText }) => {
+    renderWithLocale("zh-CN", <AgentToolSteps steps={steps} />);
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", expectedStatus);
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe(expectedText);
+  });
+
+  it("keeps intake-only pending and query-only failed/pending unchanged", () => {
+    const { rerender } = renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "draft", status: "pending" }]} />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "pending");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("等待整理需求");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps steps={[{ tool: "order_query", operation: "search_orders", status: "failed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("未能查询销售订单");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps steps={[{ tool: "order_query", operation: "search_orders", status: "pending" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "pending");
+    expect(screen.getByTestId("agent-tool-step-toggle").textContent).toBe("等待查询销售订单");
+  });
+});
