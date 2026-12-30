@@ -64,6 +64,7 @@ export type TicketListItem = {
   ticket_no: string | null;
   source: string;
   requester_id: string | null;
+  requester_name?: string | null;
   title: string;
   module: string | null;
   page_path: string | null;
@@ -93,6 +94,7 @@ export type TicketAttachment = {
 export type TicketMessage = {
   id: string;
   author_id: string | null;
+  author_name?: string | null;
   kind: string;
   body: string;
   attachments: TicketAttachment[];
@@ -172,6 +174,7 @@ export type TicketDetail = {
   ticket_no: string | null;
   source: string;
   requester_id: string | null;
+  requester_name?: string | null;
   title: string;
   original_text?: string;
   brief?: string | null;
@@ -187,6 +190,7 @@ export type TicketDetail = {
   live_at: string | null;
   accepted_at: string | null;
   accepted_by: string | null;
+  accepted_by_name?: string | null;
   acceptance_kind: string | null;
   cancelled_at: string | null;
   revert_of_ticket_id: string | null;
@@ -320,7 +324,7 @@ export const TICKET_ERROR_MESSAGES: Record<string, string> = {
   PREVIEW_STALE: "主干内容已更新，请重新预览后再确认撤销",
   PREVIEW_INVALID: "撤销预览无效，请重新预览",
   PREVIEW_REQUIRED: "请先生成撤销预览后再确认撤销",
-  IDEMPOTENCY_CONFLICT: "请求内容与已提交的请求不一致，请刷新页面后重试",
+  IDEMPOTENCY_CONFLICT: "提交内容与上一次请求不一致，已刷新请求编号，请再点一次",
   INVALID_STATE: "当前工单状态不允许此操作，请刷新后查看最新状态",
   AGENT_TICKETS_DISABLED: "工单功能当前已关闭，暂时无法提交新操作",
   AGENT_TICKETS_FORBIDDEN: "当前账号没有可用角色，无法访问工单",
@@ -361,12 +365,26 @@ export function formatRequester(
   source: string,
   requesterId: string | null | undefined,
   currentUserId?: string | null,
+  requesterName?: string | null,
 ): string {
   if (source === "feishu") return "飞书导入";
   if (source === "import") return "历史导入";
-  if (!requesterId) return "未知";
-  if (currentUserId && requesterId === currentUserId) return "我";
-  return requesterId.slice(0, 8);
+  if (requesterName && requesterName.trim().length > 0) return requesterName.trim();
+  if (currentUserId && requesterId && requesterId === currentUserId) return "我";
+  return "其他同事";
+}
+
+export function formatMessageAuthor(
+  source: string,
+  authorId: string | null | undefined,
+  authorName?: string | null,
+  currentUserId?: string | null,
+): string {
+  if (authorName && authorName.trim().length > 0) return authorName.trim();
+  if (!authorId) return "系统";
+  if (currentUserId && authorId === currentUserId) return "我";
+  if (source === "feishu" || source === "import") return "其他同事";
+  return "其他同事";
 }
 
 export function getNextStepText(
@@ -403,12 +421,18 @@ export function getNextStepText(
 export function formatAcceptanceText(input: {
   acceptance_kind: string | null | undefined;
   accepted_by: string | null | undefined;
+  accepted_by_name?: string | null | undefined;
+  current_user_id?: string | null | undefined;
 }): string | null {
   if (input.acceptance_kind === "timeout") {
     return "7 天未反馈，系统自动完成";
   }
   if (input.acceptance_kind === "delegate") {
-    const actor = input.accepted_by ? input.accepted_by.slice(0, 12) : "管理员";
+    const actor = input.accepted_by_name && input.accepted_by_name.trim().length > 0
+      ? input.accepted_by_name.trim()
+      : input.current_user_id && input.accepted_by === input.current_user_id
+        ? "我"
+        : "其他同事";
     return `由 ${actor} 代为验收`;
   }
   if (input.acceptance_kind === "user") {
@@ -420,25 +444,28 @@ export function formatAcceptanceText(input: {
   return null;
 }
 
+export function isIdempotencyConflict(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "IDEMPOTENCY_CONFLICT",
+  );
+}
+
 export function getTicketErrorMessage(error: unknown, fallback = "操作失败，请重试"): string {
   if (error && typeof error === "object") {
     const code = "code" in error && typeof error.code === "string" ? error.code : null;
     if (code && code in TICKET_ERROR_MESSAGES) {
       return TICKET_ERROR_MESSAGES[code];
     }
-    if ("message" in error && typeof error.message === "string" && error.message.trim().length > 0) {
-      return error.message;
-    }
   }
   return fallback;
 }
 
-export function getRejectMessage(code: string | null | undefined, serverMessage?: string | null): string {
+export function getRejectMessage(code: string | null | undefined): string {
   if (code && code in TICKET_REJECT_MESSAGES) {
     return TICKET_REJECT_MESSAGES[code];
-  }
-  if (serverMessage && serverMessage.trim().length > 0) {
-    return serverMessage;
   }
   return "执行服务拒绝了本次操作";
 }
@@ -495,4 +522,200 @@ export function createClientRequestId(): string {
     return crypto.randomUUID();
   }
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function canonicalStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalStringify(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalStringify(record[key])}`).join(",")}}`;
+}
+
+export class RequestIdTracker {
+  private entries = new Map<string, { fingerprint: string; id: string }>();
+
+  get(action: string, payload: unknown): string {
+    const fingerprint = `${action}:${canonicalStringify(payload)}`;
+    const existing = this.entries.get(action);
+    if (existing && existing.fingerprint === fingerprint) {
+      return existing.id;
+    }
+    const id = createClientRequestId();
+    this.entries.set(action, { fingerprint, id });
+    return id;
+  }
+
+  rotate(action: string, payload: unknown): string {
+    const fingerprint = `${action}:${canonicalStringify(payload)}`;
+    const id = createClientRequestId();
+    this.entries.set(action, { fingerprint, id });
+    return id;
+  }
+
+  clear(action?: string): void {
+    if (action === undefined) {
+      this.entries.clear();
+    } else {
+      this.entries.delete(action);
+    }
+  }
+}
+
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function normalizeAttachments(raw: unknown): TicketAttachment[] {
+  return asArray<Partial<TicketAttachment>>(raw).map((att) => ({
+    id: asString(att?.id),
+    file_name: asString(att?.file_name),
+    mime_type: asString(att?.mime_type),
+    file_size: asString(att?.file_size, "0"),
+  }));
+}
+
+export function normalizeTicketSummary(raw: Partial<TicketSummary> | null | undefined): TicketSummary {
+  const worker = raw?.worker;
+  return {
+    action_required: typeof raw?.action_required === "number" ? raw.action_required : 0,
+    unread: typeof raw?.unread === "number" ? raw.unread : undefined,
+    worker: {
+      online: Boolean(worker?.online),
+      last_seen_at: asNullableString(worker?.last_seen_at),
+      current_ticket_no: asNullableString(worker?.current_ticket_no),
+      queue_length: typeof worker?.queue_length === "number" ? worker.queue_length : 0,
+    },
+    enabled: Boolean(raw?.enabled),
+    can_create: Boolean(raw?.can_create),
+  };
+}
+
+export function normalizeTicketListItem(raw: Partial<TicketListItem> | null | undefined): TicketListItem {
+  return {
+    id: asString(raw?.id),
+    ticket_no: asNullableString(raw?.ticket_no),
+    source: asString(raw?.source, "web"),
+    requester_id: asNullableString(raw?.requester_id),
+    requester_name: asNullableString(raw?.requester_name),
+    title: asString(raw?.title),
+    module: asNullableString(raw?.module),
+    page_path: asNullableString(raw?.page_path),
+    visibility: asString(raw?.visibility, "normal"),
+    redacted: Boolean(raw?.redacted),
+    exec_state: asNullableString(raw?.exec_state),
+    display_status: asString(raw?.display_status, "unknown"),
+    display_label: typeof raw?.display_label === "string" ? raw.display_label : undefined,
+    reverted_by_ticket_no: asNullableString(raw?.reverted_by_ticket_no),
+    revert_of_ticket_id: asNullableString(raw?.revert_of_ticket_id),
+    created_at: asString(raw?.created_at),
+    updated_at: asString(raw?.updated_at),
+  };
+}
+
+export function normalizeTicketListResponse(
+  raw: { items?: Array<Partial<TicketListItem>> | null; next_cursor?: string | null } | null | undefined,
+): TicketListResponse {
+  return {
+    items: asArray<Partial<TicketListItem>>(raw?.items).map((item) => normalizeTicketListItem(item)),
+    next_cursor: asNullableString(raw?.next_cursor),
+  };
+}
+
+function normalizeRevertPreviewData(raw: Partial<TicketRevertPreviewData> | null | undefined): TicketRevertPreviewData | null {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    main_sha: asNullableString(raw.main_sha),
+    merges: asArray<string>(raw.merges).filter((item): item is string => typeof item === "string"),
+    files: asArray<string>(raw.files).filter((item): item is string => typeof item === "string"),
+    later_overlaps: asArray<string>(raw.later_overlaps).filter((item): item is string => typeof item === "string"),
+    touches_database: typeof raw.touches_database === "boolean" ? raw.touches_database : null,
+    already_reverted_by: asNullableString(raw.already_reverted_by),
+  };
+}
+
+export function normalizeTicketDetail(
+  raw: (Partial<Omit<TicketDetail, "messages" | "last_revert_preview">> & {
+    messages?: Array<Partial<TicketMessage>>;
+    last_revert_preview?: (Partial<Omit<TicketRevertPreview, "data">> & { data?: Partial<TicketRevertPreviewData> | null }) | null;
+  }) | null | undefined,
+): TicketDetail {
+  const messages = asArray<Partial<TicketMessage>>(raw?.messages).map((msg) => ({
+    id: asString(msg?.id),
+    author_id: asNullableString(msg?.author_id),
+    author_name: asNullableString(msg?.author_name),
+    kind: asString(msg?.kind, "system"),
+    body: asString(msg?.body),
+    attachments: normalizeAttachments(msg?.attachments),
+    created_at: asString(msg?.created_at),
+  }));
+  const notices = asArray<Partial<TicketNotice>>(raw?.notices).map((notice, index) => ({
+    seq: typeof notice?.seq === "number" ? notice.seq : index,
+    at: asString(notice?.at),
+    data: notice?.data && typeof notice.data === "object" ? notice.data : null,
+  }));
+  const pendingCommands = asArray<Partial<TicketPendingCommand>>(raw?.pending_commands).map((cmd) => ({
+    command_id: asString(cmd?.command_id),
+    type: asString(cmd?.type),
+    created_at: asString(cmd?.created_at),
+  }));
+  const preview = raw?.last_revert_preview;
+  return {
+    id: asString(raw?.id),
+    ticket_no: asNullableString(raw?.ticket_no),
+    source: asString(raw?.source, "web"),
+    requester_id: asNullableString(raw?.requester_id),
+    requester_name: asNullableString(raw?.requester_name),
+    title: asString(raw?.title),
+    original_text: asString(raw?.original_text),
+    brief: asNullableString(raw?.brief),
+    module: asNullableString(raw?.module),
+    page_path: asNullableString(raw?.page_path),
+    visibility: asString(raw?.visibility, "normal"),
+    redacted: Boolean(raw?.redacted),
+    exec_state: asNullableString(raw?.exec_state),
+    display_status: asString(raw?.display_status, "unknown"),
+    display_label: typeof raw?.display_label === "string" ? raw.display_label : undefined,
+    exec_snapshot: raw?.exec_snapshot && typeof raw.exec_snapshot === "object" ? raw.exec_snapshot : null,
+    live_release: asNullableString(raw?.live_release),
+    live_at: asNullableString(raw?.live_at),
+    accepted_at: asNullableString(raw?.accepted_at),
+    accepted_by: asNullableString(raw?.accepted_by),
+    accepted_by_name: asNullableString(raw?.accepted_by_name),
+    acceptance_kind: asNullableString(raw?.acceptance_kind),
+    cancelled_at: asNullableString(raw?.cancelled_at),
+    revert_of_ticket_id: asNullableString(raw?.revert_of_ticket_id),
+    reverted_by_ticket_no: asNullableString(raw?.reverted_by_ticket_no),
+    messages,
+    attachments: normalizeAttachments(raw?.attachments),
+    notices,
+    actions: asArray<TicketActionName>(raw?.actions),
+    pending_commands: pendingCommands,
+    last_revert_preview: preview && typeof preview === "object"
+      ? {
+          command_id: asString(preview.command_id),
+          created_at: asString(preview.created_at),
+          settled_at: asNullableString(preview.settled_at),
+          status: asString(preview.status),
+          ticket_no: asNullableString(preview.ticket_no),
+          code: asNullableString(preview.code),
+          message: asNullableString(preview.message),
+          data: normalizeRevertPreviewData(preview.data),
+        }
+      : null,
+    created_at: asString(raw?.created_at),
+    updated_at: asString(raw?.updated_at),
+  };
 }

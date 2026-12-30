@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, Search, WifiOff } from "lucide-react";
 import {
   buildTicketsListQuery,
   formatModuleLabel,
   formatRequester,
   formatTicketNo,
+  getTicketErrorMessage,
   MODULE_FILTER_OPTIONS,
+  normalizeTicketListResponse,
+  normalizeTicketSummary,
   SCOPE_OPTIONS,
   STATUS_FILTER_OPTIONS,
   type TicketListItem,
@@ -27,6 +30,63 @@ import { TicketStatusBadge } from "./ticket-status-badge";
 import styles from "./agent-tickets.module.css";
 
 const PAGE_LIMIT = 20;
+const SSE_COALESCE_MS = 500;
+
+function compareByUpdatedDesc(a: TicketListItem, b: TicketListItem): number {
+  const ta = Date.parse(a.updated_at);
+  const tb = Date.parse(b.updated_at);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+    return tb - ta;
+  }
+  return b.updated_at.localeCompare(a.updated_at);
+}
+
+function mergePageItems(
+  prev: TicketListItem[],
+  incoming: TicketListItem[],
+  options: {
+    mode: "replace" | "append" | "refresh_first_page";
+    prevPage1Ids?: Set<string>;
+    nextCursor?: string | null;
+    statusFilter?: string;
+    moduleFilter?: string;
+  },
+): TicketListItem[] {
+  if (options.mode === "replace") {
+    return incoming;
+  }
+
+  const byId = new Map<string, TicketListItem>();
+  if (options.mode === "refresh_first_page") {
+    const incomingIds = new Set(incoming.map((item) => item.id));
+    if (options.nextCursor !== null) {
+      for (const row of prev) {
+        if (incomingIds.has(row.id)) continue;
+        if (options.prevPage1Ids && options.prevPage1Ids.has(row.id)) continue;
+        if (options.statusFilter && row.display_status !== options.statusFilter) continue;
+        if (options.moduleFilter && row.module !== options.moduleFilter) continue;
+        byId.set(row.id, row);
+      }
+    }
+    for (const row of incoming) {
+      byId.set(row.id, row);
+    }
+    return Array.from(byId.values()).sort(compareByUpdatedDesc);
+  }
+
+  for (const row of prev) {
+    byId.set(row.id, row);
+  }
+  for (const row of incoming) {
+    const existing = byId.get(row.id);
+    if (!existing) {
+      byId.set(row.id, row);
+    } else if (compareByUpdatedDesc(row, existing) < 0) {
+      byId.set(row.id, row);
+    }
+  }
+  return Array.from(byId.values()).sort(compareByUpdatedDesc);
+}
 
 export function AgentTicketsList() {
   const session = useContext(SessionContext);
@@ -43,13 +103,17 @@ export function AgentTicketsList() {
   const [error, setError] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
   const mountedRef = useRef(true);
-  const requestSeqRef = useRef(0);
+  const filterEpochRef = useRef(0);
+  const page1IdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedMoreRef = useRef(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadSummary = useCallback(async () => {
     try {
       const response = await apiGet<TicketSummary>("/business-query/tickets/summary");
       if (mountedRef.current) {
-        setSummary(response.data);
+        setSummary(normalizeTicketSummary(response.data));
       }
     } catch {
       return;
@@ -57,13 +121,19 @@ export function AgentTicketsList() {
   }, []);
 
   const loadList = useCallback(async (opts?: { silent?: boolean; cursor?: string | null; append?: boolean }) => {
-    const seq = opts?.append ? requestSeqRef.current : ++requestSeqRef.current;
-    if (opts?.append) {
+    const isAppend = Boolean(opts?.append);
+    const isSilentRefresh = Boolean(opts?.silent) && !isAppend;
+    const epoch = isAppend || isSilentRefresh ? filterEpochRef.current : ++filterEpochRef.current;
+
+    if (isAppend) {
       setLoadingMore(true);
-    } else if (!opts?.silent) {
+    } else if (!isSilentRefresh) {
+      hasLoadedMoreRef.current = false;
+      page1IdsRef.current = new Set();
       setLoading(true);
       setError("");
     }
+
     try {
       const qs = buildTicketsListQuery({
         scope,
@@ -74,45 +144,72 @@ export function AgentTicketsList() {
         limit: PAGE_LIMIT,
       });
       const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
-      if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      if (opts?.append) {
-        setItems((prev) => {
-          const seen = new Set(prev.map((row) => row.id));
-          const merged = [...prev];
-          for (const row of response.data.items) {
-            if (!seen.has(row.id)) {
-              merged.push(row);
-              seen.add(row.id);
-            }
-          }
-          return merged;
-        });
+      if (!mountedRef.current || epoch !== filterEpochRef.current) return;
+      const normalized = normalizeTicketListResponse(response.data);
+
+      if (isAppend) {
+        hasLoadedMoreRef.current = true;
+        setItems((prev) => mergePageItems(prev, normalized.items, { mode: "append" }));
+        setNextCursor(normalized.next_cursor);
+      } else if (isSilentRefresh) {
+        const prevPage1Ids = page1IdsRef.current;
+        page1IdsRef.current = new Set(normalized.items.map((row) => row.id));
+        setItems((prev) =>
+          mergePageItems(prev, normalized.items, {
+            mode: "refresh_first_page",
+            prevPage1Ids,
+            nextCursor: normalized.next_cursor,
+            statusFilter: statusFilter || undefined,
+            moduleFilter: moduleFilter || undefined,
+          }),
+        );
+        if (!hasLoadedMoreRef.current || normalized.next_cursor === null) {
+          setNextCursor(normalized.next_cursor);
+        }
       } else {
-        setItems(response.data.items);
+        page1IdsRef.current = new Set(normalized.items.map((row) => row.id));
+        setItems(normalized.items);
+        setNextCursor(normalized.next_cursor);
       }
-      setNextCursor(response.data.next_cursor);
       setError("");
     } catch (err) {
-      if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      if (!opts?.silent) {
-        const message = err instanceof Error && err.message ? err.message : "工单列表加载失败";
-        setError(message);
+      if (!mountedRef.current || epoch !== filterEpochRef.current) return;
+      if (!isSilentRefresh) {
+        setError(getTicketErrorMessage(err, "工单列表加载失败"));
       }
     } finally {
       if (mountedRef.current) {
-        if (opts?.append) {
+        if (isAppend) {
           setLoadingMore(false);
-        } else if (seq === requestSeqRef.current) {
+        } else if (!isSilentRefresh && epoch === filterEpochRef.current) {
           setLoading(false);
         }
       }
     }
   }, [scope, statusFilter, moduleFilter, searchQuery]);
 
+  const scheduleSilentRefresh = useCallback(() => {
+    if (typeof document !== "undefined" && document.hidden) {
+      return;
+    }
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      if (!mountedRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadList({ silent: true });
+      void loadSummary();
+    }, SSE_COALESCE_MS);
+  }, [loadList, loadSummary]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -136,18 +233,51 @@ export function AgentTicketsList() {
       },
       onEvent: () => {
         if (!mountedRef.current) return;
-        void loadList({ silent: true });
-        void loadSummary();
+        scheduleSilentRefresh();
       },
     });
     return () => {
       controller.abort();
+    };
+  }, [scheduleSilentRefresh]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden || !mountedRef.current) return;
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      void loadList({ silent: true });
+      void loadSummary();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [loadList, loadSummary]);
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
     setSearchQuery(searchInput.trim());
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % SCOPE_OPTIONS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + SCOPE_OPTIONS.length) % SCOPE_OPTIONS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = SCOPE_OPTIONS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextOption = SCOPE_OPTIONS[nextIndex];
+    setScope(nextOption.value);
+    tabRefs.current[nextIndex]?.focus();
   }
 
   return (
@@ -190,16 +320,21 @@ export function AgentTicketsList() {
 
       <div className={styles.toolbar}>
         <div className={styles.tabs} role="tablist" aria-label="工单范围">
-          {SCOPE_OPTIONS.map((option) => {
+          {SCOPE_OPTIONS.map((option, index) => {
             const active = scope === option.value;
             return (
               <button
                 key={option.value}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 className={`${styles.tab} ${active ? styles.tabActive : ""}`}
                 onClick={() => setScope(option.value)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
                 data-testid={`ticket-scope-${option.value}`}
               >
                 {option.label}
@@ -279,8 +414,8 @@ export function AgentTicketsList() {
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id} data-testid="ticket-row">
-                    <td className={styles.ticketNo}>{formatTicketNo(item.ticket_no)}</td>
-                    <td className="cell-ellipsis" title={item.title}>
+                    <td className={`${styles.ticketNo} ${styles.colNo}`}>{formatTicketNo(item.ticket_no)}</td>
+                    <td className={`cell-ellipsis ${styles.colTitle}`} title={item.title}>
                       <div className={styles.titleCell}>
                         <Link href={`/agent/tickets/${item.id}`} className={styles.rowLink}>
                           {item.title}
@@ -290,14 +425,14 @@ export function AgentTicketsList() {
                         )}
                       </div>
                     </td>
-                    <td>
+                    <td className={styles.colStatus}>
                       <TicketStatusBadge status={item.display_status} />
                     </td>
-                    <td className={styles.mutedText}>{formatModuleLabel(item.module)}</td>
-                    <td className={styles.mutedText}>
-                      {formatRequester(item.source, item.requester_id, session?.id)}
+                    <td className={`${styles.mutedText} ${styles.colMeta}`}>{formatModuleLabel(item.module)}</td>
+                    <td className={`${styles.mutedText} ${styles.colMeta}`}>
+                      {formatRequester(item.source, item.requester_id, session?.id, item.requester_name)}
                     </td>
-                    <td className={styles.mutedText}>{formatBeijingShort(item.updated_at)}</td>
+                    <td className={`${styles.mutedText} ${styles.colTime}`}>{formatBeijingShort(item.updated_at)}</td>
                   </tr>
                 ))}
               </tbody>

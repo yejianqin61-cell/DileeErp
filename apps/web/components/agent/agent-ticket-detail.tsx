@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, LoaderCircle, Paperclip, WifiOff } from "lucide-react";
 import {
-  createClientRequestId,
   formatAcceptanceText,
+  formatMessageAuthor,
   formatModuleLabel,
   formatPendingCommandLabel,
   formatRequester,
@@ -15,15 +15,18 @@ import {
   getTicketErrorMessage,
   hasPendingFeedbackCommand,
   isCommandTypePending,
+  isIdempotencyConflict,
   isPreviewExpired,
   MESSAGE_KIND_LABELS,
+  normalizeTicketDetail,
   PREVIEW_TIMEOUT_MS,
+  RequestIdTracker,
   type TicketCommandResult,
   type TicketDetail,
   type TicketRevertPreviewData,
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
-import { apiGet, apiPost } from "../../lib/api-client";
+import { apiRequest } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
 import { ErrorState, LoadingState } from "../feedback/states";
@@ -49,14 +52,20 @@ type PreviewState = {
 };
 
 const POLL_INTERVAL_MS = 1000;
+const SSE_COALESCE_MS = 500;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => {
+    const onAbort = () => {
       clearTimeout(timer);
       resolve();
-    }, { once: true });
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -76,18 +85,14 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [appendText, setAppendText] = useState("");
   const [appendError, setAppendError] = useState("");
   const [appendSubmitting, setAppendSubmitting] = useState(false);
-  const appendRequestIdRef = useRef<string | null>(null);
 
   const [acceptText, setAcceptText] = useState("");
   const [acceptError, setAcceptError] = useState("");
   const [acceptSubmitting, setAcceptSubmitting] = useState(false);
-  const acceptRequestIdRef = useRef<string | null>(null);
-  const lastAcceptVerdictRef = useRef<"ok" | "not_ok" | null>(null);
 
   const [actionError, setActionError] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
-  const actionRequestIdsRef = useRef<Record<string, string>>({});
 
   const [confirmKind, setConfirmKind] = useState<ConfirmKind>(null);
   const [revertPreview, setRevertPreview] = useState<PreviewState | null>(null);
@@ -96,41 +101,106 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [revertError, setRevertError] = useState("");
 
   const mountedRef = useRef(true);
+  const ticketIdRef = useRef(ticketId);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const requestIdTrackerRef = useRef(new RequestIdTracker());
+  const appendLockRef = useRef(false);
+  const acceptLockRef = useRef(false);
+  const actionLockRef = useRef(false);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  ticketIdRef.current = ticketId;
 
   const loadDetail = useCallback(async (opts?: { silent?: boolean }) => {
+    const targetTicketId = ticketId;
     if (!opts?.silent) {
+      loadAbortRef.current?.abort();
       setLoading(true);
       setError("");
     }
+    const controller = new AbortController();
+    if (!opts?.silent) {
+      loadAbortRef.current = controller;
+    }
     try {
-      const response = await apiGet<TicketDetail>(`/business-query/tickets/${encodeURIComponent(ticketId)}`);
-      if (!mountedRef.current) return;
-      setDetail(response.data);
+      const response = await apiRequest<TicketDetail>(
+        `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
+        { method: "GET", signal: controller.signal },
+      );
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
+      setDetail(normalizeTicketDetail(response.data));
       setError("");
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
       if (!opts?.silent) {
         setError(getTicketErrorMessage(err, "工单详情加载失败"));
       }
     } finally {
-      if (mountedRef.current && !opts?.silent) {
+      if (mountedRef.current && !opts?.silent && !controller.signal.aborted && ticketIdRef.current === targetTicketId) {
         setLoading(false);
       }
     }
   }, [ticketId]);
 
+  const scheduleSilentRefresh = useCallback(() => {
+    if (typeof document !== "undefined" && document.hidden) {
+      return;
+    }
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      if (!mountedRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadDetail({ silent: true });
+    }, SSE_COALESCE_MS);
+  }, [loadDetail]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadAbortRef.current?.abort();
       pollAbortRef.current?.abort();
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
+    loadAbortRef.current?.abort();
+    pollAbortRef.current?.abort();
+    if (refreshTimerRef.current !== null) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+    requestIdTrackerRef.current.clear();
+    appendLockRef.current = false;
+    acceptLockRef.current = false;
+    actionLockRef.current = false;
+
+    setDetail(null);
+    setLoading(true);
+    setError("");
+    setAppendText("");
+    setAppendError("");
+    setAppendSubmitting(false);
+    setAcceptText("");
+    setAcceptError("");
+    setAcceptSubmitting(false);
+    setActionError("");
+    setActionMessage("");
+    setSubmittingAction(null);
+    setConfirmKind(null);
+    setRevertPreview(null);
+    setRevertDialogOpen(false);
+    setRevertLoading(false);
+    setRevertError("");
+
     void loadDetail();
-  }, [loadDetail]);
+  }, [ticketId, loadDetail]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -144,140 +214,186 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       },
       onEvent: (event) => {
         if (!mountedRef.current) return;
-        if (event.ticket_id === ticketId) {
-          void loadDetail({ silent: true });
+        if (event.ticket_id === ticketIdRef.current) {
+          scheduleSilentRefresh();
         }
       },
     });
     return () => {
       controller.abort();
     };
-  }, [ticketId, loadDetail]);
+  }, [ticketId, scheduleSilentRefresh]);
 
-  function getOrCreateActionRequestId(key: string): string {
-    if (!actionRequestIdsRef.current[key]) {
-      actionRequestIdsRef.current[key] = createClientRequestId();
-    }
-    return actionRequestIdsRef.current[key];
-  }
-
-  function clearActionRequestId(key: string) {
-    delete actionRequestIdsRef.current[key];
-  }
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden || !mountedRef.current) return;
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      void loadDetail({ silent: true });
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [loadDetail]);
 
   async function handleAppendSubmit() {
+    if (appendLockRef.current) return;
     const body = appendText.trim();
     if (!body) {
       setAppendError("请填写补充说明");
       return;
     }
+    const targetTicketId = ticketId;
+    const payload = { body };
+    const requestId = requestIdTrackerRef.current.get("append", payload);
+    appendLockRef.current = true;
     setAppendSubmitting(true);
     setAppendError("");
-    if (!appendRequestIdRef.current) {
-      appendRequestIdRef.current = createClientRequestId();
-    }
     try {
-      await apiPost(`/business-query/tickets/${encodeURIComponent(ticketId)}/messages`, {
-        client_request_id: appendRequestIdRef.current,
-        body,
+      await apiRequest(`/business-query/tickets/${encodeURIComponent(targetTicketId)}/messages`, {
+        method: "POST",
+        body: JSON.stringify({
+          client_request_id: requestId,
+          ...payload,
+        }),
       });
-      if (!mountedRef.current) return;
-      appendRequestIdRef.current = null;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      requestIdTrackerRef.current.clear("append");
       setAppendText("");
       setActionMessage("补充说明已提交，正在处理中");
       await loadDetail({ silent: true });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      if (isIdempotencyConflict(err)) {
+        requestIdTrackerRef.current.rotate("append", payload);
+      }
       setAppendError(getTicketErrorMessage(err, "补充说明提交失败，请重试"));
     } finally {
-      if (mountedRef.current) setAppendSubmitting(false);
+      appendLockRef.current = false;
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setAppendSubmitting(false);
+      }
     }
   }
 
   async function handleAcceptance(verdict: "ok" | "not_ok") {
+    if (acceptLockRef.current) return;
     const body = acceptText.trim();
     if (verdict === "not_ok" && !body) {
       setAcceptError("请填写需要调整的地方");
       return;
     }
+    const targetTicketId = ticketId;
+    const payload = { verdict, ...(body ? { body } : {}) };
+    const requestId = requestIdTrackerRef.current.get("accept", payload);
+    acceptLockRef.current = true;
     setAcceptSubmitting(true);
     setAcceptError("");
-    if (!acceptRequestIdRef.current || lastAcceptVerdictRef.current !== verdict) {
-      acceptRequestIdRef.current = createClientRequestId();
-      lastAcceptVerdictRef.current = verdict;
-    }
     try {
-      await apiPost(`/business-query/tickets/${encodeURIComponent(ticketId)}/acceptance`, {
-        client_request_id: acceptRequestIdRef.current,
-        verdict,
-        ...(body ? { body } : {}),
+      await apiRequest(`/business-query/tickets/${encodeURIComponent(targetTicketId)}/acceptance`, {
+        method: "POST",
+        body: JSON.stringify({
+          client_request_id: requestId,
+          ...payload,
+        }),
       });
-      if (!mountedRef.current) return;
-      acceptRequestIdRef.current = null;
-      lastAcceptVerdictRef.current = null;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      requestIdTrackerRef.current.clear("accept");
       setAcceptText("");
       await loadDetail({ silent: true });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      if (isIdempotencyConflict(err)) {
+        requestIdTrackerRef.current.rotate("accept", payload);
+      }
       setAcceptError(getTicketErrorMessage(err, "验收提交失败，请重试"));
     } finally {
-      if (mountedRef.current) setAcceptSubmitting(false);
+      acceptLockRef.current = false;
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setAcceptSubmitting(false);
+      }
     }
   }
 
   async function handleSimpleAction(action: "cancel" | "kill" | "continue" | "retry" | "redeploy") {
+    if (actionLockRef.current) return;
+    const targetTicketId = ticketId;
+    const payload = { action };
+    const requestId = requestIdTrackerRef.current.get(action, payload);
+    actionLockRef.current = true;
     setSubmittingAction(action);
     setActionError("");
     setActionMessage("");
-    const requestId = getOrCreateActionRequestId(action);
     try {
-      await apiPost(`/business-query/tickets/${encodeURIComponent(ticketId)}/actions`, {
-        client_request_id: requestId,
-        action,
+      await apiRequest(`/business-query/tickets/${encodeURIComponent(targetTicketId)}/actions`, {
+        method: "POST",
+        body: JSON.stringify({
+          client_request_id: requestId,
+          ...payload,
+        }),
       });
-      if (!mountedRef.current) return;
-      clearActionRequestId(action);
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      requestIdTrackerRef.current.clear(action);
       setConfirmKind(null);
       setActionMessage("操作已提交，正在处理中");
       await loadDetail({ silent: true });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      if (isIdempotencyConflict(err)) {
+        requestIdTrackerRef.current.rotate(action, payload);
+      }
       setActionError(getTicketErrorMessage(err, "操作提交失败，请重试"));
       setConfirmKind(null);
     } finally {
-      if (mountedRef.current) setSubmittingAction(null);
+      actionLockRef.current = false;
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setSubmittingAction(null);
+      }
     }
   }
 
   async function handleStartRevertPreview() {
+    if (actionLockRef.current) return;
+    const targetTicketId = ticketId;
     pollAbortRef.current?.abort();
     const controller = new AbortController();
     pollAbortRef.current = controller;
 
+    const payload = { action: "revert_preview" };
+    const requestId = requestIdTrackerRef.current.get("revert_preview", payload);
+    actionLockRef.current = true;
     setRevertLoading(true);
     setRevertError("");
     setActionError("");
     setRevertPreview(null);
     setSubmittingAction("revert_preview");
-    const requestId = getOrCreateActionRequestId("revert_preview");
 
     try {
-      const response = await apiPost<{ command_id: string }>(
-        `/business-query/tickets/${encodeURIComponent(ticketId)}/actions`,
+      const response = await apiRequest<{ command_id: string }>(
+        `/business-query/tickets/${encodeURIComponent(targetTicketId)}/actions`,
         {
-          client_request_id: requestId,
-          action: "revert_preview",
+          method: "POST",
+          signal: controller.signal,
+          body: JSON.stringify({
+            client_request_id: requestId,
+            ...payload,
+          }),
         },
       );
-      clearActionRequestId("revert_preview");
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
+      requestIdTrackerRef.current.clear("revert_preview");
       const commandId = response.data.command_id;
       const startedAt = Date.now();
 
       while (!controller.signal.aborted) {
-        const cmdResp = await apiGet<TicketCommandResult>(
-          `/business-query/tickets/${encodeURIComponent(ticketId)}/commands/${encodeURIComponent(commandId)}`,
+        const cmdResp = await apiRequest<TicketCommandResult>(
+          `/business-query/tickets/${encodeURIComponent(targetTicketId)}/commands/${encodeURIComponent(commandId)}`,
+          { method: "GET", signal: controller.signal },
         );
-        if (!mountedRef.current || controller.signal.aborted) return;
+        if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
         const cmd = cmdResp.data;
         if (cmd.status === "accepted") {
           setRevertPreview({
@@ -289,7 +405,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
           return;
         }
         if (cmd.status === "rejected") {
-          setActionError(getRejectMessage(cmd.code, cmd.message));
+          setActionError(getRejectMessage(cmd.code));
           return;
         }
         if (Date.now() - startedAt >= PREVIEW_TIMEOUT_MS) {
@@ -299,10 +415,14 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         await sleep(POLL_INTERVAL_MS, controller.signal);
       }
     } catch (err) {
-      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
+      if (isIdempotencyConflict(err)) {
+        requestIdTrackerRef.current.rotate("revert_preview", payload);
+      }
       setActionError(getTicketErrorMessage(err, "获取撤销预览失败，请重试"));
     } finally {
-      if (mountedRef.current) {
+      actionLockRef.current = false;
+      if (mountedRef.current && !controller.signal.aborted && ticketIdRef.current === targetTicketId) {
         setRevertLoading(false);
         setSubmittingAction(null);
       }
@@ -310,32 +430,45 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   }
 
   async function handleConfirmRevert() {
-    if (!revertPreview) return;
+    if (actionLockRef.current || !revertPreview) return;
     if (isPreviewExpired(revertPreview.settledAt)) {
       setRevertError("撤销预览已过期，请重新预览");
       return;
     }
+    const targetTicketId = ticketId;
+    const payload = {
+      action: "revert_confirm",
+      preview_command_id: revertPreview.commandId,
+    };
+    const requestId = requestIdTrackerRef.current.get("revert_confirm", payload);
+    actionLockRef.current = true;
     setSubmittingAction("revert_confirm");
     setRevertError("");
-    const key = `revert_confirm:${revertPreview.commandId}`;
-    const requestId = getOrCreateActionRequestId(key);
     try {
-      await apiPost(`/business-query/tickets/${encodeURIComponent(ticketId)}/actions`, {
-        client_request_id: requestId,
-        action: "revert_confirm",
-        preview_command_id: revertPreview.commandId,
+      await apiRequest(`/business-query/tickets/${encodeURIComponent(targetTicketId)}/actions`, {
+        method: "POST",
+        body: JSON.stringify({
+          client_request_id: requestId,
+          ...payload,
+        }),
       });
-      if (!mountedRef.current) return;
-      clearActionRequestId(key);
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      requestIdTrackerRef.current.clear("revert_confirm");
       setRevertDialogOpen(false);
       setRevertPreview(null);
       setActionMessage("撤销单已创建，正在处理中");
       await loadDetail({ silent: true });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      if (isIdempotencyConflict(err)) {
+        requestIdTrackerRef.current.rotate("revert_confirm", payload);
+      }
       setRevertError(getTicketErrorMessage(err, "确认撤销失败，请重试"));
     } finally {
-      if (mountedRef.current) setSubmittingAction(null);
+      actionLockRef.current = false;
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setSubmittingAction(null);
+      }
     }
   }
 
@@ -365,6 +498,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const acceptanceText = formatAcceptanceText({
     acceptance_kind: detail.acceptance_kind,
     accepted_by: detail.accepted_by,
+    accepted_by_name: detail.accepted_by_name,
+    current_user_id: session?.id,
   });
   const snapshot = detail.exec_snapshot;
   const previewExpired = revertPreview ? isPreviewExpired(revertPreview.settledAt) : false;
@@ -410,7 +545,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         <p className={styles.nextStep}>{getNextStepText(detail.display_status, detail.reverted_by_ticket_no)}</p>
         <div className={styles.metaRow}>
           <span>模块：{formatModuleLabel(detail.module)}</span>
-          <span>提单人：{formatRequester(detail.source, detail.requester_id, session?.id)}</span>
+          <span>提单人：{formatRequester(detail.source, detail.requester_id, session?.id, detail.requester_name)}</span>
           <span>创建：{formatBeijingShort(detail.created_at)}</span>
           <span>更新：{formatBeijingShort(detail.updated_at)}</span>
         </div>
@@ -452,7 +587,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                   <li key={msg.id} className={styles.timelineItem}>
                     <div className={styles.timelineMeta}>
                       <span>{MESSAGE_KIND_LABELS[msg.kind] ?? "消息"}</span>
-                      <span>{msg.author_id ? formatRequester(detail.source, msg.author_id, session?.id) : "系统"}</span>
+                      <span>{formatMessageAuthor(detail.source, msg.author_id, msg.author_name, session?.id)}</span>
                       <span>{formatBeijingShort(msg.created_at)}</span>
                     </div>
                     <p className={styles.preText}>{msg.body}</p>

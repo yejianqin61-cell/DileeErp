@@ -502,9 +502,113 @@
 @media (max-width: 720px) {
   .page {
     padding: 12px;
+    overflow-x: hidden;
+  }
+
+  .toolbar {
+    align-items: stretch;
+  }
+
+  .tabs {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .tab {
+    flex: 1 1 0;
+    text-align: center;
+    padding: 6px 8px;
+  }
+
+  .filters {
+    width: 100%;
+  }
+
+  .filterSelect {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
+  .searchForm {
+    width: 100%;
   }
 
   .searchInput {
-    width: 150px;
+    flex: 1 1 auto;
+    width: 0;
+    min-width: 0;
+  }
+
+  .tableWrap {
+    border: 0;
+    background: transparent;
+    overflow-x: visible;
+  }
+
+  .table,
+  .table tbody {
+    display: block;
+    width: 100%;
+    table-layout: auto;
+  }
+
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 8px;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 12px;
+    margin-bottom: 10px;
+  }
+
+  .table tr:last-child {
+    margin-bottom: 0;
+  }
+
+  .table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .table .colNo {
+    grid-column: 1 / 2;
+    grid-row: 1;
+  }
+
+  .table .colStatus {
+    grid-column: 3 / 4;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .table .colTitle {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .table .colMeta {
+    grid-row: 3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .table .colTime {
+    grid-column: 3 / 4;
+    grid-row: 3;
+    justify-self: end;
+    white-space: nowrap;
   }
 }

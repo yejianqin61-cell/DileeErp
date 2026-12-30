@@ -6,13 +6,48 @@ export type FollowTicketsStreamOptions = {
   onOpen?: () => void;
   onRetry?: () => void;
   retryDelayMs?: number;
+  maxRetryDelayMs?: number;
+  random?: () => number;
 };
 
+const DEFAULT_BASE_RETRY_DELAY_MS = 1000;
+const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function computeRetryDelay(
+  attempt: number,
+  baseDelayMs: number,
+  maxDelayMs: number,
+  random: () => number,
+): number {
+  const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+  const jitter = Math.floor(random() * Math.min(1000, exp * 0.25));
+  return Math.min(maxDelayMs, exp + jitter);
+}
+
 export async function followTicketsStream(options: FollowTicketsStreamOptions): Promise<void> {
-  const retryDelayMs = options.retryDelayMs ?? 2000;
+  const baseDelayMs = options.retryDelayMs ?? DEFAULT_BASE_RETRY_DELAY_MS;
+  const maxDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  const random = options.random ?? Math.random;
   let lastEventId = "";
+  let attempt = 0;
 
   while (!options.signal.aborted) {
+    let nextDelayOverride: number | null = null;
     try {
       const response = await fetch("/api/v1/business-query/tickets/events", {
         credentials: "include",
@@ -25,6 +60,10 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
       });
       if (response.status === 401 || response.status === 403) {
         return;
+      }
+      if (response.status === 404) {
+        nextDelayOverride = maxDelayMs + Math.floor(random() * Math.min(1000, maxDelayMs * 0.1));
+        throw new Error("SSE_HTTP_404");
       }
       if (!response.ok || !response.body) {
         throw new Error(`SSE_HTTP_${response.status}`);
@@ -55,6 +94,7 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
               const payload = JSON.parse(line.slice(5).trim()) as Partial<TicketSseEvent>;
               if (frameId) lastEventId = frameId;
               if (typeof payload.ticket_id === "string" && typeof payload.display_status === "string") {
+                attempt = 0;
                 options.onEvent({
                   ticket_id: payload.ticket_id,
                   ticket_no: typeof payload.ticket_no === "string" ? payload.ticket_no : null,
@@ -73,13 +113,9 @@ export async function followTicketsStream(options: FollowTicketsStreamOptions): 
       if (options.signal.aborted) return;
     }
 
+    const delayMs = nextDelayOverride ?? computeRetryDelay(attempt, baseDelayMs, maxDelayMs, random);
+    attempt += 1;
     options.onRetry?.();
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, retryDelayMs);
-      options.signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        resolve(undefined);
-      }, { once: true });
-    });
+    await sleepWithAbort(delayMs, options.signal);
   }
 }
