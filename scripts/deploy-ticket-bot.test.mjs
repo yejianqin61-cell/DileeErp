@@ -859,3 +859,137 @@ exec "${realTar}" "$@"
     assert.match(readFileSync(logFile, "utf8"), /ERROR/);
   });
 });
+
+test("对抗: 同秒并发 5 个备份进程全部成功且生成 5 个不同文件", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeDate = join(fakeBin, "date");
+    writeFileSync(
+      fakeDate,
+      `#!/usr/bin/env bash
+if [ "\${1:-}" = "+%Y%m%d-%H%M%S" ]; then
+  echo "20261230-120000"
+else
+  exec /bin/date "$@"
+fi
+`,
+      "utf8",
+    );
+    chmodSync(fakeDate, 0o755);
+
+    const runner = join(tmp, "run-conc.mjs");
+    writeFileSync(
+      runner,
+      `import { spawn } from "node:child_process";
+const script = process.argv[2];
+const src = process.argv[3];
+const dest = process.argv[4];
+const results = await Promise.all(
+  Array.from({ length: 5 }, () =>
+    new Promise((resolve) => {
+      const p = spawn("bash", [script, "--source", src, "--dest", dest], { stdio: "ignore" });
+      p.on("close", (code) => resolve(code));
+    })
+  )
+);
+if (results.some((c) => c !== 0)) {
+  console.error("codes:", results);
+  process.exit(1);
+}
+`,
+      "utf8",
+    );
+
+    const res = spawnSync(process.execPath, [runner, backupScript, src, backups], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, TICKET_BACKUP_LOG: logFile },
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.deepEqual(readdirSync(backups).sort(), [
+      "tickets-20261230-120000-1.tar.gz",
+      "tickets-20261230-120000-2.tar.gz",
+      "tickets-20261230-120000-3.tar.gz",
+      "tickets-20261230-120000-4.tar.gz",
+      "tickets-20261230-120000.tar.gz",
+    ]);
+  });
+});
+
+test("对抗: 空源目录可正常备份与恢复", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "empty-tickets");
+    const backups = join(tmp, "backups");
+    const dest = join(tmp, "restored");
+    mkdirSync(src, { recursive: true });
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      TICKET_BACKUP_LOG: join(tmp, "backup.log"),
+    });
+    assert.equal(b.status, 0, b.stderr || b.stdout);
+    const archivePath = join(backups, readdirSync(backups).find((f) => f.endsWith(".tar.gz")));
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.equal(existsSync(dest), true);
+    assert.deepEqual(readdirSync(dest), []);
+    assert.equal(statSync(dest).mode & 0o777, 0o700);
+  });
+});
+
+test("对抗: 恢复拒绝 ./../ 形式的路径遍历条目", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "rd-src");
+    const dest = join(tmp, "rd-dest");
+    mkdirSync(join(src, "a"), { recursive: true });
+    writeFileSync(join(src, "evil.txt"), "x", "utf8");
+    const archivePath = join(tmp, "rd.tar.gz");
+    const c = spawnSync("tar", ["-P", "-czf", archivePath, "-C", join(src, "a"), "./../evil.txt"], {
+      encoding: "utf8",
+    });
+    assert.equal(c.status, 0, c.stderr);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
+    assert.notEqual(r.status, 0);
+    assert.equal(existsSync(dest), false);
+  });
+});
+
+test("对抗: 打包后复核在压缩包完好但文件内容与 MANIFEST 不一致时失败", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    const logFile = join(tmp, "backup.log");
+    seedTickets(src);
+    mkdirSync(fakeBin, { recursive: true });
+
+    const realTar = spawnSync("which", ["tar"], { encoding: "utf8" }).stdout.trim();
+    const fakeTar = join(fakeBin, "tar");
+    writeFileSync(
+      fakeTar,
+      `#!/usr/bin/env bash
+if [ "\${1:-}" = "-xzf" ]; then
+  "${realTar}" "$@"
+  echo '{"id":"tk_1","no":"T-0001","text":"tampered"}' > "$4/data/tk_1.json"
+  exit 0
+fi
+exec "${realTar}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeTar, 0o755);
+
+    const b = runBash(backupScript, ["--source", src, "--dest", backups], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.notEqual(b.status, 0);
+    assert.deepEqual(readdirSync(backups), []);
+    assert.match(readFileSync(logFile, "utf8"), /ERROR/);
+  });
+});
