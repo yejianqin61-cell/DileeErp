@@ -154,40 +154,38 @@ test('submit crash after create, setConsumedTurns, or bindCard recovers on repla
   }
 })
 
-test('append crash after setConsumedTurns, appendTurn, or setState recovers on replay', async () => {
-  for (const method of ['setConsumedTurns', 'appendTurn', 'setState'] as const) {
-    const ctx = setup({ autoDeploy: false })
-    try {
-      const created = ctx.store.create({
-        messageId: 'web:init',
-        chatId: `web:web-a-${method}`,
-        text: 'initial',
-        at: FIXED.toISOString(),
-        state: 'gated',
-        webTicketId: `web-a-${method}`,
-      })
-      makeFailOnceAfterWrite(ctx.store, method)
-      const cmd = {
-        commandId: `cmd-a-${method}`,
-        type: 'append' as const,
-        ticketId: `web-a-${method}`,
-        ticketNo: created.no,
-        payload: { text: 'more work' },
-      }
-      const first = await ctx.coordinator.executeCommand(cmd)
-      assert.equal(first.status, 'rejected')
-      assert.equal(first.code, 'INTERNAL_ERROR')
-
-      const second = await ctx.coordinator.executeCommand(cmd)
-      await ctx.coordinator.drain()
-      assert.equal(second.status, 'accepted')
-      const ticket = ctx.store.get(created.id)
-      assert.equal(ticket?.state, 'gated')
-      assert.equal(ticket?.turns.length, 2)
-      assert.equal(ctx.getRuns(), 1)
-    } finally {
-      ctx.cleanup()
+test('append crash after applyUpdate recovers on replay', async () => {
+  const ctx = setup({ autoDeploy: false })
+  try {
+    const created = ctx.store.create({
+      messageId: 'web:init',
+      chatId: 'web:web-a-applyUpdate',
+      text: 'initial',
+      at: FIXED.toISOString(),
+      state: 'gated',
+      webTicketId: 'web-a-applyUpdate',
+    })
+    makeFailOnceAfterWrite(ctx.store, 'applyUpdate')
+    const cmd = {
+      commandId: 'cmd-a-applyUpdate',
+      type: 'append' as const,
+      ticketId: 'web-a-applyUpdate',
+      ticketNo: created.no,
+      payload: { text: 'more work' },
     }
+    const first = await ctx.coordinator.executeCommand(cmd)
+    assert.equal(first.status, 'rejected')
+    assert.equal(first.code, 'INTERNAL_ERROR')
+
+    const second = await ctx.coordinator.executeCommand(cmd)
+    await ctx.coordinator.drain()
+    assert.equal(second.status, 'accepted')
+    const ticket = ctx.store.get(created.id)
+    assert.equal(ticket?.state, 'gated')
+    assert.equal(ticket?.turns.length, 2)
+    assert.equal(ctx.getRuns(), 1)
+  } finally {
+    ctx.cleanup()
   }
 })
 
@@ -253,7 +251,7 @@ test('revert_confirm crash after create, setConsumedTurns, or bindCard recovers 
   }
 })
 
-test('redeploy crash after setState recovers on replay', async () => {
+test('redeploy crash after applyUpdate recovers on replay', async () => {
   const ctx = setup({ autoDeploy: false })
   try {
     const ticket = ctx.store.create({
@@ -272,7 +270,7 @@ test('redeploy crash after setState recovers on replay', async () => {
       warning: null,
       at: FIXED.toISOString(),
     }, FIXED.toISOString())
-    makeFailOnceAfterWrite(ctx.store, 'setState')
+    makeFailOnceAfterWrite(ctx.store, 'applyUpdate')
     const cmd = {
       commandId: 'cmd-rd',
       type: 'redeploy' as const,

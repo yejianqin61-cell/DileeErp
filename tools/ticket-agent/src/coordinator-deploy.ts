@@ -10,7 +10,7 @@ import {
 
 export type DeployTrigger =
   | { kind: 'command'; messageId: string }
-  | { kind: 'auto'; chatId: string; ticketNo: string; messageId: string | null }
+  | { kind: 'auto'; chatId: string; ticketNo: string; messageId: string | null; ticketId?: string }
 
 export interface DeployBatchDeps {
   readonly store: TicketStore

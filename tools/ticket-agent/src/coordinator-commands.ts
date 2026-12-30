@@ -6,7 +6,7 @@ import type { IncomingMessage } from './feishu-event.ts'
 import type { FeishuTransport } from './feishu-transport.ts'
 import type { GitWorkspace } from './git-workspace.ts'
 import type { DeployConfig } from './deploy.ts'
-import type { StoredTicket, TicketAttachmentRef, TicketStore } from './ticket-store.ts'
+import type { AppliedCommand, StoredTicket, TicketAttachmentRef, TicketStore } from './ticket-store.ts'
 
 export type WorkerCommandType =
   | 'submit'
@@ -55,8 +55,10 @@ export interface CommandDeps {
   readonly log: (line: string) => void
   readonly pendingAhead: () => number
   readonly enqueue: (ticket: StoredTicket) => void
+  readonly isQueuedOrActive: (ticketId: string) => boolean
   readonly markRerun: (ticketId: string) => void
   readonly enqueueDeploy: (ticket: StoredTicket) => void
+  readonly isDeployQueuedOrActive: (ticketId: string) => boolean
   readonly activeRun: () => ActiveRun | null
   readonly watchdogDeps: () => WatchdogDeps
   readonly reply: (messageId: string, text: string) => Promise<void>
@@ -88,6 +90,33 @@ function parseAttachments(raw: unknown): TicketAttachmentRef[] {
     }
   }
   return result
+}
+
+function findAppliedCommand(ticket: StoredTicket, commandId: string): CommandOutcome | null {
+  const entry = ticket.appliedCommands?.find((item) => item.commandId === commandId)
+  return entry ? (entry.outcome as CommandOutcome) : null
+}
+
+function recordApplied(command: WorkerCommand, outcome: CommandOutcome, at: string): AppliedCommand {
+  return {
+    commandId: command.commandId,
+    type: command.type,
+    outcome,
+    at,
+  }
+}
+
+function rejectAndRecord(
+  store: TicketStore,
+  target: StoredTicket,
+  command: WorkerCommand,
+  code: CommandRejectCode,
+  message: string,
+  at: string,
+): CommandOutcome {
+  const outcome = reject(code, message, target.no)
+  store.applyUpdate(target.id, { appliedCommand: recordApplied(command, outcome, at) }, at)
+  return outcome
 }
 
 function findTicketByMessageId(store: TicketStore, messageId: string): StoredTicket | null {
@@ -182,6 +211,8 @@ export async function executeWorkerCommand(
     if (ticket.state === 'received') {
       ticket = deps.store.setState(ticket.id, 'queued', at)
       deps.enqueue(ticket)
+    } else if (ticket.state === 'queued' && !deps.isQueuedOrActive(ticket.id)) {
+      deps.enqueue(ticket)
     }
     return {
       status: 'accepted',
@@ -199,41 +230,75 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      if (applied.status === 'accepted') {
+        const existingIndex = target.turns.findIndex((turn) => turn.messageId === messageId)
+        if (
+          existingIndex !== -1 &&
+          existingIndex >= inferConsumedTurns(target) &&
+          target.state === 'queued' &&
+          !deps.isQueuedOrActive(target.id)
+        ) {
+          deps.enqueue(target)
+        }
+      }
+      return applied
+    }
     if (target.revertOf !== undefined) {
-      return reject('INVALID_STATE', `${target.no} 是撤销单，不接追加需求`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'INVALID_STATE',
+        `${target.no} 是撤销单，不接追加需求`,
+        at,
+      )
     }
     const existingIndex = target.turns.findIndex((turn) => turn.messageId === messageId)
     if (existingIndex !== -1) {
-      let current = deps.store.get(target.id) ?? target
-      if (
-        existingIndex >= inferConsumedTurns(current) &&
-        current.state !== 'building' &&
-        current.state !== 'deploying'
-      ) {
-        if (current.state !== 'queued') {
-          current = deps.store.setState(current.id, 'queued', at)
-        }
+      const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+      const needsQueue =
+        existingIndex >= inferConsumedTurns(target) &&
+        target.state !== 'building' &&
+        target.state !== 'deploying'
+      const current = deps.store.applyUpdate(
+        target.id,
+        {
+          ...(needsQueue && target.state !== 'queued' ? { state: 'queued', deploy: null } : {}),
+          appliedCommand: recordApplied(command, outcome, at),
+        },
+        at,
+      )
+      if (needsQueue && !deps.isQueuedOrActive(current.id)) {
         deps.enqueue(current)
       }
-      return { status: 'accepted', ticketNo: current.no, data: {} }
+      return outcome
     }
 
-    if (target.consumedTurns === undefined) {
-      deps.store.setConsumedTurns(target.id, inferConsumedBeforeAppend(target), at)
-    }
     const attachments = parseAttachments(command.payload.attachments)
-    let updated = deps.store.appendTurn(target.id, {
-      messageId,
-      text: rawText,
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    const isBusy = target.state === 'building' || target.state === 'deploying'
+    const updated = deps.store.applyUpdate(
+      target.id,
+      {
+        ...(target.consumedTurns === undefined
+          ? { consumedTurns: inferConsumedBeforeAppend(target) }
+          : {}),
+        appendTurn: {
+          messageId,
+          text: rawText,
+          at,
+          ...(attachments.length > 0 ? { attachments } : {}),
+        },
+        ...(isBusy ? {} : { state: 'queued', deploy: null }),
+        appliedCommand: recordApplied(command, outcome, at),
+      },
       at,
-      ...(attachments.length > 0 ? { attachments } : {}),
-    })
-    if (updated.state !== 'building' && updated.state !== 'deploying') {
-      updated = deps.store.setState(updated.id, 'queued', at)
-    }
+    )
     await deps.reply(updated.chatId, `已收到 ${updated.no} 的追加需求，排队中。`)
     deps.enqueue(updated)
-    return { status: 'accepted', ticketNo: updated.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'cancel') {
@@ -241,19 +306,31 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
-    if (target.state === 'failed' && target.result?.summary === CANCELLED_SUMMARY) {
-      return { status: 'accepted', ticketNo: target.no, data: {} }
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      return applied
     }
     if (!CANCELABLE_STATES.has(target.state)) {
-      return reject('INVALID_STATE', `${target.no} 当前状态为 ${target.state}，不能取消`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'INVALID_STATE',
+        `${target.no} 当前状态为 ${target.state}，不能取消`,
+        at,
+      )
     }
-    deps.store.setResult(
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    deps.store.applyUpdate(
       target.id,
-      { outcome: 'failed', summary: CANCELLED_SUMMARY, durationMs: 0, at },
+      {
+        result: { outcome: 'failed', summary: CANCELLED_SUMMARY, durationMs: 0, at },
+        state: 'failed',
+        appliedCommand: recordApplied(command, outcome, at),
+      },
       at,
     )
-    deps.store.setState(target.id, 'failed', at)
-    return { status: 'accepted', ticketNo: target.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'kill') {
@@ -261,12 +338,25 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      return applied
+    }
     const active = deps.activeRun()
     if (active === null || active.ticketNo !== target.no) {
-      return reject('NOT_ACTIVE', `${target.no} 不是当前正在执行的工单`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'NOT_ACTIVE',
+        `${target.no} 不是当前正在执行的工单`,
+        at,
+      )
     }
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    deps.store.applyUpdate(target.id, { appliedCommand: recordApplied(command, outcome, at) }, at)
     handleKillRun(active, target.no, webMessage(command), deps.watchdogDeps())
-    return { status: 'accepted', ticketNo: target.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'continue') {
@@ -274,18 +364,38 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      return applied
+    }
     const active = deps.activeRun()
     if (active === null || active.ticketNo !== target.no) {
-      return reject('NOT_ACTIVE', `${target.no} 不是当前正在执行的工单`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'NOT_ACTIVE',
+        `${target.no} 不是当前正在执行的工单`,
+        at,
+      )
     }
     const hasPendingWatch =
       active.askedAtMs !== null ||
       (target.watch !== undefined && target.watch !== null && target.watch.decided === null)
     if (!hasPendingWatch) {
-      return reject('INVALID_STATE', `${target.no} 当前没有疑似卡住的询问`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'INVALID_STATE',
+        `${target.no} 当前没有疑似卡住的询问`,
+        at,
+      )
     }
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    deps.store.applyUpdate(target.id, { appliedCommand: recordApplied(command, outcome, at) }, at)
     handleContinueRun(active, target.no, webMessage(command), deps.watchdogDeps())
-    return { status: 'accepted', ticketNo: target.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'retry') {
@@ -293,13 +403,41 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
-    if (!RETRYABLE_STATES.has(target.state)) {
-      return reject('INVALID_STATE', `${target.no} 当前状态为 ${target.state}，不能重试`, target.no)
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      if (
+        applied.status === 'accepted' &&
+        target.state === 'queued' &&
+        !deps.isQueuedOrActive(target.id)
+      ) {
+        deps.markRerun(target.id)
+        deps.enqueue(target)
+      }
+      return applied
     }
-    deps.markRerun(target.id)
-    const queued = deps.store.setState(target.id, 'queued', at)
+    if (!RETRYABLE_STATES.has(target.state)) {
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'INVALID_STATE',
+        `${target.no} 当前状态为 ${target.state}，不能重试`,
+        at,
+      )
+    }
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    const queued = deps.store.applyUpdate(
+      target.id,
+      {
+        state: 'queued',
+        deploy: null,
+        appliedCommand: recordApplied(command, outcome, at),
+      },
+      at,
+    )
+    deps.markRerun(queued.id)
     deps.enqueue(queued)
-    return { status: 'accepted', ticketNo: target.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'redeploy') {
@@ -307,19 +445,46 @@ export async function executeWorkerCommand(
     if (target === null) {
       return reject('TICKET_NOT_FOUND', `ticket not found: ${command.ticketNo ?? command.ticketId}`)
     }
+    const applied = findAppliedCommand(target, command.commandId)
+    if (applied !== null) {
+      if (
+        applied.status === 'accepted' &&
+        target.state === 'gated' &&
+        target.deploy == null &&
+        !deps.isDeployQueuedOrActive(target.id)
+      ) {
+        deps.enqueueDeploy(target)
+      }
+      return applied
+    }
     if (deps.deployConfig === null) {
-      return reject('INVALID_STATE', '部署能力未配置', target.no)
+      return rejectAndRecord(deps.store, target, command, 'INVALID_STATE', '部署能力未配置', at)
     }
     const canRedeploy =
       target.state === 'rolled_back' ||
       (target.state === 'gated' && target.deploy?.ok !== true)
     if (!canRedeploy) {
-      return reject('INVALID_STATE', `${target.no} 当前状态为 ${target.state}，不能重新部署`, target.no)
+      return rejectAndRecord(
+        deps.store,
+        target,
+        command,
+        'INVALID_STATE',
+        `${target.no} 当前状态为 ${target.state}，不能重新部署`,
+        at,
+      )
     }
-    const ready =
-      target.state === 'rolled_back' ? deps.store.setState(target.id, 'gated', at) : target
+    const outcome: CommandOutcome = { status: 'accepted', ticketNo: target.no, data: {} }
+    const ready = deps.store.applyUpdate(
+      target.id,
+      {
+        state: 'gated',
+        deploy: null,
+        appliedCommand: recordApplied(command, outcome, at),
+      },
+      at,
+    )
     deps.enqueueDeploy(ready)
-    return { status: 'accepted', ticketNo: ready.no, data: {} }
+    return outcome
   }
 
   if (command.type === 'revert_preview') {
@@ -384,6 +549,8 @@ export async function executeWorkerCommand(
       }
       if (existing.state === 'received') {
         existing = deps.store.setState(existing.id, 'queued', at)
+        deps.enqueue(existing)
+      } else if (existing.state === 'queued' && !deps.isQueuedOrActive(existing.id)) {
         deps.enqueue(existing)
       }
       return {

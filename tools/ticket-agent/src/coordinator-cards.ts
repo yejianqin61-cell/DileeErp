@@ -268,7 +268,7 @@ export function enqueueCardTask(
   return chain
     .then(async () => {
       const ticket = deps.store.get(ticketId)
-      if (ticket === null || ticket.cardMessageId === null) return
+      if (ticket === null || ticket.chatId.startsWith('web:') || ticket.cardMessageId === null) return
       try {
         await deps.transport.updateCard(ticket.cardMessageId, build(ticket))
       } catch (error) {
@@ -302,6 +302,7 @@ export async function deliverResultCard(
     ...(workspaceNote.length === 0 ? {} : { workspaceNote }),
   })
   try {
+    if (ticket.chatId.startsWith('web:')) return
     if (ticket.cardMessageId !== null) {
       await deps.transport.updateCard(ticket.cardMessageId, card)
     } else {

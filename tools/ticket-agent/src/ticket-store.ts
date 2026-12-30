@@ -32,6 +32,30 @@ export interface TicketDeploy {
   at: string
 }
 
+export interface AppliedCommand {
+  readonly commandId: string
+  readonly type: string
+  readonly outcome: {
+    readonly status: 'accepted' | 'rejected'
+    readonly ticketNo?: string
+    readonly code?: string
+    readonly message?: string
+    readonly data?: Record<string, unknown>
+  }
+  readonly at: string
+}
+
+const MAX_APPLIED_COMMANDS = 50
+
+function appendAppliedCommand(
+  existing: readonly AppliedCommand[] | undefined,
+  record: AppliedCommand,
+): AppliedCommand[] {
+  const list = Array.isArray(existing) ? existing : []
+  const filtered = list.filter((item) => item.commandId !== record.commandId)
+  return [...filtered, record].slice(-MAX_APPLIED_COMMANDS)
+}
+
 export interface StoredTicket {
   /** 内部 uuid，文件名用。 */
   readonly id: string
@@ -94,6 +118,7 @@ export interface StoredTicket {
   revertedBy?: string
   /** 已成功送入 DSH 执行并消费的 turns 游标（防止并发多轮追加丢中间轮次或空跑重复轮次）。 */
   consumedTurns?: number
+  appliedCommands?: AppliedCommand[]
   readonly createdAt: string
   updatedAt: string
 }
@@ -461,6 +486,59 @@ export class TicketStore {
     const ticket = this.get(id)
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, resume, updatedAt: at }
+    return this.save(next)
+  }
+
+  applyUpdate(
+    id: string,
+    patch: {
+      state?: string
+      result?: TicketResult
+      deploy?: TicketDeploy | null
+      consumedTurns?: number
+      appendTurn?: {
+        messageId: string
+        text: string
+        at: string
+        hint?: RequestHint | null
+        brief?: string | null
+        attachments?: TicketAttachmentRef[]
+      }
+      appliedCommand?: AppliedCommand
+    },
+    at: string,
+  ): StoredTicket {
+    const ticket = this.get(id)
+    if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
+    const next: StoredTicket = {
+      ...ticket,
+      ...(patch.state === undefined ? {} : { state: patch.state }),
+      ...(patch.result === undefined ? {} : { result: patch.result }),
+      ...(patch.deploy === undefined ? {} : { deploy: patch.deploy }),
+      ...(patch.consumedTurns === undefined ? {} : { consumedTurns: patch.consumedTurns }),
+      ...(patch.appendTurn === undefined
+        ? {}
+        : {
+            turns: [
+              ...ticket.turns,
+              {
+                messageId: patch.appendTurn.messageId,
+                text: patch.appendTurn.text,
+                at: patch.appendTurn.at,
+                kind: 'append',
+                hint: patch.appendTurn.hint ?? null,
+                ...(patch.appendTurn.brief === undefined ? {} : { brief: patch.appendTurn.brief }),
+                ...(patch.appendTurn.attachments === undefined
+                  ? {}
+                  : { attachments: patch.appendTurn.attachments }),
+              },
+            ],
+          }),
+      ...(patch.appliedCommand === undefined
+        ? {}
+        : { appliedCommands: appendAppliedCommand(ticket.appliedCommands, patch.appliedCommand) }),
+      updatedAt: at,
+    }
     return this.save(next)
   }
 }
