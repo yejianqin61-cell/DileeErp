@@ -15,9 +15,12 @@ import {
   sanitizeFromPath,
   saveTicketDraft,
 } from "../../lib/agent-tickets";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { apiPost } from "../../lib/api-client";
 import { SessionContext } from "../../lib/session-context";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
+import { cn } from "../../lib/utils";
 import { ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -36,6 +39,7 @@ export function AgentTicketNewForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useContext(SessionContext);
+  const { theme } = useContext(AgentSettingsContext);
   const ticketSummaryCtx = useTicketSummary();
   const userId = session?.id ?? null;
   const fromParam = sanitizeFromPath(searchParams.get("from"));
@@ -277,7 +281,10 @@ export function AgentTicketNewForm() {
                 >
                   <SelectValue placeholder="不指定" />
                 </SelectTrigger>
-                <SelectContent className={listStyles.selectContent}>
+                <SelectContent
+                  className={cn(themeStyles.root, listStyles.selectContent)}
+                  data-agent-theme={theme}
+                >
                   <SelectItem value={MODULE_NONE}>不指定</SelectItem>
                   {MODULE_FILTER_OPTIONS.map((option) => (
                     <SelectItem key={option.value} value={option.value}>

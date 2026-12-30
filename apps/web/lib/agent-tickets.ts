@@ -582,9 +582,19 @@ export function getNextStepText(
         ? "工单已完成。如发现问题，可查看是否支持撤销。"
         : "工单已完成。";
     case "failed":
-      return canRetry || canAppend || canRedeploy
-        ? "本次执行未成功，可查看说明后选择重试或补充信息。"
-        : "本次执行未成功，等待后续处理。";
+      if (canRetry && canAppend) {
+        return "本次执行未成功，可查看说明后选择重试或补充说明。";
+      }
+      if (canRetry) {
+        return "本次执行未成功，可查看说明后选择重试。";
+      }
+      if (canAppend) {
+        return "本次执行未成功，可查看说明后补充说明。";
+      }
+      if (canRedeploy) {
+        return "本次执行未成功，可查看说明后选择重新上线。";
+      }
+      return "本次执行未成功，等待后续处理。";
     case "cancelled":
       return "工单已取消，不再继续处理。";
     default:

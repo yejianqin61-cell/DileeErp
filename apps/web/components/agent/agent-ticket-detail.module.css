@@ -70,7 +70,7 @@
 .bannerWarning {
   border-color: var(--agent-warning-border, #e6c68a);
   background: var(--agent-warning-bg, #fdf8ee);
-  color: var(--agent-pending, #a56500);
+  color: var(--agent-warning-text, #8f5600);
 }
 
 .bannerInfo {
@@ -160,7 +160,7 @@
   border-radius: 999px;
   border: 1px solid var(--agent-warning-border, #e6c68a);
   background: var(--agent-warning-bg, #fdf8ee);
-  color: var(--agent-pending, #a56500);
+  color: var(--agent-warning-text, #8f5600);
   font-size: 12px;
   font-weight: 500;
 }
@@ -300,16 +300,33 @@
   position: sticky;
   top: 18px;
   max-height: calc(100dvh - 36px);
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
+.sideColScroll {
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 12px;
+}
+
+.sideColFade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--agent-bg, #ffffff));
+}
+
 .actionBox {
   border: 1px solid var(--agent-border, #e0e4e9);
   border-radius: 16px;
-  padding: 20px;
+  padding: 16px;
   background: var(--agent-bg, #ffffff);
   display: flex;
   flex-direction: column;
@@ -475,7 +492,7 @@
 }
 
 .kv {
-  padding: 20px 4px 0;
+  padding: 14px 4px 0;
   font-size: 13.5px;
   display: flex;
   flex-direction: column;
@@ -487,7 +504,7 @@
   justify-content: space-between;
   align-items: baseline;
   gap: 12px;
-  padding: 5px 0;
+  padding: 4px 0;
 }
 
 .kvKey {
@@ -511,11 +528,11 @@
 
 .moreWrap {
   border-top: 1px solid var(--agent-sidebar-border, #e8ebee);
-  margin: 16px 4px 0;
-  padding-top: 12px;
+  margin: 12px 4px 0;
+  padding-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .moreRow {
@@ -788,12 +805,42 @@
   outline-offset: 1px;
 }
 
+.editAlertStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editErrorBanner {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.editErrorText {
+  margin: 0;
+  font-size: 13px;
+  color: inherit;
+}
+
+.editConflictBanner {
+  align-items: flex-start;
+  background: var(--agent-sidebar-bg, #f5f6f8);
+  border-color: var(--agent-warning-border, #e6c68a);
+  color: var(--agent-text-secondary, #3b4659);
+}
+
 .editConflictBox {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   font-size: 13px;
   line-height: 1.5;
+}
+
+.editConflictBox p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .buttonRow {
@@ -847,6 +894,16 @@
     max-height: none;
     overflow-y: visible;
     order: -1;
+  }
+
+  .sideColScroll {
+    max-height: none;
+    overflow-y: visible;
+    padding-bottom: 0;
+  }
+
+  .sideColFade {
+    display: none;
   }
 }
 

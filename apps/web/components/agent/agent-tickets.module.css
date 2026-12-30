@@ -176,6 +176,18 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-text, #172033);
+  border-color: var(--agent-border, #e0e4e9);
+}
+
+.notifSheet :global(.ui-dialog-close) {
+  color: var(--agent-text-muted, #647184);
+}
+
+.notifSheet :global(.ui-dialog-close:hover) {
+  background: var(--agent-hover-bg, #eceff2);
+  color: var(--agent-text, #172033);
 }
 
 .notifToolbar {
@@ -185,7 +197,7 @@
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--agent-border, #e0e4e9);
 }
 
 .notifBody {
@@ -212,25 +224,25 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--agent-border, #e0e4e9);
   border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-text, #172033);
   text-decoration: none;
 }
 
 .notifLink:hover {
-  background: var(--surface-muted);
+  background: var(--agent-hover-bg, #eceff2);
 }
 
 .notifLink:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid var(--agent-accent, #176b87);
   outline-offset: 2px;
 }
 
 .notifLinkUnread {
-  border-color: #bfd1ea;
-  background: #f2f6fc;
+  border-color: var(--agent-info-border, #bfd1ea);
+  background: var(--agent-info-bg, #f2f6fc);
 }
 
 .notifMeta {
@@ -243,7 +255,7 @@
 .notifKind {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--agent-text, #172033);
 }
 
 .notifUnreadTag {
@@ -251,9 +263,9 @@
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid #bfd1ea;
-  background: var(--surface);
-  color: var(--info);
+  border: 1px solid var(--agent-info-border, #bfd1ea);
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-accent, #176b87);
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -268,7 +280,7 @@
 
 .notifTitle {
   font-size: 13px;
-  color: var(--text);
+  color: var(--agent-text, #172033);
   word-break: break-word;
 }
 

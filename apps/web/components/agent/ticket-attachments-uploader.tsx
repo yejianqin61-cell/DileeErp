@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle, Paperclip, RotateCcw, X } from "lucide-react";
 import {
   MAX_TICKET_ATTACHMENTS,
@@ -75,6 +75,7 @@ export function TicketAttachmentsUploader({
   externalInputRef?: React.RefObject<HTMLInputElement | null>;
   labels?: TicketAttachmentsUploaderLabels;
 }) {
+  const hintId = useId();
   const [validationError, setValidationError] = useState("");
   const seqRef = useRef(0);
   const controllersRef = useRef(new Map<string, AbortController>());
@@ -205,6 +206,7 @@ export function TicketAttachmentsUploader({
       accept={TICKET_ATTACHMENT_ACCEPT}
       disabled={disabled}
       aria-label={uploadAria}
+      aria-describedby={compact ? hintId : undefined}
       data-testid={inputTestId}
       onChange={(event) => {
         handleSelectFiles(event.target.files);
@@ -217,24 +219,25 @@ export function TicketAttachmentsUploader({
     return (
       <div className={styles.uploader}>
         {hideTrigger ? (
-          hiddenInput
+          <>
+            {hiddenInput}
+            <span id={hintId} className="sr-only">
+              {tipText}
+            </span>
+          </>
         ) : (
           <div className={listStyles.attachRow}>
-            <button
-              type="button"
+            <label
               className={`${listStyles.attachButton} ${disabled ? listStyles.attachButtonDisabled : ""}`}
-              disabled={disabled}
               title={tipText}
-              aria-describedby={`${inputTestId}-tip`}
-              onClick={() => fileInputRef.current?.click()}
             >
               <Paperclip size={15} aria-hidden="true" />
               <span>{addLabel}</span>
-            </button>
-            <span id={`${inputTestId}-tip`} className="sr-only">
+              {hiddenInput}
+            </label>
+            <span id={hintId} className="sr-only">
               {tipText}
             </span>
-            {hiddenInput}
           </div>
         )}
         {validationError && (
