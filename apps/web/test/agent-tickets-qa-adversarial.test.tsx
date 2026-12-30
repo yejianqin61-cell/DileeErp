@@ -129,7 +129,10 @@ describe("T10 对抗性验证（通过用例）", () => {
     let listCalls = 0;
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         listCalls += 1;
         return HttpResponse.json({
           data: {
@@ -181,15 +184,18 @@ describe("T10 对抗性验证（通过用例）", () => {
         const url = new URL(request.url);
         const cursor = url.searchParams.get("cursor");
         const scope = url.searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         if (cursor === "c-1") {
           return new Promise<Response>((resolve) => {
             resolveLoadMore = resolve;
           });
         }
-        if (scope === "mine") {
+        if (scope === "all") {
           return HttpResponse.json({
             data: {
-              items: [makeItem("m-1", "我的工单")],
+              items: [makeItem("m-1", "全部工单")],
               next_cursor: null,
             },
             meta: {},
@@ -218,9 +224,9 @@ describe("T10 对抗性验证（通过用例）", () => {
     await waitFor(() => expect(resolveLoadMore).toBeTypeOf("function"));
 
     await act(async () => {
-      screen.getByTestId("ticket-scope-mine").click();
+      screen.getByTestId("ticket-scope-all").click();
     });
-    expect(await screen.findByText("我的工单")).toBeVisible();
+    expect(await screen.findByText("全部工单")).toBeVisible();
 
     await act(async () => {
       resolveLoadMore(
@@ -235,7 +241,7 @@ describe("T10 对抗性验证（通过用例）", () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByText("我的工单")).toBeVisible();
+    expect(screen.getByText("全部工单")).toBeVisible();
     expect(screen.queryByText("过期第二页")).toBeNull();
   });
 

@@ -354,6 +354,9 @@ describe("T10 返工回归测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         const cursor = new URL(request.url).searchParams.get("cursor");
         if (!refreshed) {
           if (cursor === "c-2") {
@@ -576,6 +579,9 @@ describe("T10 返工回归测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         const cursor = new URL(request.url).searchParams.get("cursor");
         if (!refreshed) {
           if (cursor === "c-2") {
@@ -671,6 +677,9 @@ describe("T10 返工回归测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         const cursor = new URL(request.url).searchParams.get("cursor");
         requestedCursors.push(cursor);
         if (!refreshed) {
@@ -752,6 +761,9 @@ describe("T10 返工回归测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         const cursor = new URL(request.url).searchParams.get("cursor");
         if (cursor === "c-2") {
           events.push("load-more-start");
@@ -912,7 +924,10 @@ describe("T10 返工回归测试", () => {
     let listCalls = 0;
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         listCalls += 1;
         return HttpResponse.json({
           data: { items: [makeItem("t-1", "工单")], next_cursor: null },
@@ -1070,20 +1085,17 @@ describe("T10 返工回归测试", () => {
       </SessionContext.Provider>,
     );
 
-    const tabAction = await screen.findByRole("tab", { name: "等我处理" });
-    const tabMine = screen.getByRole("tab", { name: "我的" });
+    const tabMine = await screen.findByRole("tab", { name: "我的" });
     const tabAll = screen.getByRole("tab", { name: "全部" });
 
-    tabAction.focus();
-    await userEvent.keyboard("{ArrowRight}");
-    expect(tabMine).toHaveAttribute("aria-selected", "true");
-    expect(tabMine).toHaveFocus();
-
+    tabMine.focus();
     await userEvent.keyboard("{ArrowRight}");
     expect(tabAll).toHaveAttribute("aria-selected", "true");
+    expect(tabAll).toHaveFocus();
 
     await userEvent.keyboard("{ArrowLeft}");
     expect(tabMine).toHaveAttribute("aria-selected", "true");
+    expect(tabMine).toHaveFocus();
   });
 
   it("10. 列表和详情优先显示姓名字段，缺失时不显示 ID", async () => {

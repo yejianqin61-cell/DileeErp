@@ -344,9 +344,12 @@ describe("站内通知入口", () => {
 
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(1))),
-      http.get("/api/v1/business-query/tickets", () =>
-        HttpResponse.json({ data: { items: [makeTicketListItem({ title: "正常工单" })], next_cursor: null }, meta: {} }),
-      ),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({ data: { items: [makeTicketListItem({ title: "正常工单" })], next_cursor: null }, meta: {} });
+      }),
       http.get("/api/v1/notifications", () => {
         attempts += 1;
         if (attempts === 1) {

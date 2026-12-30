@@ -138,6 +138,105 @@ test.describe("agent-ui-layout e2e", () => {
     }
   });
 
+  test("tickets.list_geometry_centered_todo_above_and_right_aligned", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+    const page = await context.newPage();
+    const collector = attachErrorCollector(page);
+    const createdTicketIds = [];
+    try {
+      const now = new Date();
+      const rows = [
+        {
+          ticketNo: "T-U401",
+          botTicketId: `tk_u4_layout_1_${Date.now()}`,
+          title: "布局验收待验收工单",
+          execState: "done",
+          acceptedAt: null,
+        },
+        {
+          ticketNo: "T-U402",
+          botTicketId: `tk_u4_layout_2_${Date.now()}`,
+          title: "布局验收需补充工单",
+          execState: "needs_info",
+          acceptedAt: null,
+        },
+        {
+          ticketNo: "T-U403",
+          botTicketId: `tk_u4_layout_3_${Date.now()}`,
+          title: "布局验收进行中工单",
+          execState: "building",
+          acceptedAt: null,
+        },
+      ];
+      for (const item of rows) {
+        const created = await prisma.agentTicket.create({
+          data: {
+            source: "web",
+            requesterId: user.id,
+            ticketNo: item.ticketNo,
+            botTicketId: item.botTicketId,
+            title: item.title,
+            originalText: item.title,
+            module: "sales",
+            visibility: "normal",
+            execState: item.execState,
+            acceptedAt: item.acceptedAt,
+            createdAt: now,
+            updatedAt: now,
+          },
+          select: { id: true },
+        });
+        createdTicketIds.push(created.id);
+      }
+
+      await uiLogin(page, baseURL, user.username, user.password);
+      for (const [width, height] of [[1280, 800], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(`${baseURL}/agent/tickets`);
+        await expect(page.getByTestId("ticket-list-content")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-action-required-section")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-table")).toBeVisible({ timeout: 15_000 });
+        const metrics = await page.evaluate(() => {
+          const main = document.querySelector(".agent-layout-main").getBoundingClientRect();
+          const content = document.querySelector('[data-testid="ticket-list-content"]').getBoundingClientRect();
+          const header = document.querySelector('[data-testid="ticket-list-content"] header').getBoundingClientRect();
+          const todo = document.querySelector('[data-testid="ticket-action-required-section"]').getBoundingClientRect();
+          const table = document.querySelector('[data-testid="ticket-table"]').getBoundingClientRect();
+          const createBtn = document.querySelector('[data-testid="ticket-create-link"]')?.getBoundingClientRect() ?? null;
+          const doc = document.documentElement;
+          return {
+            mainCenterX: main.left + main.width / 2,
+            contentCenterX: content.left + content.width / 2,
+            headerRight: header.right,
+            createBtnRight: createBtn ? createBtn.right : null,
+            todoBottom: todo.bottom,
+            tableTop: table.top,
+            scrollWidth: doc.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        });
+        expect(
+          Math.abs(metrics.contentCenterX - metrics.mainCenterX),
+          `${width}x${height} ticket-list-content center vs main center`,
+        ).toBeLessThanOrEqual(2);
+        expect(metrics.todoBottom, `${width}x${height} todo section above table`).toBeLessThanOrEqual(metrics.tableTop);
+        if (metrics.createBtnRight !== null) {
+          expect(
+            Math.abs(metrics.createBtnRight - metrics.headerRight),
+            `${width}x${height} create button aligned with header right`,
+          ).toBeLessThanOrEqual(2);
+        }
+        expect(metrics.scrollWidth, `${width}x${height} horizontal overflow`).toBeLessThanOrEqual(metrics.innerWidth + 1);
+      }
+      collector.assertNone();
+    } finally {
+      if (createdTicketIds.length > 0) {
+        await prisma.agentTicket.deleteMany({ where: { id: { in: createdTicketIds } } });
+      }
+      await context.close();
+    }
+  });
+
   test("topbar.sales_user_menu_aligned_without_underline", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
     const page = await context.newPage();

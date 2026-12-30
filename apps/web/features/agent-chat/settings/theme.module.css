@@ -15,6 +15,16 @@
   --agent-tooltip-fg: #ffffff;
   --agent-danger: #b42318;
   --agent-danger-bg: #fff0ef;
+  --agent-status-queue: #9aa4b2;
+  --agent-status-info: #2b5fa5;
+  --agent-status-pending: #c27b0e;
+  --agent-status-success: #1b8a5a;
+  --agent-status-danger: #b42318;
+  --agent-warning-bg: #fdf8ee;
+  --agent-warning-border: #e6c68a;
+  --agent-info-bg: #f2f6fc;
+  --agent-info-border: #bfd1ea;
+  --agent-input-shadow: 0 6px 24px rgb(23 32 51 / 6%);
 }
 
 .root[data-agent-theme="dark"] {
@@ -46,6 +56,16 @@
   --agent-tooltip-fg: #0f1420;
   --agent-danger: #ff8a80;
   --agent-danger-bg: #3a1d1b;
+  --agent-status-queue: #8c98ab;
+  --agent-status-info: #7fa8f0;
+  --agent-status-pending: #f0b35c;
+  --agent-status-success: #4cc79a;
+  --agent-status-danger: #ff8a80;
+  --agent-warning-bg: #332714;
+  --agent-warning-border: #6e5222;
+  --agent-info-bg: #172336;
+  --agent-info-border: #2c4366;
+  --agent-input-shadow: 0 6px 24px rgb(0 0 0 / 28%);
   color: var(--text);
   color-scheme: dark;
 }

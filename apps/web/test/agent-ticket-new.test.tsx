@@ -346,6 +346,42 @@ describe("T11 提单表单与附件", () => {
     expect(screen.queryByRole("button", { name: "提交需求" })).toBeNull();
   });
 
+  it("用例 7 (U4): 手动填写时选附件并提交，请求体包含 attachment_ids 且字段与改版前一致", async () => {
+    let capturedBody: Record<string, unknown> | null = null;
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => summaryResponse()),
+      http.post("/api/v1/attachments", () =>
+        HttpResponse.json({ data: { id: "att-u4-1" }, meta: {} }, { status: 201 }),
+      ),
+      http.post("/api/v1/business-query/tickets", async ({ request }) => {
+        capturedBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ data: { id: "tk-u4" }, meta: {} }, { status: 201 });
+      }),
+    );
+
+    renderNewForm();
+
+    const textInput = await screen.findByLabelText("需求描述");
+    const fileInput = screen.getByTestId("ticket-attachment-input");
+    const file = new File(["hello"], "screenshot.png", { type: "image/png" });
+    await userEvent.upload(fileInput, file);
+    await screen.findByText("已上传");
+
+    await userEvent.type(textInput, "附件提单回归");
+    await userEvent.selectOptions(screen.getByLabelText("模块"), "warehouse");
+    await userEvent.type(screen.getByLabelText("相关页面"), "/warehouse/stock");
+    await userEvent.click(screen.getByRole("button", { name: "提交需求" }));
+
+    await waitFor(() => expect(navMock.push).toHaveBeenCalledWith("/agent/tickets/tk-u4"));
+    expect(capturedBody).toMatchObject({
+      text: "附件提单回归",
+      module: "warehouse",
+      page_path: "/warehouse/stock",
+      attachment_ids: ["att-u4-1"],
+    });
+    expect(typeof (capturedBody as unknown as Record<string, unknown>).client_request_id).toBe("string");
+  });
+
   it("草稿按用户隔离，退出清理后不可见", async () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => summaryResponse()),

@@ -127,7 +127,10 @@ describe("T10 第二次返工对抗性测试", () => {
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const scope = new URL(request.url).searchParams.get("scope");
-        if (scope === "mine") {
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        if (scope === "all") {
           mineCalls += 1;
           return HttpResponse.json({
             data: { items: [makeItem("m-1", `我的工单-${mineCalls}`)], next_cursor: null },
@@ -161,7 +164,10 @@ describe("T10 第二次返工对抗性测试", () => {
     server.use(
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const scope = new URL(request.url).searchParams.get("scope");
-        if (scope === "mine") {
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        if (scope === "all") {
           mineCalls += 1;
           return HttpResponse.json({
             data: { items: [makeItem("m-1", `我的工单-${mineCalls}`)], next_cursor: null },
@@ -187,7 +193,7 @@ describe("T10 第二次返工对抗性测试", () => {
     expect(triggeredOldRefresh).toBe(true);
 
     await act(async () => {
-      screen.getByRole("tab", { name: "我的" }).click();
+      screen.getByRole("tab", { name: "全部" }).click();
       await vi.advanceTimersByTimeAsync(50);
     });
     expect(screen.getByText("我的工单-1")).toBeVisible();
@@ -225,7 +231,10 @@ describe("T10 第二次返工对抗性测试", () => {
 
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         if (phase === "init") {
           return HttpResponse.json({
             data: { items: [makeItem("t-1", "初始")], next_cursor: null },
@@ -358,7 +367,10 @@ describe("T10 第二次返工对抗性测试", () => {
 
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         if (phase === "init") {
           return HttpResponse.json({
             data: { items: [makeItem("t-1", "旧数据")], next_cursor: null },
@@ -407,7 +419,10 @@ describe("T10 第二次返工对抗性测试", () => {
 
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         if (phase === "init") {
           return HttpResponse.json({
             data: { items: [makeItem("t-1", "第一页")], next_cursor: "cursor-page-2" },

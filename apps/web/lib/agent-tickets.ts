@@ -301,10 +301,109 @@ export const STATUS_FILTER_OPTIONS: ReadonlyArray<{ value: TicketDisplayStatus; 
 ];
 
 export const SCOPE_OPTIONS: ReadonlyArray<{ value: TicketScope; label: string }> = [
-  { value: "action_required", label: "等我处理" },
   { value: "mine", label: "我的" },
   { value: "all", label: "全部" },
 ];
+
+export type ActionRequiredMeta = {
+  hint: string;
+  actionLabel: string;
+  primary: boolean;
+};
+
+export function getActionRequiredMeta(displayStatus: string | null | undefined): ActionRequiredMeta {
+  if (displayStatus === "awaiting_acceptance") {
+    return {
+      hint: "改动已上线，请你看看对不对",
+      actionLabel: "去验收",
+      primary: true,
+    };
+  }
+  if (displayStatus === "needs_info") {
+    return {
+      hint: "需要你补充说明",
+      actionLabel: "去回答",
+      primary: false,
+    };
+  }
+  return {
+    hint: "需要你处理",
+    actionLabel: "查看",
+    primary: false,
+  };
+}
+
+const BEIJING_PARTS_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function getBeijingParts(date: Date): {
+  year: number;
+  month: number;
+  day: number;
+  hour: string;
+  minute: string;
+  dayMs: number;
+} {
+  const map: Record<string, string> = {};
+  for (const part of BEIJING_PARTS_FORMATTER.formatToParts(date)) {
+    map[part.type] = part.value;
+  }
+  const year = Number(map.year);
+  const month = Number(map.month);
+  const day = Number(map.day);
+  const hour = map.hour === "24" ? "00" : map.hour;
+  const minute = map.minute;
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    dayMs: Date.UTC(year, month - 1, day),
+  };
+}
+
+export function formatTicketRelativeTime(
+  value: string | number | Date | null | undefined,
+  options?: { now?: string | number | Date },
+): string {
+  if (value === null || value === undefined || value === "") return "";
+  const target = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(target.getTime())) return "";
+  const nowRaw = options?.now;
+  const now = nowRaw === undefined ? new Date() : nowRaw instanceof Date ? nowRaw : new Date(nowRaw);
+  if (Number.isNaN(now.getTime())) return "";
+
+  const diffMs = now.getTime() - target.getTime();
+  if (diffMs >= 0 && diffMs < 60 * 60 * 1000) {
+    const minutes = Math.max(1, Math.floor(diffMs / 60_000));
+    return `${minutes} 分钟前`;
+  }
+
+  const targetParts = getBeijingParts(target);
+  const nowParts = getBeijingParts(now);
+  const dayDiff = Math.round((nowParts.dayMs - targetParts.dayMs) / 86_400_000);
+
+  if (dayDiff === 0) {
+    return `今天 ${targetParts.hour}:${targetParts.minute}`;
+  }
+  if (dayDiff === 1) {
+    return "昨天";
+  }
+  if (targetParts.year === nowParts.year) {
+    return `${targetParts.month}月${targetParts.day}日`;
+  }
+  const mm = String(targetParts.month).padStart(2, "0");
+  const dd = String(targetParts.day).padStart(2, "0");
+  return `${targetParts.year}-${mm}-${dd}`;
+}
 
 export const MODULE_LABELS: Record<TicketModule, string> = {
   sales: "销售",

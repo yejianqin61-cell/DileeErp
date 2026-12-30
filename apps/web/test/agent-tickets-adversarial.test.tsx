@@ -394,6 +394,9 @@ describe("工单中心对抗性回归测试", () => {
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const scope = new URL(request.url).searchParams.get("scope");
         if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        if (scope === "mine") {
           return new Promise<Response>((resolve) => {
             resolveSlow = resolve;
           });
@@ -415,7 +418,7 @@ describe("工单中心对抗性回归测试", () => {
     );
 
     await waitFor(() => expect(resolveSlow).toBeTypeOf("function"));
-    await userEvent.click(screen.getByRole("tab", { name: "我的" }));
+    await userEvent.click(screen.getByRole("tab", { name: "全部" }));
     expect(await screen.findByText("新筛选结果")).toBeVisible();
 
     await act(async () => {
