@@ -11,6 +11,25 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  opacity: 0;
+  transition: opacity .15s;
+}
+
+.message:hover .actions,
+.message:focus-within .actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actions {
+    transition: none;
+  }
 }
 
 .versions {

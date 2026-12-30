@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import AgentPage from "../app/agent/page";
 import { SessionContext } from "../lib/session-context";
@@ -53,7 +53,8 @@ const canSend = () => waitFor(() => expect(screen.getByTestId("business-query-su
 
 async function open() {
   const view = render(<SessionContext.Provider value={profile}><AgentPage /></SessionContext.Provider>);
-  await screen.findByText("问题 s-1");
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("问题 s-1");
   return view;
 }
 
@@ -61,7 +62,8 @@ async function switchTo(title: string) {
   await userEvent.click(screen.getByTestId("agent-history-open"));
   await userEvent.click(await screen.findByRole("button", { name: new RegExp(title) }));
   await screen.findByTestId("page-agent");
-  await screen.findByText(title);
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText(title);
 }
 
 describe("草稿模块", () => {

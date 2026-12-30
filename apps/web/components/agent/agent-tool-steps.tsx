@@ -1,8 +1,9 @@
 "use client";
 
 import { useTranslate } from "../../features/agent-chat/i18n";
-import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { useContext, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import type { ToolStepView } from "../../lib/business-query-state";
 import { AGENT_TOOL_LABELS, normalizeToolStatus, toolErrorReason, toolOperationLabel, toolStepStatusLabel, toolStepSummary, type AgentToolStepStatus } from "../../lib/agent-tool-labels";
 
@@ -59,8 +60,82 @@ export function AgentToolSteps({ steps }: { steps: ToolStepView[] }) {
       <AgentGroupedToolSteps steps={steps} />
     </div>;
   }
+  if (steps.length > 1) {
+    return <div className="agent-tools" data-testid="agent-tool-steps" aria-label={t("toolSteps")}>
+      <AgentMergedQuerySteps steps={steps} />
+    </div>;
+  }
   return <div className="agent-tools" data-testid="agent-tool-steps" aria-label={t("toolSteps")}>
     {steps.map((step, index) => <AgentToolStep key={`${step.tool}:${step.operation}:${index}`} step={step} />)}
+  </div>;
+}
+
+function AgentMergedQuerySteps({ steps }: { steps: ToolStepView[] }) {
+  const t = useTranslate();
+  const { settings } = useContext(AgentSettingsContext);
+  const [expanded, setExpanded] = useState(false);
+  const sep = settings.locale === "en-US" ? ", " : "、";
+
+  const statusByLabel = new Map<string, AgentToolStepStatus[]>();
+  const orderedLabels: string[] = [];
+  for (const step of steps) {
+    const label = toolOperationLabel(step.tool, step.operation);
+    const list = statusByLabel.get(label);
+    const st = normalizeToolStatus(step.status);
+    if (list) {
+      list.push(st);
+    } else {
+      orderedLabels.push(label);
+      statusByLabel.set(label, [st]);
+    }
+  }
+
+  const runningLabels: string[] = [];
+  const succeededLabels: string[] = [];
+  const failedLabels: string[] = [];
+  for (const label of orderedLabels) {
+    const statuses = statusByLabel.get(label) ?? [];
+    if (statuses.includes("running")) runningLabels.push(label);
+    else if (statuses.includes("error")) failedLabels.push(label);
+    else if (statuses.includes("success")) succeededLabels.push(label);
+  }
+
+  let status: AgentToolStepStatus;
+  let summary: string;
+  if (runningLabels.length > 0) {
+    status = "running";
+    summary = t("toolQueryMergedRunning", { names: runningLabels.join(sep) });
+  } else if (failedLabels.length === 0 && succeededLabels.length === orderedLabels.length) {
+    status = "success";
+    summary = t("toolQueryMergedSuccess", { names: succeededLabels.join(sep) });
+  } else if (succeededLabels.length > 0 && failedLabels.length > 0) {
+    status = "error";
+    summary = t("toolQueryMergedPartial", { succeeded: succeededLabels.join(sep), failed: failedLabels.join(sep) });
+  } else if (failedLabels.length > 0) {
+    status = "error";
+    summary = t("toolQueryMergedAllFailed", { names: failedLabels.join(sep) });
+  } else {
+    status = "pending";
+    summary = t("toolQueryMergedPending", { names: orderedLabels.join(sep) });
+  }
+
+  return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
+    <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">
+      <span className="agent-tool-label">{summary}</span>
+      <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
+    </button>
+    {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
+      {steps.map((step, index) => {
+        const stepStatus = normalizeToolStatus(step.status);
+        return <div key={`${step.tool}:${step.operation}:${index}`}>
+          <p>{t("toolDomain")}<strong>{localizedDomain(step.tool, t)}</strong></p>
+          <p>{t("toolOperation")}<strong>{localizedOperation(step.tool, step.operation, t)}</strong></p>
+          <p>{t("toolStatus")}<strong>{localizedStatusLabel(step.status, t)}</strong></p>
+          {stepStatus === "error" && <p>{t("toolReason")}<strong>{toolErrorReason(step.code)}</strong></p>}
+        </div>;
+      })}
+      <p className="agent-tool-safe">{t("toolSafe")}</p>
+    </div>}
   </div>;
 }
 
@@ -105,9 +180,8 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
   }
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
     <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">
-      <span className="agent-tool-dot" data-status={status} aria-hidden="true" />
       <span className="agent-tool-label">{label}</span>
-      <ChevronDown size={13} className="agent-tool-chevron" aria-hidden="true" />
+      <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
     </button>
     {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
       {steps.map((step, index) => {
@@ -132,9 +206,8 @@ function AgentToolStep({ step }: { step: ToolStepView }) {
   const operation = toolOperationLabel(step.tool, step.operation);
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
     <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">
-      <span className="agent-tool-dot" data-status={status} aria-hidden="true" />
       <span className="agent-tool-label">{toolStepSummary(step.tool, step.operation, step.status)}</span>
-      <ChevronDown size={13} className="agent-tool-chevron" aria-hidden="true" />
+      <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
     </button>
     {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
       <p>{t("toolDomain")}<strong>{domain}</strong></p>

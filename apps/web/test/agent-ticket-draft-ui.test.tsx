@@ -707,7 +707,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     renderWithSummary(<AgentPage />);
     expect(await screen.findByText("旧回答")).toBeVisible();
 
-    const newTicketBtn = screen.getByTestId("agent-tickets-new-link");
+    const newTicketBtn = screen.getByTestId("agent-composer-ticket-intent");
     await userEvent.click(newTicketBtn);
     await waitFor(() => expect(screen.getByTestId("agent-welcome")).toBeVisible());
     expect(window.location.pathname + window.location.search).toBe("/agent");

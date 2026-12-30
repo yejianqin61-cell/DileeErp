@@ -2,9 +2,10 @@
 
 import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgentComposer } from "../../components/agent/agent-composer";
+import { AgentConversationHeader } from "../../components/agent/agent-conversation-header";
 import { AgentHistoryDialog, type AgentHistoryEntry } from "../../components/agent/agent-history-dialog";
 import { AgentThread } from "../../components/agent/agent-thread";
-import { AgentToolbar } from "../../components/agent/agent-toolbar";
+import { AgentWelcomeHeading, AgentWelcomeSuggestions } from "../../components/agent/agent-welcome";
 import { ErrorState, LoadingState } from "../../components/feedback/states";
 import { EMPTY_BRANCHES, addBranch, ancestryOf, isBranchState, parentOf, revealing, selectVersion, versionsOf, visiblePath, type BranchState } from "../../features/agent-chat/chat/branches";
 import { browserSessionStore, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
@@ -81,6 +82,7 @@ function AgentPageInner() {
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
   const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
+  const canCreateTicket = Boolean(ticketSummary?.summary?.enabled && ticketSummary?.summary?.can_create);
   const requestedSessionRef = useRef<string | null>(
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null,
   );
@@ -643,45 +645,67 @@ function AgentPageInner() {
   const editTurn = (runId: string, question: string) => { void submit(undefined, { question, parent: parentOf(ids, branches, runId) }); };
   const chooseVersion = (runId: string) => { if (sessionId) keepBranches(sessionId, selectVersion(ids, branches, runId)); };
   const retryNotice = notice?.action === "submit" ? () => { void submit(undefined, notice.resend); } : notice?.action === "reload" ? () => window.location.reload() : undefined;
+  const empty = turns.length === 0;
+  const currentSession = sessionId ? sessionsCtx?.sessions.find((item) => item.session_id === sessionId) : undefined;
+  const activeSessionTitle = (currentSession?.display_title ?? currentSession?.title)
+    || (turns[0]?.question ? truncateSessionTitle(turns[0].question) : t("emptySession"));
+  const visiblePhaseLabel = state.phase === "idle" || state.phase === "done" ? "" : t(PHASE_KEYS[state.phase]);
+  const livePhaseLabel = state.phase === "idle" ? "" : t(PHASE_KEYS[state.phase]);
 
   return <AgentSettingsContext.Provider value={appearance}>
-    <div className={`agent-workspace ${themeStyles.root}`} data-testid="page-agent" {...themed}>
-      <AgentToolbar
+    <div className={`agent-workspace ${themeStyles.root}`} data-testid="page-agent" data-empty={empty ? "true" : "false"} {...themed}>
+      <AgentConversationHeader
+        empty={empty}
+        title={activeSessionTitle}
+        sessionId={sessionId}
         busy={busy}
         onNewConversation={startNewConversation}
         onOpenHistory={() => { setHistoryOpen(true); void loadHistory(); }}
-        onTicketIntent={startTicketConversation}
+        onRenameSession={renameSession}
+        onDeleteSession={deleteSession}
       />
-      <AgentThread
-        turns={turns}
-        versions={versions}
-        locked={busy || syncing}
-        onEditTurn={editTurn}
-        onSelectVersion={chooseVersion}
-        onPickSuggestion={pickSuggestion}
-        onRetryTurn={retryTurn}
-        scrollSignal={scrollSignal}
-        ticketEnabled={ticketEnabled}
-        draftContextByRunId={draftContextByRunId}
-        submittedTickets={submittedTickets}
-        ticketUpdates={ticketUpdates}
-        onDraftSubmitted={handleDraftSubmitted}
-      />
-      <AgentComposer
-        value={input}
-        onChange={edit}
-        onSubmit={() => { void submit(); }}
-        onStop={() => { void cancel(); }}
-        busy={busy}
-        canStop={Boolean(state.runId)}
-        sendDisabled={syncing}
-        placeholder={ticketIntent ? t("ticketPlaceholder") : undefined}
-        phaseLabel={state.phase === "idle" ? "" : t(PHASE_KEYS[state.phase])}
-        notice={notice?.message ?? null}
-        onRetryNotice={retryNotice}
-        onDismissNotice={() => setNotice(null)}
-        inputRef={inputRef}
-      />
+      <div className="agent-stage" data-empty={empty ? "true" : "false"}>
+        {empty
+          ? <div key="content" className="agent-welcome-top" data-testid="agent-welcome"><AgentWelcomeHeading /></div>
+          : <AgentThread
+            key="content"
+            turns={turns}
+            versions={versions}
+            locked={busy || syncing}
+            onEditTurn={editTurn}
+            onSelectVersion={chooseVersion}
+            onPickSuggestion={pickSuggestion}
+            onRetryTurn={retryTurn}
+            scrollSignal={scrollSignal}
+            ticketEnabled={ticketEnabled}
+            draftContextByRunId={draftContextByRunId}
+            submittedTickets={submittedTickets}
+            ticketUpdates={ticketUpdates}
+            onDraftSubmitted={handleDraftSubmitted}
+          />}
+        <AgentComposer
+          key="composer"
+          value={input}
+          onChange={edit}
+          onSubmit={() => { void submit(); }}
+          onStop={() => { void cancel(); }}
+          busy={busy}
+          canStop={Boolean(state.runId)}
+          sendDisabled={syncing}
+          placeholder={ticketIntent ? t("ticketPlaceholder") : undefined}
+          phaseLabel={visiblePhaseLabel}
+          ariaLivePhaseLabel={livePhaseLabel}
+          notice={notice?.message ?? null}
+          onRetryNotice={retryNotice}
+          onDismissNotice={() => setNotice(null)}
+          inputRef={inputRef}
+          showTicketIntent={canCreateTicket}
+          onTicketIntent={startTicketConversation}
+          ticketIntentActive={ticketIntent}
+          showFootnote={!empty}
+        />
+        {empty && <div key="suggestions" className="agent-welcome-bottom"><AgentWelcomeSuggestions onPickSuggestion={pickSuggestion} /></div>}
+      </div>
     </div>
     <AgentHistoryDialog
       open={historyOpen}

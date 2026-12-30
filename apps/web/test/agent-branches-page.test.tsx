@@ -58,7 +58,8 @@ const lastBody = () => api.post.mock.calls.at(-1)?.[1] as { question: string; co
 
 async function open() {
   const view = render(<SessionContext.Provider value={profile}><AgentPage /></SessionContext.Provider>);
-  await screen.findByText("第一问");
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("第一问");
   await waitFor(() => expect(screen.getAllByRole("button", { name: "编辑" })[0]).not.toBeDisabled());
   return view;
 }
