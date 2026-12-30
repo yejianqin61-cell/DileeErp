@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { PrismaClient } from "@prisma/client";
 import { expect, test } from "playwright/test";
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL;
@@ -8,9 +10,11 @@ const apiBaseURL = process.env.API_BASE_URL || process.env.API_INTERNAL_URL || b
 const workerKey = process.env.TICKET_WORKER_KEY;
 const adminUsername = process.env.INITIAL_ADMIN_USERNAME;
 const adminPassword = process.env.INITIAL_ADMIN_PASSWORD;
+const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const attachmentStorageRoot = path.resolve(process.env.ATTACHMENT_STORAGE_PATH || "./var/attachments");
+const shotsDirIsTemp = !process.env.E2E_SHOTS_DIR;
 const shotsDir =
-  process.env.E2E_SHOTS_DIR ||
-  "/tmp/claude-1000/-home-yejianqin-projects-Dilee/e6d257c6-91a1-4951-a710-6c8a8fef7f4f/scratchpad/agy/shots";
+  process.env.E2E_SHOTS_DIR || mkdtempSync(path.join(tmpdir(), "dilee-e2e-shots-"));
 
 test.skip(
   !baseURL || !apiBaseURL || !workerKey || !adminUsername || !adminPassword,
@@ -39,6 +43,7 @@ const workerId = `e2e-worker-${randomUUID().slice(0, 8)}`;
 const workerVersion = "e2e-1.0.0";
 let ticketSeqCounter = 9000 + Math.floor(Math.random() * 500);
 const createdUserIds = [];
+const createdTicketIds = [];
 
 function nextTicketNo() {
   ticketSeqCounter += 1;
@@ -335,13 +340,121 @@ async function runWorkerToDone(worker, ticketId, ticketText, seqStart = 1) {
   return { ticketNo, botTicketId };
 }
 
+async function cleanupE2eData() {
+  if (!dbUrl) return false;
+  const parsed = new URL(dbUrl);
+  const dbName = parsed.pathname.replace(/^\//, "").split("?")[0];
+  if (!dbName.toLowerCase().includes("test")) return false;
+  const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
+  try {
+    const ownedTickets =
+      createdUserIds.length > 0
+        ? await prisma.agentTicket.findMany({
+            where: { requesterId: { in: createdUserIds } },
+            select: { id: true },
+          })
+        : [];
+    const ticketIds = [...new Set([...createdTicketIds, ...ownedTickets.map((t) => t.id)])];
+    const messageIds =
+      ticketIds.length > 0
+        ? (
+            await prisma.agentTicketMessage.findMany({
+              where: { ticketId: { in: ticketIds } },
+              select: { id: true },
+            })
+          ).map((m) => m.id)
+        : [];
+
+    const attachmentLinks =
+      ticketIds.length > 0 || messageIds.length > 0
+        ? await prisma.attachmentLink.findMany({
+            where: {
+              OR: [
+                ...(ticketIds.length > 0
+                  ? [{ entityType: "agent_ticket", entityId: { in: ticketIds } }]
+                  : []),
+                ...(messageIds.length > 0
+                  ? [{ entityType: "agent_ticket_message", entityId: { in: messageIds } }]
+                  : []),
+              ],
+            },
+            select: { id: true, attachmentId: true },
+          })
+        : [];
+    const userAttachments =
+      createdUserIds.length > 0
+        ? await prisma.attachment.findMany({
+            where: { createdBy: { in: createdUserIds } },
+            select: { id: true, storageKey: true },
+          })
+        : [];
+    const attachmentIds = [
+      ...new Set([
+        ...attachmentLinks.map((l) => l.attachmentId),
+        ...userAttachments.map((a) => a.id),
+      ]),
+    ];
+    const attachmentRows =
+      attachmentIds.length > 0
+        ? await prisma.attachment.findMany({
+            where: { id: { in: attachmentIds } },
+            select: { id: true, storageKey: true },
+          })
+        : [];
+
+    if (attachmentLinks.length > 0) {
+      await prisma.attachmentLink.deleteMany({
+        where: { id: { in: attachmentLinks.map((l) => l.id) } },
+      });
+    }
+    if (attachmentIds.length > 0) {
+      await prisma.attachmentLink.deleteMany({
+        where: { attachmentId: { in: attachmentIds } },
+      });
+      await prisma.attachment.deleteMany({
+        where: { id: { in: attachmentIds } },
+      });
+      for (const att of attachmentRows) {
+        if (att.storageKey) {
+          rmSync(path.resolve(attachmentStorageRoot, att.storageKey), { force: true });
+        }
+      }
+    }
+
+    if (ticketIds.length > 0) {
+      await prisma.agentNotification.deleteMany({ where: { ticketId: { in: ticketIds } } });
+      await prisma.agentTicketEvent.deleteMany({ where: { ticketId: { in: ticketIds } } });
+      await prisma.agentTicketCommand.deleteMany({ where: { ticketId: { in: ticketIds } } });
+      await prisma.agentTicketMessage.deleteMany({ where: { ticketId: { in: ticketIds } } });
+      await prisma.agentTicket.updateMany({
+        where: { id: { in: ticketIds }, revertOfTicketId: { not: null } },
+        data: { revertOfTicketId: null },
+      });
+      await prisma.agentTicket.deleteMany({ where: { id: { in: ticketIds } } });
+      await prisma.auditEvent.deleteMany({
+        where: { entityType: "agent_ticket", entityId: { in: ticketIds } },
+      });
+    }
+
+    await prisma.agentTicketWorker.deleteMany({ where: { workerId } });
+
+    if (createdUserIds.length > 0) {
+      await prisma.session.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await prisma.userRole.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
+    return true;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
 test.describe("agent-tickets e2e", () => {
   let adminCookie;
   let worker;
   let users = {};
 
   test.beforeAll(async () => {
-    rmSync(shotsDir, { recursive: true, force: true });
     mkdirSync(shotsDir, { recursive: true });
     worker = new FakeWorkerClient(apiBaseURL, workerKey);
     await worker.heartbeat(0, null);
@@ -354,7 +467,14 @@ test.describe("agent-tickets e2e", () => {
   });
 
   test.afterAll(async () => {
-    if (!adminCookie) return;
+    const cleaned = await cleanupE2eData().catch((err) => {
+      console.error("cleanupE2eData failed:", err);
+      return false;
+    });
+    if (shotsDirIsTemp) {
+      rmSync(shotsDir, { recursive: true, force: true });
+    }
+    if (cleaned || !adminCookie) return;
     for (const id of createdUserIds) {
       await fetch(`${apiBaseURL.replace(/\/$/, "")}/api/v1/admin/users/${id}/active`, {
         method: "PATCH",
@@ -415,6 +535,7 @@ test.describe("agent-tickets e2e", () => {
         await page.getByTestId("ticket-submit-btn").click();
         await page.waitForURL(/\/agent\/tickets\/[0-9a-f-]+$/i, { timeout: 15_000 });
         const ticketId = page.url().split("/").pop();
+        createdTicketIds.push(ticketId);
 
         const submitCmd = await worker.waitForCommand(ticketId, "submit");
         const ticketNo = nextTicketNo();
@@ -543,6 +664,7 @@ test.describe("agent-tickets e2e", () => {
         await page.getByTestId("ticket-submit-btn").click();
         await page.waitForURL(/\/agent\/tickets\/[0-9a-f-]+$/i, { timeout: 15_000 });
         const rejectTicketId = page.url().split("/").pop();
+        createdTicketIds.push(rejectTicketId);
         await runWorkerToDone(worker, rejectTicketId, rejectText, 1);
 
         await page.reload();
@@ -577,6 +699,7 @@ test.describe("agent-tickets e2e", () => {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`seed ticket failed: ${res.status} ${JSON.stringify(body)}`);
+      createdTicketIds.push(body.data.id);
       return body.data.id;
     };
 

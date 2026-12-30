@@ -213,6 +213,7 @@ export function parseTicketNo(no: string): number {
   return match ? Number(match[1]) : 0
 }
 
+/** 同一工单目录只能有一个机器人进程（由 pm2 单实例运行，更新脚本先停后启）。 */
 export class TicketStore {
   private readonly dir: string
   private readonly indexPath: string
@@ -352,8 +353,9 @@ export class TicketStore {
   /** 分配下一个短号并持久化。 */
   private allocateNo(): string {
     const index = this.index()
-    const no = formatTicketNo(index.nextNo)
-    writeJsonAtomic(this.indexPath, { nextNo: index.nextNo + 1 })
+    const nextNo = Math.max(index.nextNo, this.scanMaxTicketNo() + 1)
+    const no = formatTicketNo(nextNo)
+    writeJsonAtomic(this.indexPath, { nextNo: nextNo + 1 })
     return no
   }
 

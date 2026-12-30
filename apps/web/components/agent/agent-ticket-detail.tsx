@@ -101,7 +101,14 @@ type TimelineEntry =
 
 function parseTimelineTime(value: string | null | undefined): number | null {
   if (!value) return null;
-  const parsed = Date.parse(value);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed) && !hasZone
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+  const parsed = Date.parse(normalized);
   return Number.isNaN(parsed) ? null : parsed;
 }
 

@@ -439,6 +439,7 @@ async function main() {
   let activeWs = null
   let cleanupPromise = null
   let timedOut = false
+  let drillPassed = false
 
   function runCleanupOnce() {
     if (!cleanupPromise) {
@@ -459,6 +460,11 @@ async function main() {
         })
         await prisma.$disconnect().catch(() => {})
         rmSync(tempRoot, { recursive: true, force: true })
+        if (drillPassed && !timedOut) {
+          rmSync(LOG_FILE, { force: true })
+        } else {
+          console.error(`[drill] log retained: ${LOG_FILE}`)
+        }
       })()
     }
     return cleanupPromise
@@ -1102,84 +1108,95 @@ async function main() {
 
     activeCase = 'case-6'
     {
-      const ws = createCaseWorkspace(tempRoot, 'case6')
-      activeWs = ws
-      writeFileSync(ws.dshControlPath, JSON.stringify({ fileName: 'case6.txt', fileContent: 'v6\n', commit: true }), 'utf8')
+      const case6Variants = [
+        { name: 'no-index', initialNextNo: null },
+        { name: 'stale-index', initialNextNo: 5 },
+      ]
+      const variantDetails = []
+      for (const variant of case6Variants) {
+        const ws = createCaseWorkspace(tempRoot, `case6-${variant.name}`)
+        activeWs = ws
+        writeFileSync(ws.dshControlPath, JSON.stringify({ fileName: 'case6.txt', fileContent: 'v6\n', commit: true }), 'utf8')
 
-      const baseTime = Date.parse('2026-12-01T00:00:00.000Z')
-      for (let i = 1; i <= 20; i += 1) {
-        const no = `T-${String(i).padStart(4, '0')}`
-        const botId = `tk_${DRILL_TAG}_hist_${i}`
-        const at = new Date(baseTime + i * 60_000).toISOString()
-        importedBotIds.add(botId)
-        const doc = {
-          id: botId,
-          no,
-          chatId: 'oc_drill_history',
-          state: 'done',
-          sessionId: null,
-          cardMessageId: null,
-          createdAt: at,
-          updatedAt: at,
-          turns: [{ messageId: `om_${i}`, senderOpenId: 'ou_hist', text: `历史工单 ${no}`, at, kind: 'create' }],
-          result: { outcome: 'completed', summary: '历史完成', durationMs: 1000, at },
-          deploy: { ok: true, rolledBack: false, release: '0'.repeat(40), failure: null, warning: null, at },
+        const baseTime = Date.parse('2026-12-01T00:00:00.000Z')
+        for (let i = 1; i <= 20; i += 1) {
+          const no = `T-${String(i).padStart(4, '0')}`
+          const botId = `tk_${DRILL_TAG}_hist_${variant.name}_${i}`
+          const at = new Date(baseTime + i * 60_000).toISOString()
+          importedBotIds.add(botId)
+          const doc = {
+            id: botId,
+            no,
+            chatId: 'oc_drill_history',
+            state: 'done',
+            sessionId: null,
+            cardMessageId: null,
+            createdAt: at,
+            updatedAt: at,
+            turns: [{ messageId: `om_${variant.name}_${i}`, senderOpenId: 'ou_hist', text: `历史工单 ${no}`, at, kind: 'create' }],
+            result: { outcome: 'completed', summary: '历史完成', durationMs: 1000, at },
+            deploy: { ok: true, rolledBack: false, release: '0'.repeat(40), failure: null, warning: null, at },
+          }
+          writeFileSync(join(ws.ticketsDir, `${botId}.json`), JSON.stringify(doc, null, 2), 'utf8')
         }
-        writeFileSync(join(ws.ticketsDir, `${botId}.json`), JSON.stringify(doc, null, 2), 'utf8')
-      }
-      writeFileSync(join(ws.ticketsDir, 'index.json'), JSON.stringify({ nextNo: 21 }, null, 2), 'utf8')
+        if (variant.initialNextNo !== null) {
+          writeFileSync(join(ws.ticketsDir, 'index.json'), JSON.stringify({ nextNo: variant.initialNextNo }, null, 2), 'utf8')
+        }
 
-      const importOut = execFileSync(
-        process.execPath,
-        ['--import', 'tsx', IMPORT_ENTRY, '--tickets-dir', ws.ticketsDir, '--apply', '--api-url', baseUrl],
-        {
-          cwd: join(REPO_ROOT, 'tools/ticket-agent'),
-          env: {
-            PATH: process.env.PATH,
-            HOME: tempRoot,
-            TICKET_WORKER_KEY: WORKER_KEY,
+        const importOut = execFileSync(
+          process.execPath,
+          ['--import', 'tsx', IMPORT_ENTRY, '--tickets-dir', ws.ticketsDir, '--apply', '--api-url', baseUrl],
+          {
+            cwd: join(REPO_ROOT, 'tools/ticket-agent'),
+            env: {
+              PATH: process.env.PATH,
+              HOME: tempRoot,
+              TICKET_WORKER_KEY: WORKER_KEY,
+            },
+            encoding: 'utf8',
+            timeout: STEP_TIMEOUT_MS,
           },
-          encoding: 'utf8',
-          timeout: STEP_TIMEOUT_MS,
-        },
-      )
-      appendLogOnly('import', importOut.trim())
+        )
+        appendLogOnly(`import:${variant.name}`, importOut.trim())
 
-      const importedCount = await prisma.agentTicket.count({
-        where: { botTicketId: { in: [...importedBotIds] } },
-      })
-      assert.equal(importedCount, 20)
+        const importedCount = await prisma.agentTicket.count({
+          where: { botTicketId: { in: [...importedBotIds] } },
+        })
+        assert.equal(importedCount, 20)
 
-      startBot(ws, apiPort, `${DRILL_TAG}-w6`)
+        startBot(ws, apiPort, `${DRILL_TAG}-w6-${variant.name}`)
 
-      const created = await apiReq(baseUrl, 'POST', '/business-query/tickets', {
-        client_request_id: `${DRILL_TAG}_c6_create`,
-        text: '新增 case6.txt',
-      })
-      assert.equal(created.status, 201)
-      const ticketId = created.json.data.id
-      createdTicketIds.add(ticketId)
+        const created = await apiReq(baseUrl, 'POST', '/business-query/tickets', {
+          client_request_id: `${DRILL_TAG}_c6_${variant.name}_create`,
+          text: '新增 case6.txt',
+        })
+        assert.equal(created.status, 201)
+        const ticketId = created.json.data.id
+        createdTicketIds.add(ticketId)
 
-      await waitFor('case6 awaiting_acceptance', STEP_TIMEOUT_MS, async () => {
-        const res = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketId}`)
-        return res.status === 200 && res.json.data.display_status === 'awaiting_acceptance'
-      })
+        await waitFor(`case6-${variant.name} awaiting_acceptance`, STEP_TIMEOUT_MS, async () => {
+          const res = await apiReq(baseUrl, 'GET', `/business-query/tickets/${ticketId}`)
+          return res.status === 200 && res.json.data.display_status === 'awaiting_acceptance'
+        })
 
-      const dbTicket = await prisma.agentTicket.findUnique({ where: { id: ticketId } })
-      const botTickets = readBotTickets(ws.ticketsDir)
-      assert.equal(dbTicket.ticketNo, 'T-0021')
-      assert.equal(botTickets.length, 21)
-      assert.ok(botTickets.some((t) => t.no === 'T-0021' && t.state === 'done'))
-      assert.ok(repoFiles(ws.repoPath).includes('case6.txt'))
-      assert.ok(bareHasFile(ws.bareDir, 'case6.txt'))
-      assert.equal(readDshLog(ws.dshLogPath).length, 1)
+        const dbTicket = await prisma.agentTicket.findUnique({ where: { id: ticketId } })
+        const botTickets = readBotTickets(ws.ticketsDir)
+        assert.equal(dbTicket.ticketNo, 'T-0021', `case6-${variant.name} got ${dbTicket.ticketNo}`)
+        assert.equal(botTickets.length, 21)
+        assert.ok(botTickets.some((t) => t.no === 'T-0021' && t.state === 'done'))
+        assert.ok(repoFiles(ws.repoPath).includes('case6.txt'))
+        assert.ok(bareHasFile(ws.bareDir, 'case6.txt'))
+        assert.equal(readDshLog(ws.dshLogPath).length, 1)
 
-      await stopBot()
-      await clearCaseTickets()
-      results.push({ case: 6, ok: true, detail: `ticket=${dbTicket.ticketNo}` })
-      writeLog('LOG', `[drill] CASE 6 PASS (${dbTicket.ticketNo})`)
+        await stopBot()
+        await clearCaseTickets()
+        variantDetails.push(`${variant.name}=${dbTicket.ticketNo}`)
+      }
+      results.push({ case: 6, ok: true, detail: variantDetails.join(', ') })
+      writeLog('LOG', `[drill] CASE 6 PASS (${variantDetails.join(', ')})`)
     }
 
+    drillPassed = true
     writeLog('LOG', `[drill] ALL 6 CASES PASSED: ${JSON.stringify(results)}`)
   } catch (err) {
     if (!timedOut) {
