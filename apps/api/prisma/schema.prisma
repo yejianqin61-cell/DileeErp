@@ -3694,3 +3694,122 @@ model AgentGapReport {
   @@unique([candidateId, runId])
   @@map("agent_gap_reports")
 }
+
+model AgentTicket {
+  id                 String               @id @default(uuid()) @db.Uuid
+  botTicketId        String?              @unique @map("bot_ticket_id") @db.VarChar(64)
+  ticketNo           String?              @unique @map("ticket_no") @db.VarChar(20)
+  source             String               @db.VarChar(10)
+  requesterId        String?              @map("requester_id") @db.Uuid
+  title              String               @db.VarChar(120)
+  originalText       String               @map("original_text") @db.Text
+  brief              String?              @db.Text
+  module             String?              @db.VarChar(20)
+  pagePath           String?              @map("page_path") @db.VarChar(300)
+  visibility         String               @default("normal") @db.VarChar(10)
+  clientRequestId    String?              @map("client_request_id") @db.VarChar(64)
+  execState          String?              @map("exec_state") @db.VarChar(20)
+  execSnapshot       Json?                @map("exec_snapshot")
+  lastSeq            Int                  @default(0) @map("last_seq")
+  liveRelease        String?              @map("live_release") @db.VarChar(64)
+  liveAt             DateTime?            @map("live_at")
+  acceptedAt         DateTime?            @map("accepted_at")
+  acceptedBy         String?              @map("accepted_by") @db.Uuid
+  acceptanceKind     String?              @map("acceptance_kind") @db.VarChar(20)
+  cancelledAt        DateTime?            @map("cancelled_at")
+  revertOfTicketId   String?              @map("revert_of_ticket_id") @db.Uuid
+  revertedByTicketNo String?              @map("reverted_by_ticket_no") @db.VarChar(20)
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  messages           AgentTicketMessage[]
+  commands           AgentTicketCommand[]
+  events             AgentTicketEvent[]
+  notifications      AgentNotification[]
+
+  @@unique([requesterId, clientRequestId])
+  @@index([requesterId, updatedAt])
+  @@index([execState])
+  @@index([updatedAt])
+  @@map("agent_tickets")
+}
+
+model AgentTicketMessage {
+  id              String      @id @default(uuid()) @db.Uuid
+  ticketId        String      @map("ticket_id") @db.Uuid
+  authorId        String?     @map("author_id") @db.Uuid
+  kind            String      @db.VarChar(20)
+  body            String      @db.Text
+  clientRequestId String?     @map("client_request_id") @db.VarChar(64)
+  createdAt       DateTime    @default(now()) @map("created_at")
+  ticket          AgentTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@unique([ticketId, clientRequestId])
+  @@index([ticketId, createdAt])
+  @@map("agent_ticket_messages")
+}
+
+model AgentTicketCommand {
+  id              String      @id @default(uuid()) @db.Uuid
+  ticketId        String      @map("ticket_id") @db.Uuid
+  orderNo         BigInt      @unique @default(autoincrement()) @map("order_no")
+  type            String      @db.VarChar(20)
+  payload         Json
+  actorId         String      @map("actor_id") @db.Uuid
+  clientRequestId String?     @map("client_request_id") @db.VarChar(64)
+  state           String      @default("pending") @db.VarChar(12)
+  attempt         Int         @default(0)
+  leaseUntil      DateTime?   @map("lease_until")
+  leasedBy        String?     @map("leased_by") @db.VarChar(80)
+  result          Json?
+  settledAt       DateTime?   @map("settled_at")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+  ticket          AgentTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@unique([ticketId, clientRequestId])
+  @@index([state, orderNo])
+  @@index([ticketId, orderNo])
+  @@map("agent_ticket_commands")
+}
+
+model AgentTicketEvent {
+  id        String      @id @default(uuid()) @db.Uuid
+  orderNo   BigInt      @unique @default(autoincrement()) @map("order_no")
+  ticketId  String      @map("ticket_id") @db.Uuid
+  seq       Int
+  type      String      @db.VarChar(20)
+  data      Json
+  at        DateTime
+  createdAt DateTime    @default(now()) @map("created_at")
+  ticket    AgentTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@unique([ticketId, seq])
+  @@index([type, createdAt])
+  @@map("agent_ticket_events")
+}
+
+model AgentNotification {
+  id        String      @id @default(uuid()) @db.Uuid
+  userId    String      @map("user_id") @db.Uuid
+  ticketId  String      @map("ticket_id") @db.Uuid
+  kind      String      @db.VarChar(30)
+  dedupeKey String      @map("dedupe_key") @db.VarChar(120)
+  readAt    DateTime?   @map("read_at")
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  ticket    AgentTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt])
+  @@map("agent_notifications")
+}
+
+model AgentTicketWorker {
+  workerId        String   @id @map("worker_id") @db.VarChar(80)
+  version         String   @db.VarChar(80)
+  queueLength     Int      @map("queue_length")
+  currentTicketNo String?  @map("current_ticket_no") @db.VarChar(20)
+  lastSeenAt      DateTime @map("last_seen_at")
+
+  @@map("agent_ticket_workers")
+}
