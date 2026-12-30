@@ -7,9 +7,9 @@ import { AgentThread } from "../../components/agent/agent-thread";
 import { AgentToolbar } from "../../components/agent/agent-toolbar";
 import { ErrorState, LoadingState } from "../../components/feedback/states";
 import { EMPTY_BRANCHES, addBranch, ancestryOf, isBranchState, parentOf, revealing, selectVersion, versionsOf, visiblePath, type BranchState } from "../../features/agent-chat/chat/branches";
-import { browserSessionStore, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
+import { browserSessionStore, getDraftVersion, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
 import { translatorFor } from "../../features/agent-chat/i18n";
-import { getUserGeneration, syncActiveUser, useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
+import { getUserGeneration, useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
 import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { cacheAccessLevel, clearCachedSession, readCachedSession, writeCachedSession } from "../../lib/agent-cache";
@@ -97,7 +97,6 @@ function AgentPageInner() {
   const [submittedTickets, setSubmittedTickets] = useState<Record<string, TicketDraftTicketInfo>>({});
   const [ticketUpdates, setTicketUpdates] = useState<Record<string, { ticket_no: string | null; display_status: string }>>({});
   const userId = profile?.id ?? null;
-  syncActiveUser(userId);
   const level = cacheAccessLevel(profile?.role_keys ?? []);
   const cache = useMemo(() => {
     const store = userId ? openAgentCacheStore() : null;
@@ -105,6 +104,7 @@ function AgentPageInner() {
   }, [userId, level]);
   const drafts = useMemo(() => (cache ? { ...cache, session: browserSessionStore() } : null), [cache]);
   const typed = useRef(0);
+  const latestInputRef = useRef("");
   const prevCacheUserRef = useRef<string | null | undefined>(undefined);
   if (prevCacheUserRef.current !== userId) {
     prevCacheUserRef.current = userId;
@@ -127,12 +127,14 @@ function AgentPageInner() {
 
   const showDraft = useCallback((target: string | null, since = typed.current) => {
     if (typed.current !== since) return;
+    latestInputRef.current = "";
     setInput("");
-    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && typed.current === since) setInput(text); });
+    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && typed.current === since) { latestInputRef.current = text; setInput(text); } });
   }, [drafts]);
 
   const edit = useCallback((text: string) => {
     typed.current += 1;
+    latestInputRef.current = text;
     setInput(text);
     keepDraft(sessionId, text);
   }, [keepDraft, sessionId]);
@@ -176,8 +178,9 @@ function AgentPageInner() {
   }, [cache]);
 
   const hydrateSession = useCallback(async (targetSessionId: string, accept: () => boolean) => {
+    const startGen = getUserGeneration();
     const snapshot = (await apiGet<{ session_id: string; runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`)).data;
-    if (!accept()) return;
+    if (!accept() || getUserGeneration() !== startGen) return;
     if (cache) void writeCachedSession(cache.store, cache.userId, targetSessionId, snapshot.runs);
     const lastRun = snapshot.runs.at(-1);
     setHistory(snapshot.runs.slice(0, -1).map(turnFromSnapshotRun));
@@ -363,9 +366,10 @@ function AgentPageInner() {
     }
     if (!finished || !sessionId) return;
     const ticket = epoch.current;
+    const startGen = getUserGeneration();
     void apiGet<{ runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(sessionId)}`)
       .then(async ({ data }) => {
-        if (aliveRef.current && ticket === epoch.current) await writeCachedSession(cache.store, cache.userId, sessionId, data.runs);
+        if (aliveRef.current && ticket === epoch.current && getUserGeneration() === startGen) await writeCachedSession(cache.store, cache.userId, sessionId, data.runs);
       })
       .catch(() => undefined);
   }, [cache, revoked, sessionId, state.phase]);
@@ -387,13 +391,23 @@ function AgentPageInner() {
     const context = ancestryOf(ids, branches, parent);
     setPendingParent(parent);
     dispatch({ type: "SUBMIT", question, sessionId: sessionId ?? "pending" });
-    if (fromInput) setInput("");
+    if (fromInput) { latestInputRef.current = ""; setInput(""); }
     setScrollSignal((value) => value + 1);
     let activeSessionId = sessionId;
     const submitEpoch = epoch.current;
     const submitUserGen = getUserGeneration();
     const sameUser = () => getUserGeneration() === submitUserGen;
     const canUpdateUi = () => aliveRef.current && sameUser() && submitEpoch === epoch.current;
+    const saveMovedDraft = (targetId: string | null, text: string) => {
+      if (!drafts) return;
+      if (targetId !== sessionId) {
+        const targetVersion = getDraftVersion(drafts, targetId);
+        void saveDraft(drafts, sessionId, "");
+        if (getDraftVersion(drafts, targetId) === targetVersion) void saveDraft(drafts, targetId, text);
+      } else {
+        void saveDraft(drafts, targetId, text);
+      }
+    };
     try {
       if (!activeSessionId) {
         activeSessionId = (await apiPost<{ session_id: string }>("/business-query/sessions")).data.session_id;
@@ -422,19 +436,76 @@ function AgentPageInner() {
           sessionsCtx.touchSession(activeSessionId, nowIso);
         }
       }
-      if (fromInput && drafts) void saveDraft(drafts, sessionId, "");
+      if (fromInput && drafts) {
+        if (canUpdateUi()) {
+          const current = latestInputRef.current;
+          if (current === "" || current.trim() === question) {
+            void saveDraft(drafts, sessionId, "");
+            if (activeSessionId !== sessionId) void saveDraft(drafts, activeSessionId, "");
+          } else {
+            saveMovedDraft(activeSessionId, current);
+          }
+        } else {
+          const sourceVersion = getDraftVersion(drafts, sessionId);
+          void loadDraft(drafts, sessionId).then((stored) => {
+            if (!sameUser() || getDraftVersion(drafts, sessionId) !== sourceVersion) return;
+            if (stored === "" || stored.trim() === question) {
+              void saveDraft(drafts, sessionId, "");
+              if (activeSessionId !== sessionId) void saveDraft(drafts, activeSessionId, "");
+            } else if (activeSessionId !== sessionId) {
+              saveMovedDraft(activeSessionId, stored);
+            }
+          });
+        }
+      }
       if (!canUpdateUi()) return;
       keepBranches(activeSessionId, addBranch(branches, created.run_id, parent));
       dispatch({ type: "RUN_CREATED", runId: created.run_id });
       followStream(created.run_id, 0);
     } catch (cause) {
       if (!sameUser()) return;
-      if (!resend && drafts) void saveDraft(drafts, sessionId, question);
-      if (!canUpdateUi()) return;
-      if (!resend) setInput(question);
+      const targetSessionId = activeSessionId ?? sessionId;
+      if (!resend && targetSessionId && targetSessionId !== sessionId && sessionsCtx) {
+        const nowIso = new Date().toISOString();
+        sessionsCtx.upsertSession({
+          session_id: targetSessionId,
+          title: null,
+          display_title: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      }
+      if (!canUpdateUi()) {
+        if (!resend && drafts) {
+          const sourceVersion = getDraftVersion(drafts, sessionId);
+          void loadDraft(drafts, sessionId).then((stored) => {
+            if (!sameUser() || getDraftVersion(drafts, sessionId) !== sourceVersion) return;
+            const nextText = stored === "" || stored.trim() === question ? question : stored;
+            if (targetSessionId !== sessionId && targetSessionId) saveMovedDraft(targetSessionId, nextText);
+            else void saveDraft(drafts, targetSessionId, nextText);
+          });
+        }
+        return;
+      }
+      let nextResend = resend;
+      if (!resend) {
+        const current = latestInputRef.current;
+        const shouldRestore = current === "" || current.trim() === question;
+        const nextText = shouldRestore ? question : current;
+        if (shouldRestore) {
+          latestInputRef.current = question;
+          setInput(question);
+        } else {
+          nextResend = { question, parent };
+        }
+        if (drafts) {
+          if (targetSessionId !== sessionId && targetSessionId) saveMovedDraft(targetSessionId, nextText);
+          else void saveDraft(drafts, targetSessionId, nextText);
+        }
+      }
       dispatch({ type: "RESET" });
       const message = cause instanceof ApiClientError ? cause.message : cause instanceof Error ? cause.message : translate.current("submitFailed");
-      setNotice({ message, action: "submit", resend });
+      setNotice({ message, action: "submit", resend: nextResend });
     } finally {
       submitLock.current = false;
     }

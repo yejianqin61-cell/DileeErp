@@ -17,7 +17,7 @@ import {
 import { cn } from "../../lib/utils";
 import { ApiClientError, apiGet, apiPost } from "../../lib/api-client";
 import { fetchSessionProfile, type SessionProfile } from "../../lib/session";
-import { SessionContext } from "../../lib/session-context";
+import { SessionContext, syncActiveUser } from "../../lib/session-context";
 import { canVisitPath, surfaceRoleName } from "../../lib/surface-permission";
 import { TicketSummaryContext } from "../../lib/ticket-summary-context";
 import { AgentSettingsMenu } from "../agent/agent-settings-menu";
@@ -66,6 +66,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     fetchSessionProfile().then((result) => {
       if (badgeUserRef.current !== result.id) {
         badgeUserRef.current = result.id;
+        syncActiveUser(result.id);
         summarySeqRef.current += 1;
         setTicketSummary(null);
         setTicketSummaryLoaded(false);
@@ -150,6 +151,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     }
     badgeUserRef.current = null;
+    syncActiveUser(null);
     summarySeqRef.current += 1;
     setTicketSummary(null);
     setTicketSummaryLoaded(false);

@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiClientError, apiDelete, apiGet, apiPatch } from "../../../lib/api-client";
 import type { AgentSessionSummary } from "../../../lib/agent-chat";
 import { formatBeijingDate } from "../../../lib/audit-time";
-import { useSessionProfile } from "../../../lib/session-context";
+import { getUserGeneration, syncActiveUser, useSessionProfile } from "../../../lib/session-context";
 import { translatorFor } from "../i18n";
 import { AgentSettingsContext } from "../settings/settings";
 
@@ -76,26 +76,15 @@ export function groupSessionsByBeijingDay(
   return result;
 }
 
-let activeUserId: string | null | undefined = undefined;
-let userGeneration = 0;
-
-export function syncActiveUser(userId: string | null): number {
-  if (activeUserId !== userId) {
-    activeUserId = userId;
-    userGeneration += 1;
-  }
-  return userGeneration;
-}
-
-export function getUserGeneration(): number {
-  return userGeneration;
-}
+export { getUserGeneration, syncActiveUser };
 
 export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   const profile = useSessionProfile();
   const userId = profile?.id ?? null;
-  syncActiveUser(userId);
   const userKey = userId ?? "__anon__";
+  useEffect(() => {
+    syncActiveUser(userId);
+  }, [userId]);
   return <AgentSessionsProviderInner key={userKey}>{children}</AgentSessionsProviderInner>;
 }
 

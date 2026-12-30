@@ -266,6 +266,7 @@ describe("U1 复审2 · 2. 提问在途去工单页与返回", () => {
     server.use(
       http.get("/api/v1/business-query/sessions", () => HttpResponse.json({ data: { sessions: [] }, meta: {} })),
       http.post("/api/v1/business-query/sessions", () => HttpResponse.json({ data: { session_id: "s-fail-new" }, meta: {} }, { status: 201 })),
+      http.get("/api/v1/business-query/sessions/s-fail-new", () => HttpResponse.json({ data: { session_id: "s-fail-new", runs: [] }, meta: {} })),
       http.post("/api/v1/business-query/sessions/s-fail-new/runs", () => {
         runPostCount += 1;
         return runDeferred.promise;
