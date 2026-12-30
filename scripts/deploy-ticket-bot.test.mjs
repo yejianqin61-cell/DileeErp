@@ -1184,3 +1184,38 @@ exec /bin/rmdir "$@"
     assert.equal(readFileSync(join(dest, "concurrent.json"), "utf8"), '{"concurrent":true}\n');
   });
 });
+
+test("返工9: mv 前一刻目标被创建并写入 live.json 时恢复非 0 且清理暂存目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "mv-race-parent");
+    const dest = join(parent, "dest");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
+    const fakeMv = join(fakeBin, "mv");
+    writeFileSync(
+      fakeMv,
+      `#!/usr/bin/env bash
+mkdir -p "${dest}"
+echo '{"live":true}' > "${dest}/live.json"
+exec "${realMv}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeMv, 0o755);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(readdirSync(parent), ["dest"]);
+    assert.deepEqual(readdirSync(dest), ["live.json"]);
+    assert.equal(readFileSync(join(dest, "live.json"), "utf8"), '{"live":true}\n');
+  });
+});

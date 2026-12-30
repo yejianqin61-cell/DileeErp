@@ -182,7 +182,7 @@ if [ -e "$DEST" ]; then
   rmdir "$DEST"
 fi
 
-if ! mv "$STAGE_DEST" "$DEST"; then
+if ! mv -T "$STAGE_DEST" "$DEST"; then
   if [ "$DEST_EXISTED" -eq 1 ] && [ ! -e "$DEST" ]; then
     mkdir "$DEST" 2>/dev/null || true
     if [ -n "$DEST_MODE" ]; then
