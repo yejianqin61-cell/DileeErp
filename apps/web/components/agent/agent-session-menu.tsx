@@ -20,6 +20,7 @@ export function AgentSessionMenu({
   onRename,
   onDelete,
   onTriggerRef,
+  testIdOnContainer = false,
 }: {
   idSuffix: string;
   open?: boolean;
@@ -32,6 +33,7 @@ export function AgentSessionMenu({
   onRename: () => void;
   onDelete: () => void;
   onTriggerRef?: (el: HTMLButtonElement | null) => void;
+  testIdOnContainer?: boolean;
 }) {
   const t = useTranslate();
   const { theme } = useContext(AgentSettingsContext);
@@ -119,7 +121,7 @@ export function AgentSessionMenu({
           aria-describedby={undefined}
           className={cn("agent-sidebar-menu", themeStyles.root)}
           data-agent-theme={theme}
-          data-testid={menuTestId}
+          data-testid={testIdOnContainer ? menuTestId : undefined}
           style={menuAnchor ? { top: `${menuAnchor.top}px`, left: `${menuAnchor.left}px` } : undefined}
           onKeyDown={handleMenuKeyDown}
           onOpenAutoFocus={(event) => {
@@ -146,6 +148,7 @@ export function AgentSessionMenu({
           <div
             role="menu"
             className="agent-sidebar-menu-list"
+            data-testid={testIdOnContainer ? undefined : menuTestId}
             aria-labelledby={titleId}
             aria-describedby={deleteDisabled ? hintId : undefined}
           >

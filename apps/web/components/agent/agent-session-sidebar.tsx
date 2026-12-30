@@ -236,6 +236,7 @@ export function AgentSessionSidebar() {
                             else setMenuOpenId((prev) => (prev === session.session_id ? null : prev));
                           }}
                           menuTestId="agent-sidebar-menu"
+                          testIdOnContainer
                           triggerTestId="agent-sidebar-more"
                           triggerClassName="agent-sidebar-item-more"
                           triggerIconSize={15}

@@ -45,20 +45,41 @@ async function uploadTicketAttachment(file: File, signal: AbortSignal): Promise<
   return result.data.id;
 }
 
+export type TicketAttachmentsUploaderLabels = {
+  add?: string;
+  uploadAria?: string;
+  tip?: string;
+  uploading?: string;
+  uploaded?: string;
+  failed?: string;
+  retry?: string;
+  remove?: string;
+};
+
 export function TicketAttachmentsUploader({
   items,
   onChange,
   disabled = false,
   inputTestId = "ticket-attachment-input",
+  compact = false,
+  hideTrigger = false,
+  externalInputRef,
+  labels,
 }: {
   items: TicketUploadItem[];
   onChange: (updater: (prev: TicketUploadItem[]) => TicketUploadItem[]) => void;
   disabled?: boolean;
   inputTestId?: string;
+  compact?: boolean;
+  hideTrigger?: boolean;
+  externalInputRef?: React.RefObject<HTMLInputElement | null>;
+  labels?: TicketAttachmentsUploaderLabels;
 }) {
   const [validationError, setValidationError] = useState("");
   const seqRef = useRef(0);
   const controllersRef = useRef(new Map<string, AbortController>());
+  const internalInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = externalInputRef ?? internalInputRef;
 
   useEffect(() => {
     const controllers = controllersRef.current;
@@ -164,6 +185,113 @@ export function TicketAttachmentsUploader({
     onChange((prev) => prev.filter((item) => item.localId !== localId));
   }
 
+  const addLabel = labels?.add ?? "添加附件";
+  const uploadAria = labels?.uploadAria ?? "上传附件";
+  const tipText =
+    labels?.tip ??
+    `PDF、JPG、PNG、Excel，最多 ${MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB。${TICKET_ATTACHMENT_HINT}`;
+  const uploadingText = labels?.uploading ?? "上传中";
+  const uploadedText = labels?.uploaded ?? "已上传";
+  const failedText = labels?.failed ?? "上传失败";
+  const retryText = labels?.retry ?? "重试";
+  const removeText = labels?.remove ?? "移除";
+
+  const hiddenInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      className={listStyles.srOnlyInput}
+      multiple
+      accept={TICKET_ATTACHMENT_ACCEPT}
+      disabled={disabled}
+      aria-label={uploadAria}
+      data-testid={inputTestId}
+      onChange={(event) => {
+        handleSelectFiles(event.target.files);
+        event.target.value = "";
+      }}
+    />
+  );
+
+  if (compact) {
+    return (
+      <div className={styles.uploader}>
+        {hideTrigger ? (
+          hiddenInput
+        ) : (
+          <div className={listStyles.attachRow}>
+            <button
+              type="button"
+              className={`${listStyles.attachButton} ${disabled ? listStyles.attachButtonDisabled : ""}`}
+              disabled={disabled}
+              title={tipText}
+              aria-describedby={`${inputTestId}-tip`}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+              <span>{addLabel}</span>
+            </button>
+            <span id={`${inputTestId}-tip`} className="sr-only">
+              {tipText}
+            </span>
+            {hiddenInput}
+          </div>
+        )}
+        {validationError && (
+          <p className={styles.errorText} role="alert">
+            {validationError}
+          </p>
+        )}
+        {items.length > 0 && (
+          <ul className={styles.uploadChips} data-testid={`${inputTestId}-list`}>
+            {items.map((item) => (
+              <li
+                key={item.localId}
+                className={`${styles.uploadChip} ${item.status === "failed" ? styles.uploadChipFailed : ""}`}
+              >
+                <Paperclip size={12} aria-hidden="true" />
+                <span className={styles.uploadChipName}>{item.name}</span>
+                {item.status === "uploading" && (
+                  <span className={styles.mutedText} role="status">
+                    <LoaderCircle size={11} className="spin" aria-hidden="true" /> {uploadingText}
+                  </span>
+                )}
+                {item.status === "uploaded" && (
+                  <span className="sr-only" role="status">{uploadedText}</span>
+                )}
+                {item.status === "failed" && (
+                  <>
+                    <span className={styles.uploadFail} role="alert">
+                      {item.error || failedText}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.uploadChipAction}
+                      disabled={disabled}
+                      aria-label={`${retryText} ${item.name}`}
+                      onClick={() => handleRetry(item)}
+                    >
+                      <RotateCcw size={11} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className={styles.uploadChipAction}
+                  disabled={disabled}
+                  aria-label={`${removeText} ${item.name}`}
+                  onClick={() => handleRemove(item.localId)}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={styles.uploader}>
       <div className={listStyles.attachRow}>
@@ -171,20 +299,8 @@ export function TicketAttachmentsUploader({
           className={`${listStyles.attachButton} ${disabled ? listStyles.attachButtonDisabled : ""}`}
         >
           <Paperclip size={15} aria-hidden="true" />
-          <span>添加附件</span>
-          <input
-            type="file"
-            className={listStyles.srOnlyInput}
-            multiple
-            accept={TICKET_ATTACHMENT_ACCEPT}
-            disabled={disabled}
-            aria-label="上传附件"
-            data-testid={inputTestId}
-            onChange={(event) => {
-              handleSelectFiles(event.target.files);
-              event.target.value = "";
-            }}
-          />
+          <span>{addLabel}</span>
+          {hiddenInput}
         </label>
         <span className={styles.mutedText}>
           PDF、JPG、PNG、Excel，最多 {MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB

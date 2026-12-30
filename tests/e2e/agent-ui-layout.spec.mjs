@@ -529,4 +529,99 @@ test.describe("agent-ui-layout e2e", () => {
       }
     });
   }
+
+  test("u3.draft_card_layout_736px_and_buttons_visible_1280x800", async ({ browser }) => {
+    const sessionRow = await prisma.agentSession.create({
+      data: {
+        userId: user.id,
+        title: "筛选栏间距太挤",
+      },
+    });
+    const runRow = await prisma.agentRun.create({
+      data: {
+        sessionId: sessionRow.id,
+        userId: user.id,
+        clientMessageId: "00000000-0000-4000-8000-000000000301",
+        question: "销售订单列表，太挤了，间距改成 12px",
+        state: "completed",
+        answer: "整理好了，你看对不对。",
+        accessLevel: "full",
+      },
+    });
+    await prisma.agentRunEvent.create({
+      data: {
+        runId: runRow.id,
+        seq: 1,
+        type: "ticket_draft",
+        payload: {
+          title: "调宽销售订单列表的筛选栏间距",
+          goal: "把销售订单列表筛选栏各项之间的间距统一改为 12px，避免选项挤在一起。",
+          acceptance: ["筛选栏各项间距都是 12px", "筛选条件和查询结果不受影响"],
+          module: "sales",
+          page_path: "/sales/orders",
+          finance_related: false,
+          open_questions: [],
+          original_text: "销售订单列表，太挤了，间距改成 12px",
+          similar: [],
+        },
+      },
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+    const page = await context.newPage();
+    const collector = attachErrorCollector(page);
+    try {
+      await uiLogin(page, baseURL, user.username, user.password);
+      await page.goto(`${baseURL}/agent?session=${encodeURIComponent(sessionRow.id)}`);
+      const card = page.getByTestId("ticket-draft-card");
+      await expect(card).toBeVisible({ timeout: 15_000 });
+      await page.getByTestId("ticket-draft-bar").scrollIntoViewIfNeeded();
+
+      const metrics = await page.evaluate(() => {
+        const threadRect = document.querySelector('[data-testid="agent-thread"]').getBoundingClientRect();
+        const cardRect = document.querySelector('[data-testid="ticket-draft-card"]').getBoundingClientRect();
+        const bar = document.querySelector('[data-testid="ticket-draft-bar"]');
+        const buttons = Array.from(bar.querySelectorAll("button")).map((btn) => {
+          const r = btn.getBoundingClientRect();
+          return {
+            text: btn.textContent?.trim(),
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+          };
+        });
+        return {
+          threadWidth: threadRect.width,
+          cardWidth: cardRect.width,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          buttons,
+        };
+      });
+
+      await expectNear(metrics.cardWidth, 736, "draft card width 736px");
+      await expectNear(metrics.cardWidth, metrics.threadWidth, "draft card matches thread width");
+      expect(metrics.scrollWidth, "no horizontal overflow").toBeLessThanOrEqual(metrics.innerWidth);
+      expect(metrics.buttons.length, "three action buttons in bar").toBe(3);
+      for (const btn of metrics.buttons) {
+        expect(btn.width, `${btn.text} visible width`).toBeGreaterThan(0);
+        expect(btn.height, `${btn.text} visible height`).toBeGreaterThan(0);
+        expect(btn.left, `${btn.text} within left viewport`).toBeGreaterThanOrEqual(0);
+        expect(btn.right, `${btn.text} within right viewport`).toBeLessThanOrEqual(metrics.innerWidth);
+        expect(btn.top, `${btn.text} within top viewport`).toBeGreaterThanOrEqual(0);
+        expect(btn.bottom, `${btn.text} within bottom viewport`).toBeLessThanOrEqual(metrics.innerHeight);
+      }
+
+      collector.assertNone();
+    } finally {
+      await context.close();
+      await prisma.agentRunEvent.deleteMany({ where: { runId: runRow.id } });
+      await prisma.agentRun.deleteMany({ where: { sessionId: sessionRow.id } });
+      await prisma.agentSession.deleteMany({ where: { id: sessionRow.id } });
+    }
+  });
 });

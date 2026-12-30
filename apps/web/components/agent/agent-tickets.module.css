@@ -95,6 +95,63 @@
   gap: 6px;
 }
 
+.uploadChips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.uploadChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--agent-border, var(--border));
+  border-radius: 999px;
+  background: var(--agent-sidebar-bg, var(--surface-muted));
+  color: var(--agent-text-secondary, var(--text));
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.uploadChipFailed {
+  border-color: var(--agent-danger, var(--danger));
+  background: var(--agent-danger-bg, var(--surface-muted));
+}
+
+.uploadChipName {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uploadChipAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--agent-text-muted, var(--text-muted));
+  cursor: pointer;
+}
+
+.uploadChipAction:hover:not(:disabled) {
+  background: var(--agent-hover-bg, var(--surface));
+  color: var(--agent-text, var(--text));
+}
+
+.uploadChipAction:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .notifButton {
   gap: 6px;
 }
