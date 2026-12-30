@@ -16,6 +16,8 @@ import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
 import { resolveDisplayStatus } from "./display-status";
 import { TicketCommandsService } from "./ticket-commands.service";
+import { TicketEventsService } from "./ticket-events.service";
+import { TicketNotificationsService } from "./ticket-notifications.service";
 import {
   isTicketActionRequired,
   resolveAvailableActions,
@@ -228,6 +230,8 @@ export class TicketsService {
     private readonly prisma: PrismaService,
     private readonly projection: TicketProjectionService,
     private readonly commands: TicketCommandsService,
+    private readonly events: TicketEventsService,
+    private readonly notifications: TicketNotificationsService,
     private readonly audit: AuditService,
     private readonly attachments: AttachmentsService,
     @Optional() private readonly config?: ConfigService,
@@ -463,6 +467,7 @@ export class TicketsService {
         };
       });
       this.commands.notifyCommandAvailable();
+      this.events.emitChanged();
       return created;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
@@ -658,9 +663,11 @@ export class TicketsService {
       if (this.isActionRequired(row, roleKeys, user.id)) actionRequired += 1;
     }
     const worker = await this.projection.getWorkerStatus();
+    const unread = await this.notifications.countUnread(user.id);
     const enabled = this.isEnabled();
     return {
       action_required: actionRequired,
+      unread,
       worker,
       enabled,
       can_create: enabled && roleKeys.length > 0,
@@ -964,6 +971,7 @@ export class TicketsService {
       if (outcome.created) {
         this.commands.notifyCommandAvailable();
       }
+      this.events.emitChanged();
       return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
@@ -1158,6 +1166,7 @@ export class TicketsService {
         if (outcome.created) {
           this.commands.notifyCommandAvailable();
         }
+        this.events.emitChanged();
         return outcome.result;
       } catch (error) {
         if (isUniqueConstraintError(error)) {
@@ -1228,6 +1237,7 @@ export class TicketsService {
       if (outcome.created) {
         this.commands.notifyCommandAvailable();
       }
+      this.events.emitChanged();
       return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
@@ -1377,6 +1387,7 @@ export class TicketsService {
               updatedAt: now,
             },
           });
+          await this.notifications.markTicketKindsRead(tx, latest.id, ["awaiting_acceptance"], now);
           await this.audit.record(
             "agent_ticket.accept_ok",
             "agent_ticket",
@@ -1451,6 +1462,7 @@ export class TicketsService {
       if (outcome.created) {
         this.commands.notifyCommandAvailable();
       }
+      this.events.emitChanged();
       return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
