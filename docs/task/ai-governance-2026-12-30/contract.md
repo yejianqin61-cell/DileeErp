@@ -1,0 +1,120 @@
+# 工单桥接契约 v1
+
+日期：2026-12-30｜版本：1.0｜读者：T3–T12 的开发者｜上游：[AI 大治理 v1.1](../../design/dilee-ai-governance-2026-12-30.md) 第 4–6 节
+
+两端以本文为准。发现矛盾或缺口时**停下并上报**，不自行补一个字段。
+
+## 1. 总则
+
+- API 前缀 `/api/v1`。响应用现有信封 `{data, meta}`，错误用现有异常过滤器格式，带稳定的 `code`。
+- 字段用 `snake_case`，时间用 ISO 8601 UTC。
+- 数据库是需求、消息、验收的权威；机器人文件是执行状态的权威。
+- 工单号只由机器人分配。
+
+## 2. 内部接口的防护
+
+- 环境变量 `TICKET_WORKER_KEY`，两端相同，至少 32 字符。API 未配置或过短时，内部接口一律返回 404。
+- 请求头 `x-worker-key`，用定长哈希后的 `timingSafeEqual` 比较。错误返回 404，不说明原因。
+- 请求带有 `x-forwarded-for` 时返回 404：nginx 转发的请求都带这个头，机器人直连不带。
+- 日志不打印密钥和命令正文。
+
+## 3. 命令
+
+`POST /internal/ticket-worker/claim`
+- 请求 `{worker_id, version, wait_ms}`，`wait_ms` 取 0–20000。
+- 响应 `{data:{command:null}}`，或：
+
+```json
+{"command_id":"uuid","type":"submit","ticket_id":"uuid","ticket_no":null,
+ "payload":{},"attempt":1,"lease_until":"2026-12-30T12:00:00.000Z"}
+```
+
+- 租约 60 秒。到期未确认可再次领取，`attempt` 加一。
+- 同一工单的命令按创建顺序领取；前一条未结束时，后一条不可领取。不同工单互不阻塞。
+- 长等待期间不占用数据库事务；客户端断开时立即停止等待。
+
+`POST /internal/ticket-worker/commands/:command_id/ack`
+- 请求 `{status:"accepted"|"rejected", ticket_no?, code?, message?, data?}`。
+- `accepted` 表示机器人**已持久接收**，不表示工单执行完。
+- 重复确认：内容相同返回 200；内容不同返回 409 `COMMAND_ALREADY_SETTLED`。
+
+命令状态：`pending` → `leased` → `accepted` | `rejected`。
+
+| type | payload | accepted 时的 data |
+|---|---|---|
+| `submit` | `{text, brief?, title?, page_path?, attachments:[{id,file_name}]}` | `{bot_ticket_id}`，外层必带 `ticket_no` |
+| `append` | `{text, message_id, attachments}` | `{}` |
+| `cancel` | `{}` | `{}`，只允许 `received`、`queued`、`needs_info` |
+| `kill` | `{}` | `{}`，只对当前执行的工单 |
+| `continue` | `{}` | `{}`，只对疑似卡住的工单 |
+| `retry` | `{}` | `{}`，只允许 `failed`、`needs_info` |
+| `redeploy` | `{}` | `{}`，只允许部署失败的 `gated` 和 `rolled_back` |
+| `revert_preview` | `{}` | 见下 |
+| `revert_confirm` | `{target_ticket_no, preview_main_sha}` | `{bot_ticket_id}`，外层必带新单的 `ticket_no` |
+
+`revert_preview` 的 data：`{main_sha, merges, files, later_overlaps, touches_database, already_reverted_by}`。
+`revert_confirm` 的 `ticket_id` 是**新建的撤销单**。当前主干提交与 `preview_main_sha` 不同则拒绝。
+
+拒绝码：`TICKET_NOT_FOUND`、`INVALID_STATE`、`NOT_ACTIVE`、`PREVIEW_STALE`、`NOTHING_TO_REVERT`、`REVERT_BLOCKED`、`WORKSPACE_UNAVAILABLE`、`INVALID_PAYLOAD`、`INTERNAL_ERROR`。
+
+## 4. 事件
+
+`POST /internal/ticket-worker/events`，请求 `{events:[…]}`，1–100 条：
+
+```json
+{"bot_ticket_id":"tk_x","web_ticket_id":"uuid 或 null","ticket_no":"T-0065",
+ "seq":1,"type":"snapshot","at":"2026-12-30T12:00:00.000Z","data":{}}
+```
+
+- 响应 `{data:{accepted:n, duplicates:n}}`。整批在一个事务内。
+- `seq` 每张工单从 1 递增，由机器人持久保存。`(ticket, seq)` 唯一，重复的静默计入 `duplicates`。
+- 找不到工单时：`web_ticket_id` 非空则返回 409 `TICKET_UNKNOWN`；为空则新建 `source=feishu`、`requester_id=null` 的工单。
+- 只有 `seq` 大于 `last_seq` 的事件才更新投影。
+
+类型与 data：
+- `snapshot`：完整执行快照，见下。状态每次变化都要发。
+- `progress`：`{phase, files_changed}`，只在阶段变化时发。
+- `notice`：`{text}`，机器人原本要发给用户的提示。
+
+快照字段：
+
+```json
+{"state":"building","turns_count":1,"original_text":"…","created_at":"…","updated_at":"…",
+ "branch":null,"base_sha":null,"revert_of":null,"reverted_by":null,
+ "watch":{"asked_at":"…","detail":"…","decided":null},
+ "result":{"outcome":"completed","summary":"…","duration_ms":1,"at":"…"},
+ "deploy":{"ok":true,"rolled_back":false,"release":"sha","failure":null,"warning":null,"at":"…"}}
+```
+
+`watch`、`result`、`deploy` 可为 `null`。`deploy` 取自部署引擎的结论，引擎已用健康接口核对过版本。
+
+## 5. 心跳与导入
+
+- `POST /internal/ticket-worker/heartbeat`：`{worker_id, version, queue_length, current_ticket_no}`，每 30 秒一次。90 秒内有心跳或领取即为在线。
+- `POST /internal/ticket-worker/import`：`{tickets:[{bot_ticket_id, ticket_no, last_seq, turns:[{text,at,kind}], snapshot}]}`，1–50 条。
+  - 新建为 `source=import`；终态工单 `acceptance_kind=import`，不产生通知。
+  - 已存在且 `source` 不是 `import` 的跳过。响应 `{created, updated, skipped}`。
+
+## 6. 用户看到的状态
+
+纯函数，输入投影和验收字段，按顺序取第一个匹配：
+
+| 条件 | `display_status` | 文案 |
+|---|---|---|
+| 已取消 | `cancelled` | 已取消 |
+| 还没有 `exec_state` | `queued` | 排队中 |
+| `received`、`queued` | `queued` | 排队中 |
+| `needs_info` | `needs_info` | 需要补充 |
+| `building` | `building` | 修改中 |
+| `deploying`，或 `gated` 且没有失败的 deploy | `deploying` | 上线中 |
+| `gated` 且 `deploy.ok=false`，或 `rolled_back` | `not_live` | 未上线 |
+| `done` 且 `accepted_at` 为空 | `awaiting_acceptance` | 待验收 |
+| `done` 且 `accepted_at` 非空 | `completed` | 已完成 |
+| `failed` | `failed` | 未成功 |
+
+未知的 `exec_state` 显示为 `unknown`「状态未知」，不得猜测。
+「已撤销」由 `reverted_by_ticket_no` 另行标出，不改变上面的状态。
+
+## 7. 开关
+
+`AGENT_TICKETS_ENABLED` 只有等于 `true` 才开启，默认关闭。关闭后公开写接口返回 503 `AGENT_TICKETS_DISABLED`；公开读接口和内部接口照常，让进行中的工单走完。
