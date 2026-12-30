@@ -56,14 +56,24 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const badgeUserRef = useRef<string | null>(null);
+  const authSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const loggingOutRef = useRef(false);
   const profileId = profile?.id ?? null;
   const canVisitAgent = profile ? canVisitPath(profile.surface_sections, "/agent") : false;
   useEffect(() => {
-    if (pathname === "/login") { setReady(true); setAuthError(""); return; }
-    setReady(false); setAuthError("");
+    if (pathname === "/login") {
+      authSeqRef.current += 1;
+      setReady(true);
+      setAuthError("");
+      return;
+    }
+    const seq = ++authSeqRef.current;
+    let cancelled = false;
+    setReady(false);
+    setAuthError("");
     fetchSessionProfile().then((result) => {
+      if (cancelled || seq !== authSeqRef.current) return;
       if (badgeUserRef.current !== result.id) {
         badgeUserRef.current = result.id;
         syncActiveUser(result.id);
@@ -75,12 +85,27 @@ export function AppShell({ children }: { children: ReactNode }) {
       setProfile(result);
       setReady(true);
     }).catch((cause) => {
-      if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) {
+      if (cancelled || seq !== authSeqRef.current) return;
+      if (
+        cause instanceof ApiClientError &&
+        SESSION_LOST_CODES.includes(cause.code)
+      ) {
+        badgeUserRef.current = null;
+        syncActiveUser(null);
+        summarySeqRef.current += 1;
+        setTicketSummary(null);
+        setTicketSummaryLoaded(false);
+        setTicketSummaryError("");
+        setProfile(null);
         void clearSessionCache().finally(() => { window.location.href = "/login"; });
         return;
       }
-      setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试"); setReady(true);
+      setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试");
+      setReady(true);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [pathname]);
   const refreshTicketSummary = useCallback(async () => {
     if (!profileId || !canVisitAgent) return;

@@ -9,7 +9,7 @@ import { ErrorState, LoadingState } from "../../components/feedback/states";
 import { EMPTY_BRANCHES, addBranch, ancestryOf, isBranchState, parentOf, revealing, selectVersion, versionsOf, visiblePath, type BranchState } from "../../features/agent-chat/chat/branches";
 import { browserSessionStore, getDraftVersion, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
 import { translatorFor } from "../../features/agent-chat/i18n";
-import { getUserGeneration, useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
+import { getUserGeneration, publishSessionEvent, useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
 import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { cacheAccessLevel, clearCachedSession, readCachedSession, writeCachedSession } from "../../lib/agent-cache";
@@ -395,6 +395,7 @@ function AgentPageInner() {
     setScrollSignal((value) => value + 1);
     let activeSessionId = sessionId;
     const submitEpoch = epoch.current;
+    const submitUserId = userId;
     const submitUserGen = getUserGeneration();
     const sameUser = () => getUserGeneration() === submitUserGen;
     const canUpdateUi = () => aliveRef.current && sameUser() && submitEpoch === epoch.current;
@@ -422,19 +423,24 @@ function AgentPageInner() {
       })).data;
       if (!sameUser()) return;
       const nowIso = new Date().toISOString();
-      if (sessionsCtx) {
-        if (!sessionId) {
-          const collapsed = truncateSessionTitle(question);
-          sessionsCtx.upsertSession({
+      if (!sessionId) {
+        const collapsed = truncateSessionTitle(question);
+        publishSessionEvent(submitUserId, submitUserGen, {
+          type: "upsert",
+          session: {
             session_id: activeSessionId,
             title: null,
             display_title: collapsed || null,
             created_at: nowIso,
             updated_at: nowIso,
-          });
-        } else {
-          sessionsCtx.touchSession(activeSessionId, nowIso);
-        }
+          },
+        });
+      } else {
+        publishSessionEvent(submitUserId, submitUserGen, {
+          type: "touch",
+          sessionId: activeSessionId,
+          updatedAt: nowIso,
+        });
       }
       if (fromInput && drafts) {
         if (canUpdateUi()) {
@@ -465,14 +471,17 @@ function AgentPageInner() {
     } catch (cause) {
       if (!sameUser()) return;
       const targetSessionId = activeSessionId ?? sessionId;
-      if (!resend && targetSessionId && targetSessionId !== sessionId && sessionsCtx) {
+      if (!resend && targetSessionId && targetSessionId !== sessionId) {
         const nowIso = new Date().toISOString();
-        sessionsCtx.upsertSession({
-          session_id: targetSessionId,
-          title: null,
-          display_title: null,
-          created_at: nowIso,
-          updated_at: nowIso,
+        publishSessionEvent(submitUserId, submitUserGen, {
+          type: "upsert",
+          session: {
+            session_id: targetSessionId,
+            title: null,
+            display_title: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
         });
       }
       if (!canUpdateUi()) {
@@ -509,7 +518,7 @@ function AgentPageInner() {
     } finally {
       submitLock.current = false;
     }
-  }, [branches, drafts, followStream, history, input, keepBranches, sessionId, sessionsCtx, state, syncing]);
+  }, [branches, drafts, followStream, history, input, keepBranches, sessionId, state, syncing, userId]);
 
   const submitRef = useRef(submit);
   useEffect(() => { submitRef.current = submit; }, [submit]);

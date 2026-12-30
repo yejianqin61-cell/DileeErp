@@ -78,6 +78,51 @@ export function groupSessionsByBeijingDay(
 
 export { getUserGeneration, syncActiveUser };
 
+export type SessionMutationEvent =
+  | { type: "upsert"; session: AgentSessionSummary }
+  | { type: "touch"; sessionId: string; updatedAt: string }
+  | { type: "rename"; sessionId: string; title: string };
+
+type SessionListener = {
+  userId: string;
+  handle: (event: SessionMutationEvent) => void;
+};
+
+const sessionListeners = new Set<SessionListener>();
+
+function applySessionEvent(prev: AgentSessionSummary[], event: SessionMutationEvent): AgentSessionSummary[] {
+  if (event.type === "upsert") {
+    const existing = prev.find((item) => item.session_id === event.session.session_id);
+    if (existing) {
+      const merged = {
+        ...existing,
+        ...event.session,
+        title: event.session.title !== undefined ? event.session.title : existing.title,
+        display_title: event.session.display_title !== undefined ? event.session.display_title : existing.display_title,
+      };
+      return [merged, ...prev.filter((item) => item.session_id !== event.session.session_id)];
+    }
+    return [event.session, ...prev];
+  }
+  if (event.type === "touch") {
+    const existing = prev.find((item) => item.session_id === event.sessionId);
+    if (!existing) return prev;
+    return [{ ...existing, updated_at: event.updatedAt }, ...prev.filter((item) => item.session_id !== event.sessionId)];
+  }
+  return prev.map((item) => (
+    item.session_id === event.sessionId ? { ...item, title: event.title, display_title: event.title } : item
+  ));
+}
+
+export function publishSessionEvent(userId: string | null, userGen: number, event: SessionMutationEvent): void {
+  if (!userId || userGen !== getUserGeneration()) return;
+  for (const listener of sessionListeners) {
+    if (listener.userId === userId) {
+      listener.handle(event);
+    }
+  }
+}
+
 export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   const profile = useSessionProfile();
   const userId = profile?.id ?? null;
@@ -85,10 +130,10 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncActiveUser(userId);
   }, [userId]);
-  return <AgentSessionsProviderInner key={userKey}>{children}</AgentSessionsProviderInner>;
+  return <AgentSessionsProviderInner key={userKey} userId={userId}>{children}</AgentSessionsProviderInner>;
 }
 
-function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
+function AgentSessionsProviderInner({ children, userId }: { children: ReactNode; userId: string | null }) {
   const { settings } = useContext(AgentSettingsContext);
   const translateRef = useRef(translatorFor(settings.locale));
   translateRef.current = translatorFor(settings.locale);
@@ -103,28 +148,59 @@ function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const handlersRef = useRef<SessionHandlers | null>(null);
   const requestSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const recentMutationsRef = useRef<Array<{ seq: number; event: SessionMutationEvent }>>([]);
+  const reloadInFlightRef = useRef(false);
   const aliveRef = useRef(true);
+
+  const handleMutation = useCallback((event: SessionMutationEvent) => {
+    if (!aliveRef.current) return;
+    mutationSeqRef.current += 1;
+    if (reloadInFlightRef.current) {
+      recentMutationsRef.current.push({ seq: mutationSeqRef.current, event });
+    }
+    setAllSessions((prev) => applySessionEvent(prev, event));
+  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
+    const listener: SessionListener | null = userId
+      ? { userId, handle: handleMutation }
+      : null;
+    if (listener) sessionListeners.add(listener);
     return () => {
       aliveRef.current = false;
       requestSeqRef.current += 1;
+      reloadInFlightRef.current = false;
+      recentMutationsRef.current = [];
+      if (listener) sessionListeners.delete(listener);
     };
-  }, []);
+  }, [handleMutation, userId]);
 
   const reload = useCallback(async () => {
     const seq = ++requestSeqRef.current;
+    const reloadMutationSeq = mutationSeqRef.current;
+    reloadInFlightRef.current = true;
+    recentMutationsRef.current = [];
     setLoading(true);
     setError("");
     setErrorCause(null);
     try {
       const response = await apiGet<{ sessions: AgentSessionSummary[] }>("/business-query/sessions");
       if (!aliveRef.current || seq !== requestSeqRef.current) return;
-      setAllSessions(response.data.sessions);
+      const pending = recentMutationsRef.current.filter((entry) => entry.seq > reloadMutationSeq);
+      recentMutationsRef.current = [];
+      reloadInFlightRef.current = false;
+      let merged = response.data.sessions;
+      for (const entry of pending) {
+        merged = applySessionEvent(merged, entry.event);
+      }
+      setAllSessions(merged);
       setLoaded(true);
     } catch (cause) {
       if (!aliveRef.current || seq !== requestSeqRef.current) return;
+      recentMutationsRef.current = [];
+      reloadInFlightRef.current = false;
       setErrorCause(cause);
       setError(cause instanceof ApiClientError ? cause.message : translateRef.current("historyFailed"));
       setLoaded(true);
@@ -138,37 +214,22 @@ function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
   }, [reload]);
 
   const upsertSession = useCallback((session: AgentSessionSummary) => {
-    if (!aliveRef.current) return;
-    setAllSessions((prev) => {
-      const existing = prev.find((item) => item.session_id === session.session_id);
-      if (existing) {
-        const merged = {
-          ...existing,
-          ...session,
-          title: session.title !== undefined ? session.title : existing.title,
-          display_title: session.display_title !== undefined ? session.display_title : existing.display_title,
-        };
-        return [merged, ...prev.filter((item) => item.session_id !== session.session_id)];
-      }
-      return [session, ...prev];
-    });
-  }, []);
+    const event: SessionMutationEvent = { type: "upsert", session };
+    if (userId) publishSessionEvent(userId, getUserGeneration(), event);
+    else handleMutation(event);
+  }, [handleMutation, userId]);
 
   const touchSession = useCallback((sessionId: string, updatedAt = new Date().toISOString()) => {
-    if (!aliveRef.current) return;
-    setAllSessions((prev) => {
-      const existing = prev.find((item) => item.session_id === sessionId);
-      if (!existing) return prev;
-      return [{ ...existing, updated_at: updatedAt }, ...prev.filter((item) => item.session_id !== sessionId)];
-    });
-  }, []);
+    const event: SessionMutationEvent = { type: "touch", sessionId, updatedAt };
+    if (userId) publishSessionEvent(userId, getUserGeneration(), event);
+    else handleMutation(event);
+  }, [handleMutation, userId]);
 
   const patchSessionTitle = useCallback((sessionId: string, title: string) => {
-    if (!aliveRef.current) return;
-    setAllSessions((prev) => prev.map((item) => (
-      item.session_id === sessionId ? { ...item, title, display_title: title } : item
-    )));
-  }, []);
+    const event: SessionMutationEvent = { type: "rename", sessionId, title };
+    if (userId) publishSessionEvent(userId, getUserGeneration(), event);
+    else handleMutation(event);
+  }, [handleMutation, userId]);
 
   const renameSession = useCallback(async (sessionId: string, title: string) => {
     setActionError("");

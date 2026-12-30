@@ -46,6 +46,17 @@ const profileA: SessionProfile = {
   module_keys: [],
 };
 
+const profileB: SessionProfile = {
+  id: "u-b",
+  username: "userb",
+  display_name: "用户B",
+  role_keys: ["qita"],
+  surface_roles: ["qita"],
+  surface_scope: "general",
+  surface_sections: ["dashboard", "business-query", "sales", "account"],
+  module_keys: [],
+};
+
 const ticketSummaryValue = {
   summary: {
     action_required: 0,
@@ -285,5 +296,131 @@ describe("U1 复审5 · 退出登录失败不误重置用户代际", () => {
     await userEvent.click(screen.getByRole("button", { name: /退出登录/ }));
     await screen.findByText("退出失败，请重试");
     expect(getUserGeneration()).toBe(genBefore);
+  });
+
+  it("AppShell 路由切换时晚到的旧 /auth/me 响应被丢弃", async () => {
+    const authA = deferred<Response>();
+    const authB = deferred<Response>();
+    let callCount = 0;
+
+    server.use(
+      http.get("/api/v1/auth/me", () => {
+        callCount += 1;
+        return callCount === 1 ? authA.promise : authB.promise;
+      }),
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json({ data: ticketSummaryValue.summary, meta: {} })),
+      http.get("/api/v1/business-query/sessions", () => HttpResponse.json({ data: { sessions: [] }, meta: {} })),
+    );
+
+    const genBefore = getUserGeneration();
+    nav.pathname = "/sales";
+    const view = render(renderWithAppShell("sales"));
+
+    nav.pathname = "/agent";
+    view.rerender(renderWithAppShell("agent"));
+
+    await act(async () => {
+      authB.resolve(HttpResponse.json({ data: profileB, meta: {} }));
+    });
+    await screen.findByTestId("agent-welcome");
+    const genAfterB = getUserGeneration();
+    expect(genAfterB).toBe(genBefore + 1);
+
+    await act(async () => {
+      authA.resolve(HttpResponse.json({ data: profileA, meta: {} }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(getUserGeneration()).toBe(genAfterB);
+  });
+
+  it("AppShell /auth/me 返回 401 时把当前用户置空", async () => {
+    server.use(
+      http.get("/api/v1/auth/me", () =>
+        HttpResponse.json({ error: { code: "UNAUTHORIZED", message: "未登录", details: [] } }, { status: 401 }),
+      ),
+    );
+
+    const genBefore = getUserGeneration();
+    render(renderWithAppShell("agent"));
+    await waitFor(() => expect(getUserGeneration()).toBe(genBefore + 1));
+  });
+});
+
+describe("U1 复审5 · 离开 /agent 到工单页后首问成功刷新左侧标题", () => {
+  it("首问在途切到 /agent/tickets 后成功返回，左侧显示提问标题", async () => {
+    const runDeferred = deferred<Response>();
+    let sessions: ReturnType<typeof makeSession>[] = [];
+
+    server.use(
+      http.get("/api/v1/auth/me", () => HttpResponse.json({ data: profileA, meta: {} })),
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json({ data: ticketSummaryValue.summary, meta: {} })),
+      http.get("/api/v1/business-query/sessions", () => HttpResponse.json({ data: { sessions }, meta: {} })),
+      http.post("/api/v1/business-query/sessions", () => {
+        sessions = [makeSession("s-ticket-new", null)];
+        return HttpResponse.json({ data: { session_id: "s-ticket-new" }, meta: {} }, { status: 201 });
+      }),
+      http.post("/api/v1/business-query/sessions/s-ticket-new/runs", () => runDeferred.promise),
+    );
+
+    const view = render(renderWithAppShell("agent"));
+    await screen.findByTestId("agent-welcome");
+    await userEvent.type(screen.getByLabelText("业务问题"), "工单页标题测试{Enter}");
+
+    await waitFor(() => expect(sessions).toHaveLength(1));
+    nav.pathname = "/agent/tickets";
+    view.rerender(renderWithAppShell("tickets"));
+    await screen.findByTestId("tickets-stub");
+    expect((await screen.findAllByTestId("agent-sidebar-item"))[0]).toHaveTextContent("空会话");
+
+    await act(async () => {
+      sessions = [makeSession("s-ticket-new", "工单页标题测试")];
+      runDeferred.resolve(HttpResponse.json({ data: { run_id: "r-ticket", state: "planning" }, meta: {} }, { status: 202 }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("agent-sidebar-item")[0]).toHaveTextContent("工单页标题测试");
+    });
+  });
+
+  it("在途 reload 晚于更新到达时，不得用旧标题覆盖新标题", async () => {
+    const runDeferred = deferred<Response>();
+    const staleListDeferred = deferred<Response>();
+    let sessions: ReturnType<typeof makeSession>[] = [];
+    let listCalls = 0;
+
+    server.use(
+      http.get("/api/v1/auth/me", () => HttpResponse.json({ data: profileA, meta: {} })),
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json({ data: ticketSummaryValue.summary, meta: {} })),
+      http.get("/api/v1/business-query/sessions", () => {
+        listCalls += 1;
+        if (listCalls === 2) return staleListDeferred.promise;
+        return HttpResponse.json({ data: { sessions }, meta: {} });
+      }),
+      http.post("/api/v1/business-query/sessions", () => {
+        sessions = [makeSession("s-stale-list", null)];
+        return HttpResponse.json({ data: { session_id: "s-stale-list" }, meta: {} }, { status: 201 });
+      }),
+      http.post("/api/v1/business-query/sessions/s-stale-list/runs", () => runDeferred.promise),
+    );
+
+    const view = render(renderWithAppShell("agent"));
+    await screen.findByTestId("agent-welcome");
+    await userEvent.type(screen.getByLabelText("业务问题"), "最新标题{Enter}");
+    await waitFor(() => expect(sessions).toHaveLength(1));
+
+    nav.pathname = "/agent/tickets";
+    view.rerender(renderWithAppShell("tickets"));
+    await screen.findByTestId("tickets-stub");
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    await act(async () => {
+      runDeferred.resolve(HttpResponse.json({ data: { run_id: "r-stale", state: "planning" }, meta: {} }, { status: 202 }));
+    });
+    await act(async () => {
+      staleListDeferred.resolve(HttpResponse.json({ data: { sessions: [makeSession("s-stale-list", null)] }, meta: {} }));
+    });
+    await waitFor(() => {
+      expect(screen.getAllByTestId("agent-sidebar-item")[0]).toHaveTextContent("最新标题");
+    });
   });
 });

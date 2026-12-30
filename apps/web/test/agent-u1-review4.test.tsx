@@ -346,13 +346,66 @@ for (const sessionKind of ["new", "existing"] as const) {
   }
 }
 
+type MatrixExpectation = {
+  runPostCount: number;
+  destSidebarTitles?: string[];
+  sidebarTitles: string[];
+  activeSessionId: string | null;
+  opened: "welcome" | "旧答" | "新答" | "empty-session";
+  input: string;
+};
+
+const MATRIX_QUESTION = "矩阵测试问题";
+
+const MATRIX_EXPECTATIONS: Record<string, MatrixExpectation> = {
+  "new|creating|tickets|success|same": { runPostCount: 1, destSidebarTitles: [MATRIX_QUESTION], sidebarTitles: [MATRIX_QUESTION], activeSessionId: "s-mat-new", opened: "empty-session", input: "" },
+  "new|creating|tickets|fail|same": { runPostCount: 1, destSidebarTitles: ["空会话"], sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: MATRIX_QUESTION },
+  "new|creating|sales|success|same": { runPostCount: 1, sidebarTitles: [MATRIX_QUESTION], activeSessionId: "s-mat-new", opened: "empty-session", input: "" },
+  "new|creating|sales|fail|same": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: MATRIX_QUESTION },
+  "new|asking|tickets|success|same": { runPostCount: 1, destSidebarTitles: [MATRIX_QUESTION], sidebarTitles: [MATRIX_QUESTION], activeSessionId: "s-mat-new", opened: "新答", input: "" },
+  "new|asking|tickets|fail|same": { runPostCount: 1, destSidebarTitles: ["空会话"], sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: MATRIX_QUESTION },
+  "new|asking|sales|success|same": { runPostCount: 1, sidebarTitles: [MATRIX_QUESTION], activeSessionId: "s-mat-new", opened: "新答", input: "" },
+  "new|asking|sales|fail|same": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: MATRIX_QUESTION },
+  "existing|asking|tickets|success|same": { runPostCount: 1, destSidebarTitles: ["已有对话"], sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: "" },
+  "existing|asking|tickets|fail|same": { runPostCount: 1, destSidebarTitles: ["已有对话"], sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+  "existing|asking|sales|success|same": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: "" },
+  "existing|asking|sales|fail|same": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+
+  "new|creating|tickets|success|A->B": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|creating|tickets|fail|A->B": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|creating|sales|success|A->B": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|creating|sales|fail|A->B": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|asking|tickets|success|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|asking|tickets|fail|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|asking|sales|success|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "new|asking|sales|fail|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "existing|asking|tickets|success|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "existing|asking|tickets|fail|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "existing|asking|sales|success|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+  "existing|asking|sales|fail|A->B": { runPostCount: 1, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: "" },
+
+  "new|creating|tickets|success|A->B->A": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: MATRIX_QUESTION },
+  "new|creating|tickets|fail|A->B->A": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: MATRIX_QUESTION },
+  "new|creating|sales|success|A->B->A": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: MATRIX_QUESTION },
+  "new|creating|sales|fail|A->B->A": { runPostCount: 0, sidebarTitles: [], activeSessionId: null, opened: "welcome", input: MATRIX_QUESTION },
+  "new|asking|tickets|success|A->B->A": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "新答", input: "" },
+  "new|asking|tickets|fail|A->B->A": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: "" },
+  "new|asking|sales|success|A->B->A": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "新答", input: "" },
+  "new|asking|sales|fail|A->B->A": { runPostCount: 1, sidebarTitles: ["空会话"], activeSessionId: "s-mat-new", opened: "empty-session", input: "" },
+  "existing|asking|tickets|success|A->B->A": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+  "existing|asking|tickets|fail|A->B->A": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+  "existing|asking|sales|success|A->B->A": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+  "existing|asking|sales|fail|A->B->A": { runPostCount: 1, sidebarTitles: ["已有对话"], activeSessionId: "s-mat-old", opened: "旧答", input: MATRIX_QUESTION },
+};
+
 describe("U1 离页 × 阶段 × 目标页 × 结果 × 换用户 矩阵（36 格）", () => {
   it.each(MATRIX_ROWS)(
     "$sessionKind / $leaveStage / 去 $dest / $outcome / 用户 $userChange",
     async ({ sessionKind, leaveStage, dest, outcome, userChange }) => {
       const createDeferred = deferred<Response>();
       const runDeferred = deferred<Response>();
-      const question = "矩阵测试问题";
+      const question = MATRIX_QUESTION;
+      const expected = MATRIX_EXPECTATIONS[`${sessionKind}|${leaveStage}|${dest}|${outcome}|${userChange}`];
       const targetSessionId = sessionKind === "new" ? "s-mat-new" : "s-mat-old";
       let currentProfile = profileA;
       let runPostCount = 0;
@@ -435,54 +488,40 @@ describe("U1 离页 × 阶段 × 目标页 × 结果 × 换用户 矩阵（36 �
         });
       }
 
-      const expectedRunPosts = leaveStage === "creating" && userChange !== "same" ? 0 : 1;
-      expect(runPostCount).toBe(expectedRunPosts);
+      expect(runPostCount).toBe(expected.runPostCount);
 
-      if (userChange === "same") {
-        if (dest === "tickets") {
-          const items = screen.queryAllByTestId("agent-sidebar-item");
-          if (sessionKind === "existing") {
-            expect(items.length).toBeGreaterThan(0);
-          } else if (leaveStage === "asking") {
-            expect(items.length).toBe(1);
-          }
-        }
+      if (expected.destSidebarTitles) {
+        await waitFor(() => {
+          expect(screen.queryAllByTestId("agent-sidebar-item").map((el) => el.textContent)).toEqual(expected.destSidebarTitles);
+        });
+      }
 
+      if (userChange !== "A->B->A") {
         nav.pathname = "/agent";
         view.rerender(renderWithAppShell("agent"));
         await screen.findByLabelText("业务问题");
-
-        if (sessionKind === "existing") {
-          expect(await screen.findByText("旧答")).toBeVisible();
-          expect(screen.getAllByTestId("agent-sidebar-item").length).toBeGreaterThan(0);
-        } else {
-          await waitFor(() => expect(screen.getAllByTestId("agent-sidebar-item").length).toBe(1));
-          if (outcome === "success") {
-            expect(screen.getAllByTestId("agent-sidebar-item")[0]).toHaveTextContent(question);
-            if (leaveStage === "asking") expect(await screen.findByText("新答")).toBeVisible();
-          }
-        }
-
-        const expectedInput = outcome === "fail" ? question : "";
-        await waitFor(() => expect(screen.getByLabelText("业务问题")).toHaveValue(expectedInput));
-      } else if (userChange === "A->B") {
-        nav.pathname = "/agent";
-        view.rerender(renderWithAppShell("agent"));
-        await screen.findByTestId("agent-welcome");
-        expect(screen.queryAllByTestId("agent-sidebar-item")).toHaveLength(0);
-        expect(screen.getByLabelText("业务问题")).toHaveValue("");
-      } else {
-        if (sessionKind === "existing") {
-          expect(await screen.findByText("旧答")).toBeVisible();
-          expect(screen.getByLabelText("业务问题")).toHaveValue(question);
-        } else if (leaveStage === "creating") {
-          expect(screen.getByLabelText("业务问题")).toHaveValue(question);
-          expect(screen.queryAllByTestId("agent-sidebar-item")).toHaveLength(0);
-        } else {
-          expect(screen.getByLabelText("业务问题")).toHaveValue("");
-          expect(screen.getAllByTestId("agent-sidebar-item")).toHaveLength(1);
-        }
       }
+
+      await waitFor(() => {
+        expect(screen.queryAllByTestId("agent-sidebar-item").map((el) => el.textContent)).toEqual(expected.sidebarTitles);
+      });
+
+      if (expected.activeSessionId) {
+        await waitFor(() => {
+          const active = screen.getAllByTestId("agent-sidebar-item").find((el) => el.getAttribute("aria-current") === "true");
+          expect(active?.getAttribute("data-session-id")).toBe(expected.activeSessionId);
+        });
+      } else {
+        expect(screen.queryAllByTestId("agent-sidebar-item").find((el) => el.getAttribute("aria-current") === "true")).toBeUndefined();
+      }
+
+      if (expected.opened === "welcome" || expected.opened === "empty-session") {
+        await screen.findByTestId("agent-welcome");
+      } else {
+        expect(await screen.findByText(expected.opened)).toBeVisible();
+      }
+
+      await waitFor(() => expect(screen.getByLabelText("业务问题")).toHaveValue(expected.input));
     },
   );
 });
