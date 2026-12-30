@@ -33,6 +33,9 @@ const EXPECTED: Record<string, string> = {
   "reorder/page.tsx": "page-reorder",
   // 业务查询（2026-10-25）：AI 问答页，四类角色都能进。
   "agent/page.tsx": "page-agent",
+  "agent/tickets/page.tsx": "page-agent-tickets",
+  "agent/tickets/new/page.tsx": "page-agent-tickets-new",
+  "agent/tickets/[id]/page.tsx": "page-agent-tickets-detail",
   "procurement/page.tsx": "page-procurement",
   "qc/page.tsx": "page-qc",
   "qc/incoming/page.tsx": "page-qc-incoming",

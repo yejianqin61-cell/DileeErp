@@ -2,16 +2,23 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ClipboardList, Coins, Factory, History, LayoutDashboard, LogOut, Package, ShieldCheck, Sparkles, UserCog, Users, WalletCards } from "lucide-react";
 import type { ReactNode } from "react";
 import { browserSessionStore, clearPrivateData } from "../../features/agent-chat/chat/drafts";
 import { openAgentCacheStore } from "../../lib/agent-cache-idb";
+import {
+  formatTicketBadgeCount,
+  getTicketErrorMessage,
+  normalizeTicketSummary,
+  type TicketSummary,
+} from "../../lib/agent-tickets";
 import { cn } from "../../lib/utils";
-import { ApiClientError, apiPost } from "../../lib/api-client";
+import { ApiClientError, apiGet, apiPost } from "../../lib/api-client";
 import { fetchSessionProfile, type SessionProfile } from "../../lib/session";
 import { SessionContext } from "../../lib/session-context";
 import { canVisitPath, surfaceRoleName } from "../../lib/surface-permission";
+import { TicketSummaryContext } from "../../lib/ticket-summary-context";
 import { Button } from "../ui/button";
 import { AccessDenied } from "./access-denied";
 
@@ -36,15 +43,86 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(pathname === "/login");
   const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [authError, setAuthError] = useState("");
+  const [ticketSummary, setTicketSummary] = useState<TicketSummary | null>(null);
+  const [ticketSummaryLoaded, setTicketSummaryLoaded] = useState(false);
+  const [ticketSummaryError, setTicketSummaryError] = useState("");
+  const badgeUserRef = useRef<string | null>(null);
+  const summarySeqRef = useRef(0);
+  const profileId = profile?.id ?? null;
+  const canVisitAgent = profile ? canVisitPath(profile.surface_sections, "/agent") : false;
   useEffect(() => {
     if (pathname === "/login") { setReady(true); setAuthError(""); return; }
     setReady(false); setAuthError("");
-    fetchSessionProfile().then((result) => { setProfile(result); setReady(true); }).catch((cause) => {
+    fetchSessionProfile().then((result) => {
+      if (badgeUserRef.current !== result.id) {
+        badgeUserRef.current = result.id;
+        summarySeqRef.current += 1;
+        setTicketSummary(null);
+        setTicketSummaryLoaded(false);
+        setTicketSummaryError("");
+      }
+      setProfile(result);
+      setReady(true);
+    }).catch((cause) => {
       if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) { window.location.href = "/login"; return; }
       setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试"); setReady(true);
     });
   }, [pathname]);
+  const refreshTicketSummary = useCallback(async () => {
+    if (!profileId || !canVisitAgent) return;
+    const expectedUserId = profileId;
+    const seq = ++summarySeqRef.current;
+    try {
+      const response = await apiGet<TicketSummary>("/business-query/tickets/summary");
+      if (badgeUserRef.current !== expectedUserId || summarySeqRef.current !== seq) return;
+      setTicketSummary(normalizeTicketSummary(response.data));
+      setTicketSummaryError("");
+      setTicketSummaryLoaded(true);
+    } catch (err) {
+      if (badgeUserRef.current !== expectedUserId || summarySeqRef.current !== seq) return;
+      setTicketSummaryError(getTicketErrorMessage(err, "加载提单状态失败"));
+      setTicketSummaryLoaded(true);
+    }
+  }, [profileId, canVisitAgent]);
+  useEffect(() => {
+    if (!profileId || !canVisitAgent) {
+      summarySeqRef.current += 1;
+      setTicketSummary(null);
+      setTicketSummaryLoaded(false);
+      setTicketSummaryError("");
+      return;
+    }
+    const loadIfVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshTicketSummary();
+    };
+    loadIfVisible();
+    const timer = setInterval(loadIfVisible, 60_000);
+    const onVisibility = () => {
+      if (!document.hidden) void refreshTicketSummary();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [profileId, canVisitAgent, refreshTicketSummary]);
+  const ticketSummaryValue = useMemo(
+    () => ({
+      summary: ticketSummary,
+      loaded: ticketSummaryLoaded,
+      error: ticketSummaryError,
+      refresh: refreshTicketSummary,
+    }),
+    [ticketSummary, ticketSummaryLoaded, ticketSummaryError, refreshTicketSummary],
+  );
+  const ticketBadgeCount = ticketSummary?.action_required ?? 0;
   async function logout() {
+    badgeUserRef.current = null;
+    summarySeqRef.current += 1;
+    setTicketSummary(null);
+    setTicketSummaryLoaded(false);
+    setTicketSummaryError("");
     const cleared = clearPrivateData(openAgentCacheStore(), browserSessionStore());
     await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, 1000))]);
     await apiPost("/auth/logout");
@@ -62,7 +140,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark">迪</span><div><strong>迪礼管理系统</strong><small>厂内业务系统</small></div></div>
       <nav aria-label="主导航" data-testid="app-nav">
-        {visibleNavigation.map(([label, href, Icon]) => <Link key={href} href={href} data-testid={`nav-link-${href === "/" ? "dashboard" : href.slice(1).replace(/\//g, "-")}`} className={cn("nav-item", pathname === href && "nav-item-active")}><Icon size={17} strokeWidth={1.8} /><span>{label}</span></Link>)}
+        {visibleNavigation.map(([label, href, Icon]) => {
+          const badge = href === "/agent" ? formatTicketBadgeCount(ticketBadgeCount) : null;
+          return <Link key={href} href={href} data-testid={`nav-link-${href === "/" ? "dashboard" : href.slice(1).replace(/\//g, "-")}`} className={cn("nav-item", pathname === href && "nav-item-active")}><Icon size={17} strokeWidth={1.8} /><span>{label}</span>{badge && <span className="nav-badge" data-testid="agent-tickets-badge" aria-label={`${ticketBadgeCount} 个待处理工单`}>{badge}</span>}</Link>;
+        })}
         <Link href="/account" data-testid="nav-link-account" className={cn("nav-item", pathname === "/account" && "nav-item-active")}><UserCog size={17} strokeWidth={1.8} /><span>账号中心</span></Link>
       </nav>
     </aside>
@@ -81,7 +162,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* 迪礼顾问是唯一「工作区自己滚动」的页面：把内容区定成视口高度并关掉外层滚动，
           对话区内部再单独滚动（styles 见 globals.css 的 .content-area[data-layout="fixed"]）。
           其它页面保持原来的整页滚动。 */}
-      <main className="content-area" data-testid="app-main" data-layout={pathname === "/agent" || pathname.startsWith("/agent/") ? "fixed" : undefined}><SessionContext.Provider value={profile}>{allowed ? children : <AccessDenied profile={profile} pathname={pathname} />}</SessionContext.Provider></main>
+      <main className="content-area" data-testid="app-main" data-layout={pathname === "/agent" || pathname.startsWith("/agent/") ? "fixed" : undefined}><SessionContext.Provider value={profile}><TicketSummaryContext.Provider value={ticketSummaryValue}>{allowed ? children : <AccessDenied profile={profile} pathname={pathname} />}</TicketSummaryContext.Provider></SessionContext.Provider></main>
     </div>
   </div>;
 }
