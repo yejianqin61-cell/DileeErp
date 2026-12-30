@@ -16,3 +16,18 @@ export const SessionContext = createContext<SessionProfile | null>(null);
 export function useSessionProfile(): SessionProfile | null {
   return useContext(SessionContext);
 }
+
+let activeUserId: string | null | undefined = undefined;
+let userGeneration = 0;
+
+export function syncActiveUser(userId: string | null): number {
+  if (activeUserId !== userId) {
+    if (activeUserId !== undefined) userGeneration += 1;
+    activeUserId = userId;
+  }
+  return userGeneration;
+}
+
+export function getUserGeneration(): number {
+  return userGeneration;
+}

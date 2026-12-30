@@ -235,6 +235,7 @@ export function AgentSessionSidebar() {
                             if (next) setMenuOpenId(session.session_id);
                             else setMenuOpenId((prev) => (prev === session.session_id ? null : prev));
                           }}
+<<<<<<< HEAD
                           menuTestId="agent-sidebar-menu"
                           triggerTestId="agent-sidebar-more"
                           triggerClassName="agent-sidebar-item-more"

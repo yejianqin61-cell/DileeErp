@@ -402,22 +402,40 @@ describe("U1 返工 · 4. 改名不改时间、顺序与分组，不插入不存
 describe("U1 返工 · 5. theme.module.css 所有 --agent-* 对比度 ≥ 4.5:1", () => {
   it("浅色与深色主题的文字和角标对比度均不低于 4.5:1", () => {
     const cssPath = resolve(__dirname, "../features/agent-chat/settings/theme.module.css");
+    const globalsPath = resolve(__dirname, "../app/globals.css");
     const css = readFileSync(cssPath, "utf8");
-    const light = parseCssVars(css, ".root");
+    const globalsVars = parseCssVars(readFileSync(globalsPath, "utf8"), ":root");
+    const light: Record<string, string> = { "--surface": globalsVars["--surface"], ...parseCssVars(css, ".root") };
     const dark = parseCssVars(css, '.root[data-agent-theme="dark"]');
 
     const pairs: Array<[string, string, string]> = [
       ["正文", "--agent-text", "--agent-bg"],
+      ["正文(表面)", "--agent-text", "--surface"],
       ["正文(侧栏)", "--agent-text", "--agent-sidebar-bg"],
-      ["次要文字", "--agent-text-secondary", "--agent-sidebar-bg"],
+      ["正文(悬停)", "--agent-text", "--agent-hover-bg"],
+      ["正文(选中)", "--agent-text", "--agent-active-bg"],
+      ["次要文字", "--agent-text-secondary", "--agent-bg"],
+      ["次要文字(表面)", "--agent-text-secondary", "--surface"],
+      ["次要文字(侧栏)", "--agent-text-secondary", "--agent-sidebar-bg"],
+      ["次要文字(悬停)", "--agent-text-secondary", "--agent-hover-bg"],
+      ["次要文字(选中)", "--agent-text-secondary", "--agent-active-bg"],
       ["弱化文字", "--agent-text-muted", "--agent-bg"],
+      ["弱化文字(表面)", "--agent-text-muted", "--surface"],
       ["弱化文字(侧栏)", "--agent-text-muted", "--agent-sidebar-bg"],
+      ["弱化文字(悬停)", "--agent-text-muted", "--agent-hover-bg"],
+      ["弱化文字(选中)", "--agent-text-muted", "--agent-active-bg"],
+      ["待处理文字(表面)", "--agent-pending", "--surface"],
       ["待处理文字(侧栏)", "--agent-pending", "--agent-sidebar-bg"],
+      ["待处理文字(悬停)", "--agent-pending", "--agent-hover-bg"],
+      ["待处理文字(选中)", "--agent-pending", "--agent-active-bg"],
       ["待处理角标", "--agent-pending-fg", "--agent-pending"],
       ["提示气泡", "--agent-tooltip-fg", "--agent-tooltip-bg"],
       ["危险文字", "--agent-danger", "--agent-danger-bg"],
+      ["危险文字(表面)", "--agent-danger", "--surface"],
       ["危险文字(侧栏)", "--agent-danger", "--agent-sidebar-bg"],
       ["危险文字(白底)", "--agent-danger", "--agent-bg"],
+      ["危险文字(悬停)", "--agent-danger", "--agent-hover-bg"],
+      ["危险文字(选中)", "--agent-danger", "--agent-active-bg"],
       ["头像文字", "--agent-accent", "--agent-avatar-bg"],
     ];
 
