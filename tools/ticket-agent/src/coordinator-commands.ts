@@ -93,7 +93,8 @@ function parseAttachments(raw: unknown): TicketAttachmentRef[] {
 }
 
 function findAppliedCommand(ticket: StoredTicket, commandId: string): CommandOutcome | null {
-  const entry = ticket.appliedCommands?.find((item) => item.commandId === commandId)
+  if (!Array.isArray(ticket.appliedCommands)) return null
+  const entry = ticket.appliedCommands.find((item) => item.commandId === commandId)
   return entry ? (entry.outcome as CommandOutcome) : null
 }
 

@@ -118,6 +118,7 @@ export interface StoredTicket {
   revertedBy?: string
   /** 已成功送入 DSH 执行并消费的 turns 游标（防止并发多轮追加丢中间轮次或空跑重复轮次）。 */
   consumedTurns?: number
+  eventSeq?: number
   appliedCommands?: AppliedCommand[]
   readonly createdAt: string
   updatedAt: string
@@ -461,6 +462,15 @@ export class TicketStore {
     if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
     const next: StoredTicket = { ...ticket, consumedTurns, updatedAt: at }
     return this.save(next)
+  }
+
+  setEventSeq(id: string, eventSeq: number): StoredTicket {
+    const ticket = this.get(id)
+    if (ticket === null) throw new TicketStoreError('ticket-not-found', id)
+    if ((ticket.eventSeq ?? 0) >= eventSeq) return ticket
+    const next: StoredTicket = { ...ticket, eventSeq }
+    writeJsonAtomic(this.ticketPath(next.id), next)
+    return next
   }
 
   /**

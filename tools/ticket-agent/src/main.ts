@@ -12,7 +12,12 @@
  */
 
 import { existsSync } from 'node:fs'
+import { hostname } from 'node:os'
 
+import { BridgeClient, isLoopbackApiUrl } from './bridge-client.ts'
+import { BridgeOutbox } from './bridge-outbox.ts'
+import { BridgeWorker } from './bridge-worker.ts'
+import { ChannelRouter } from './channel-router.ts'
 import { FeishuRestTransport } from './feishu-rest.ts'
 import { buildChildEnv } from './child-env.ts'
 import { startLongConnection, type LongConnectionHandle } from './feishu-ws.ts'
@@ -24,10 +29,15 @@ import { TicketStore } from './ticket-store.ts'
 import { deployConfigFromEnv } from './deploy.ts'
 import { DEFAULT_WATCHDOG_OPTIONS } from './watchdog.ts'
 
-interface Config {
+export interface Config {
   appId: string
   appSecret: string
   botOpenId: string
+  feishuEnabled: boolean
+  bridgeEnabled: boolean
+  ticketApiUrl: string
+  ticketWorkerKey: string
+  ticketWorkerId: string
   baseUrl: string
   dshBin: string
   nodePath: string
@@ -70,6 +80,7 @@ const DEFAULTS = {
   rootDir: '/opt/dilee',
   ticketsDir: '/opt/dilee/agent/tickets',
   baseUrl: 'https://open.feishu.cn',
+  ticketApiUrl: 'http://127.0.0.1:3001/api/v1',
   timeoutMs: 6 * 60 * 60 * 1000,
   graceMs: 60 * 1000,
   dispatchBaseUrl: 'https://api.deepseek.com',
@@ -101,17 +112,35 @@ function envFlag(raw: string | undefined, fallback: boolean): boolean {
   return !['0', 'false', 'off', 'no'].includes(raw.trim().toLowerCase())
 }
 
-function readConfig(env: NodeJS.ProcessEnv): Config | { missing: string[] } {
-  const appId = env.FEISHU_APP_ID?.trim()
-  const appSecret = env.FEISHU_APP_SECRET?.trim()
-  const botOpenId = env.FEISHU_BOT_OPEN_ID?.trim()
-  const deepseekKey = env.DEEPSEEK_API_KEY?.trim()
+export function readConfig(env: NodeJS.ProcessEnv): Config | { missing: string[] } {
+  const appId = env.FEISHU_APP_ID?.trim() ?? ''
+  const appSecret = env.FEISHU_APP_SECRET?.trim() ?? ''
+  const botOpenId = env.FEISHU_BOT_OPEN_ID?.trim() ?? ''
+  const deepseekKey = env.DEEPSEEK_API_KEY?.trim() ?? ''
+  const ticketWorkerKey = env.TICKET_WORKER_KEY?.trim() ?? ''
+  const ticketApiUrl = env.TICKET_API_URL?.trim() || DEFAULTS.ticketApiUrl
+  const ticketWorkerId = env.TICKET_WORKER_ID?.trim() || hostname()
+
+  const feishuCount = [appId, appSecret, botOpenId].filter((value) => value.length > 0).length
+  const feishuEnabled = feishuCount === 3
+  const bridgeEnabled = ticketWorkerKey.length > 0
 
   const missing: string[] = []
-  if (!appId) missing.push('FEISHU_APP_ID')
-  if (!appSecret) missing.push('FEISHU_APP_SECRET')
-  if (!botOpenId) missing.push('FEISHU_BOT_OPEN_ID')
+  if (feishuCount > 0 && feishuCount < 3) {
+    if (!appId) missing.push('FEISHU_APP_ID')
+    if (!appSecret) missing.push('FEISHU_APP_SECRET')
+    if (!botOpenId) missing.push('FEISHU_BOT_OPEN_ID')
+  }
+  if (!feishuEnabled && !bridgeEnabled) {
+    if (feishuCount === 0) {
+      missing.push('FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_BOT_OPEN_ID')
+    }
+    missing.push('TICKET_WORKER_KEY')
+  }
   if (!deepseekKey) missing.push('DEEPSEEK_API_KEY')
+  if ((bridgeEnabled || env.TICKET_API_URL?.trim()) && !isLoopbackApiUrl(ticketApiUrl)) {
+    missing.push('TICKET_API_URL（仅允许 127.0.0.1、localhost、::1）')
+  }
   if (missing.length > 0) return { missing }
 
   const timeoutRaw = env.HARNESS_TIMEOUT_MS?.trim()
@@ -138,10 +167,15 @@ function readConfig(env: NodeJS.ProcessEnv): Config | { missing: string[] } {
   }
 
   return {
-    appId: appId!,
-    appSecret: appSecret!,
-    botOpenId: botOpenId!,
-    deepseekKey: deepseekKey!,
+    appId,
+    appSecret,
+    botOpenId,
+    feishuEnabled,
+    bridgeEnabled,
+    ticketApiUrl,
+    ticketWorkerKey,
+    ticketWorkerId,
+    deepseekKey,
     baseUrl: env.FEISHU_BASE_URL?.trim() || DEFAULTS.baseUrl,
     dshBin: env.DSH_BIN?.trim() || DEFAULTS.dshBin,
     nodePath: env.DSH_NODE?.trim() || DEFAULTS.nodePath,
@@ -223,10 +257,30 @@ async function main(): Promise<void> {
   } catch (error) {
     log(`[main] 清场失败（继续启动）：${error instanceof Error ? error.message : String(error)}`)
   }
-  const transport = new FeishuRestTransport({
-    appId: config.appId,
-    appSecret: config.appSecret,
-    baseUrl: config.baseUrl,
+  const feishuTransport = config.feishuEnabled
+    ? new FeishuRestTransport({
+        appId: config.appId,
+        appSecret: config.appSecret,
+        baseUrl: config.baseUrl,
+      })
+    : null
+  const bridgeOutbox = config.bridgeEnabled
+    ? new BridgeOutbox({ ticketsDir: config.ticketsDir, store, log })
+    : null
+  const transport = new ChannelRouter({
+    feishu: feishuTransport,
+    onNotice: (target, text) => {
+      if (bridgeOutbox === null) return
+      const ticket =
+        store
+          .all()
+          .find((item) => item.chatId === target || item.turns.some((turn) => turn.messageId === target)) ??
+        null
+      if (ticket !== null) {
+        bridgeOutbox.enqueueNotice(ticket, text)
+      }
+    },
+    log,
   })
 
   /**
@@ -284,39 +338,41 @@ async function main(): Promise<void> {
     log,
   })
 
-  let handle: LongConnectionHandle
+  let handle: LongConnectionHandle | null = null
+  let bridgeWorker: BridgeWorker | null = null
   let shuttingDown = false
 
-  try {
-    handle = startLongConnection({
-      appId: config.appId,
-      appSecret: config.appSecret,
-      log,
-      onEvent: async (raw: RawFeishuEvent) => {
-        if (shuttingDown) {
-          log('[main] 正在关闭，丢弃新消息')
-          return
-        }
-        const parsed = parseIncoming(raw, { botOpenId: config.botOpenId })
-        if (parsed.kind === 'ignored') {
-          return
-        }
-        // 这里必须快速返回：飞书要求 3 秒内处理完，长连接才不会重推。
-        // handle() 只做「建单 + 入队」，真正的 harness run 在串行队列里跑。
-        const outcome = await coordinator.handle(parsed.message)
-        log(
-          `[main] outcome=${outcome.outcome}` +
-            (outcome.ticketNo === undefined ? '' : ` ticket=${outcome.ticketNo}`) +
-            (outcome.state === undefined ? '' : ` state=${outcome.state}`),
-        )
-      },
-    })
-  } catch (error) {
-    log(`[main] 长连接启动失败：${error instanceof Error ? error.message : String(error)}`)
-    process.exit(1)
+  if (config.feishuEnabled) {
+    try {
+      handle = startLongConnection({
+        appId: config.appId,
+        appSecret: config.appSecret,
+        log,
+        onEvent: async (raw: RawFeishuEvent) => {
+          if (shuttingDown) {
+            log('[main] 正在关闭，丢弃新消息')
+            return
+          }
+          const parsed = parseIncoming(raw, { botOpenId: config.botOpenId })
+          if (parsed.kind === 'ignored') {
+            return
+          }
+          const outcome = await coordinator.handle(parsed.message)
+          log(
+            `[main] outcome=${outcome.outcome}` +
+              (outcome.ticketNo === undefined ? '' : ` ticket=${outcome.ticketNo}`) +
+              (outcome.state === undefined ? '' : ` state=${outcome.state}`),
+          )
+        },
+      })
+      log('[main] 已订阅 im.message.receive_v1，等待群消息')
+    } catch (error) {
+      log(`[main] 长连接启动失败：${error instanceof Error ? error.message : String(error)}`)
+      process.exit(1)
+    }
+  } else {
+    log('[main] 飞书未配置，跳过长连接，仅启用桥接模式')
   }
-
-  log('[main] 已订阅 im.message.receive_v1，等待群消息')
 
   const startupRecovery = coordinator.recoverOnStartup()
   if (
@@ -331,23 +387,50 @@ async function main(): Promise<void> {
     )
   }
 
+  if (config.bridgeEnabled && bridgeOutbox !== null) {
+    const client = new BridgeClient({
+      baseUrl: config.ticketApiUrl,
+      workerKey: config.ticketWorkerKey,
+    })
+    bridgeWorker = new BridgeWorker({
+      client,
+      outbox: bridgeOutbox,
+      store,
+      coordinator,
+      workerId: config.ticketWorkerId,
+      version: process.env.npm_package_version?.trim() || '0.1.0',
+      log,
+    })
+    bridgeWorker.start()
+    log(`[main] 桥接已启动 worker=${config.ticketWorkerId} api=${config.ticketApiUrl}`)
+  }
+
   const shutdown = (signal: string): void => {
     if (shuttingDown) return
     shuttingDown = true
     log(`[main] 收到 ${signal}，停止接新消息，等待当前 run 结束`)
-    handle.stop()
-    void coordinator
-      .drain()
+    handle?.stop()
+    void (async () => {
+      if (bridgeWorker !== null) {
+        await bridgeWorker.stop()
+      }
+      await coordinator.drain()
+    })()
       .then(() => {
         log('[main] 队列已排空，退出')
         process.exit(0)
       })
       .catch(() => process.exit(1))
-    // 兜底：60 秒还没排空就强制退出（run 本身有自己的硬超时）
     setTimeout(() => process.exit(0), 60_000)
   }
   process.on('SIGTERM', () => shutdown('SIGTERM'))
   process.on('SIGINT', () => shutdown('SIGINT'))
 }
 
-void main()
+const isEntrypoint =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === `file://${process.argv[1]}`
+
+if (isEntrypoint) {
+  void main()
+}
