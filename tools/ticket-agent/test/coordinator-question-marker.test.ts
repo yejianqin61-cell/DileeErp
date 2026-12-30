@@ -8,8 +8,26 @@ import { BridgeOutbox } from '../src/bridge-outbox.ts'
 import { ChannelRouter } from '../src/channel-router.ts'
 import { Coordinator } from '../src/coordinator.ts'
 import type { DispatchAction } from '../src/dispatcher.ts'
+import type { IncomingMessage } from '../src/feishu-event.ts'
 import { FakeFeishuTransport } from '../src/feishu-fake.ts'
 import { TicketStore } from '../src/ticket-store.ts'
+
+function makeMsg(messageId: string, chatId: string, text: string): IncomingMessage {
+  return {
+    messageId,
+    chatId,
+    chatType: 'group',
+    senderOpenId: 'ou_test',
+    senderType: 'user',
+    text,
+    mentionsBot: true,
+    eventId: null,
+    createTime: null,
+    threadId: null,
+    parentId: null,
+    rootId: null,
+  }
+}
 
 const tempDirs: string[] = []
 
@@ -69,17 +87,11 @@ describe('question marker propagation', () => {
       cardUpdateMs: 0,
       autoDeploy: false,
       workspace: null,
-      dispatchImpl: async () => ({ action: nextAction, source: 'llm' }),
+      dispatchImpl: async () => ({ action: nextAction, source: 'model' }),
       log: () => {},
     })
 
-    const r1 = await coord.handle({
-      messageId: 'web:msg-new',
-      chatId: 'web:ticket-new',
-      text: '这里不对',
-      senderId: 'u1',
-      at: '2026-12-30T10:00:00.000Z',
-    })
+    const r1 = await coord.handle(makeMsg('web:msg-new', 'web:ticket-new', '这里不对'))
     assert.equal(r1.outcome, 'needs-info')
     assert.ok(r1.ticketNo)
 
@@ -88,25 +100,13 @@ describe('question marker propagation', () => {
       question: '已上线页面具体是哪一个按钮？',
       ticketNo: r1.ticketNo,
     }
-    await coord.handle({
-      messageId: 'web:msg-existing',
-      chatId: 'web:ticket-new',
-      text: '我又看了一下',
-      senderId: 'u1',
-      at: '2026-12-30T10:01:00.000Z',
-    })
+    await coord.handle(makeMsg('web:msg-existing', 'web:ticket-new', '我又看了一下'))
 
     nextAction = {
       kind: 'reply',
       text: '收到，稍后查看',
     }
-    await coord.handle({
-      messageId: 'web:msg-reply',
-      chatId: 'web:ticket-new',
-      text: '谢谢',
-      senderId: 'u1',
-      at: '2026-12-30T10:02:00.000Z',
-    })
+    await coord.handle(makeMsg('web:msg-reply', 'web:ticket-new', '谢谢'))
     await coord.drain()
 
     assert.equal(notices.length, 3)
@@ -152,18 +152,12 @@ describe('question marker propagation', () => {
           question: '飞书端请问是哪张单？',
           ticketNo: null,
         },
-        source: 'llm',
+        source: 'model',
       }),
       log: () => {},
     })
 
-    await coord.handle({
-      messageId: 'om_feishu_1',
-      chatId: 'oc_feishu_1',
-      text: '有问题',
-      senderId: 'u1',
-      at: '2026-12-30T10:00:00.000Z',
-    })
+    await coord.handle(makeMsg('om_feishu_1', 'oc_feishu_1', '有问题'))
     assert.equal(calls.length, 1)
     assert.deepEqual(calls[0], ['om_feishu_1', '飞书端请问是哪张单？'])
   })
