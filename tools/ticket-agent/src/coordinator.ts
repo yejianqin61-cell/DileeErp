@@ -371,9 +371,13 @@ export class Coordinator {
     return await this.createTicket(action, message, at)
   }
 
-  private async reply(messageId: string, text: string): Promise<void> {
+  private async reply(messageId: string, text: string, options?: { kind?: 'question' }): Promise<void> {
     try {
-      await this.opts.transport.replyText(messageId, text)
+      if (options?.kind) {
+        await this.opts.transport.replyText(messageId, text, options)
+      } else {
+        await this.opts.transport.replyText(messageId, text)
+      }
     } catch (error) {
       this.opts.log(
         `[coord] reply failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -390,7 +394,7 @@ export class Coordinator {
     if (ticketNo !== null) {
       const existing = this.opts.store.getByNo(ticketNo)
       if (existing !== null) {
-        await this.reply(message.messageId, question)
+        await this.reply(message.messageId, question, { kind: 'question' })
         this.opts.log(`[coord] ask-more-info ${existing.no}`)
         return {
           outcome: 'answered',
@@ -413,7 +417,7 @@ export class Coordinator {
       state: 'needs_info',
     })
     this.opts.store.setConsumedTurns(ticket.id, 0, at)
-    await this.reply(message.messageId, question)
+    await this.reply(message.messageId, question, { kind: 'question' })
     this.opts.log(`[coord] needs-info ${ticket.no}`)
     return { outcome: 'needs-info', ticketNo: ticket.no, state: ticket.state }
   }

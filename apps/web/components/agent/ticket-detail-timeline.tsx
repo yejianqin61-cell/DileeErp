@@ -307,12 +307,16 @@ export function TicketDetailTimeline({
                   );
                 }
                 if (entry.kind === "notice") {
-                  const { headline, rest } = splitFirstLine(readNoticeText(entry.notice.data));
+                  const rawText = readNoticeText(entry.notice.data);
+                  const { headline, rest } = splitFirstLine(rawText);
+                  const isQuestionNotice = entry.notice.data?.kind === "question";
                   return (
                     <li key={entry.key} className={styles.timelineItem}>
                       <div className={styles.timelineBody}>
                         <span className={styles.timelineHeadline}>
-                          <span className={styles.srOnly}>系统提示：</span>
+                          <span className={styles.srOnly}>
+                            {isQuestionNotice ? "系统提问：" : "系统提示："}
+                          </span>
                           {headline}
                         </span>
                         {rest && <p className={styles.timelineText}>{rest}</p>}

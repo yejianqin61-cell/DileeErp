@@ -15,6 +15,12 @@ export interface FeishuMessageRef {
   readonly messageId: string
 }
 
+export type NoticeKind = 'question'
+
+export interface ReplyTextOptions {
+  readonly kind?: NoticeKind
+}
+
 export interface FeishuTransport {
   /** 发一条文本消息到群。 */
   sendText(chatId: string, text: string): Promise<FeishuMessageRef>
@@ -23,7 +29,7 @@ export interface FeishuTransport {
   /** 原地更新一张已发出的卡片。 */
   updateCard(messageId: string, card: FeishuCard): Promise<void>
   /** 回复某条消息（引用原文），用于让对话有上下文。 */
-  replyText(messageId: string, text: string): Promise<FeishuMessageRef>
+  replyText(messageId: string, text: string, options?: ReplyTextOptions): Promise<FeishuMessageRef>
 }
 
 /**

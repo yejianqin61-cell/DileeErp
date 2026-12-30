@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
-import type { FeishuCard, FeishuMessageRef, FeishuTransport } from './feishu-transport.ts'
+import type { FeishuCard, FeishuMessageRef, FeishuTransport, ReplyTextOptions } from './feishu-transport.ts'
 
 export interface ChannelRouterOptions {
   feishu: FeishuTransport | null
-  onNotice?: (target: string, text: string) => void
+  onNotice?: (target: string, text: string, options?: ReplyTextOptions) => void
   log?: (line: string) => void
 }
 
@@ -14,7 +14,7 @@ function isWebTarget(target: string): boolean {
 
 export class ChannelRouter implements FeishuTransport {
   private readonly feishu: FeishuTransport | null
-  private readonly onNotice: ((target: string, text: string) => void) | undefined
+  private readonly onNotice: ((target: string, text: string, options?: ReplyTextOptions) => void) | undefined
   private readonly log: (line: string) => void
 
   constructor(options: ChannelRouterOptions) {
@@ -57,9 +57,9 @@ export class ChannelRouter implements FeishuTransport {
     await this.feishu.updateCard(messageId, card)
   }
 
-  async replyText(messageId: string, text: string): Promise<FeishuMessageRef> {
+  async replyText(messageId: string, text: string, options?: ReplyTextOptions): Promise<FeishuMessageRef> {
     if (isWebTarget(messageId)) {
-      this.onNotice?.(messageId, text)
+      this.onNotice?.(messageId, text, options)
       return { messageId: `web-msg:${randomUUID()}` }
     }
     if (this.feishu === null) {
