@@ -33,7 +33,9 @@ export type TicketActionName =
   | "redeploy"
   | "revert_preview"
   | "revert_confirm"
-  | "accept";
+  | "accept"
+  | "edit"
+  | "edit_brief";
 
 export type TicketCommandAction =
   | "cancel"
@@ -340,6 +342,8 @@ export const ACTION_LABELS: Record<TicketActionName, string> = {
   revert_preview: "撤销",
   revert_confirm: "确认撤销",
   accept: "验收",
+  edit: "编辑",
+  edit_brief: "编辑整理稿",
 };
 
 export const PENDING_COMMAND_LABELS: Record<string, string> = {
@@ -378,6 +382,8 @@ export const TICKET_ERROR_MESSAGES: Record<string, string> = {
   FORBIDDEN: "你没有权限执行此操作",
   TICKET_NOT_FOUND: "工单不存在或无权查看",
   COMMAND_NOT_FOUND: "未找到对应的操作记录",
+  TICKET_CHANGED: "工单内容已被别人修改，请核对后再保存",
+  TICKET_ALREADY_STARTED: "已开始处理，请用补充说明",
   REQUEST_TIMEOUT: "请求超时，请重试",
 };
 

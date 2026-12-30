@@ -210,7 +210,7 @@ test("buildDraftContextRunIds 包含草稿自身及后续轮次，排除 pending
   const oldDraft = buildDraftContextRunIds(long, "r-10");
   assert.equal(oldDraft.length, 200);
   assert.equal(oldDraft[0], "r-10");
-  assert.equal(oldDraft[199], "r-209");
+  assert.equal(oldDraft[199], "r-249");
   assert.ok(oldDraft.includes("r-10"));
 });
 

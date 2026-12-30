@@ -36,7 +36,7 @@ function makeSummaryValue(overrides: Partial<TicketSummaryContextValue> = {}): T
       can_create: true,
       unread: 0,
       action_required: 0,
-      worker: { online: true, last_seen_at: "2026-12-30T10:00:00.000Z" },
+      worker: { online: true, last_seen_at: "2026-12-30T10:00:00.000Z", current_ticket_no: null, queue_length: 0 },
     },
     loaded: true,
     error: "",
@@ -81,7 +81,7 @@ describe("T14 对抗性反例", () => {
 
   it("同一帧原生连点两次确认建单只发 1 次请求", async () => {
     let calls = 0;
-    let resolvePost: (() => void) | null = null;
+    let resolvePost: () => void = () => {};
     server.use(
       http.post("/api/v1/business-query/tickets/from-draft", async () => {
         calls += 1;
@@ -111,7 +111,7 @@ describe("T14 对抗性反例", () => {
       btn.click();
     });
     expect(calls).toBe(1);
-    resolvePost?.();
+    resolvePost();
     await screen.findByTestId("ticket-draft-submitted");
   });
 
@@ -199,10 +199,10 @@ describe("T14 对抗性反例", () => {
 
   it("sessionStorage 数据损坏时不崩溃且提交时过滤空白验收项", async () => {
     window.sessionStorage.setItem("dilee:ticket-draft:r-corrupt", "{bad json");
-    let body: Record<string, unknown> | null = null;
+    const capture: { body: Record<string, unknown> | null } = { body: null };
     server.use(
       http.post("/api/v1/business-query/tickets/from-draft", async ({ request }) => {
-        body = (await request.json()) as Record<string, unknown>;
+        capture.body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json({
           data: { id: "tk-c", ticket_no: "T-0300", display_status: "queued" },
           meta: {},
@@ -223,7 +223,7 @@ describe("T14 对抗性反例", () => {
     expect(screen.getByTestId("ticket-draft-title")).toHaveValue("导出报表增加日期筛选");
     await userEvent.click(screen.getByTestId("ticket-draft-submit"));
     await screen.findByTestId("ticket-draft-submitted");
-    expect(body?.acceptance).toEqual(["有效验收"]);
+    expect(capture.body?.acceptance).toEqual(["有效验收"]);
   });
 
   it("工单推送返回 401 或 403 时停止重连", async () => {
