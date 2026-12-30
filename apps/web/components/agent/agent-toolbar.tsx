@@ -1,10 +1,12 @@
 "use client";
 
-import { useContext } from "react";
+import { useContext, useEffect, useState } from "react";
 import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import { useTranslate } from "../../features/agent-chat/i18n";
 import Link from "next/link";
 import { ClipboardList, History, LayoutDashboard, Plus, Sparkles } from "lucide-react";
+import { normalizeTicketSummary, type TicketSummary } from "../../lib/agent-tickets";
+import { apiGet } from "../../lib/api-client";
 import { Button } from "../ui/button";
 import { AgentSettingsMenu } from "./agent-settings-menu";
 
@@ -15,10 +17,31 @@ import { AgentSettingsMenu } from "./agent-settings-menu";
 export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy: boolean; onNewConversation: () => void; onOpenHistory: () => void }) {
   const t = useTranslate();
   const { settings } = useContext(AgentSettingsContext);
+  const [canCreateTicket, setCanCreateTicket] = useState(false);
   const ticketsLabel = settings.locale === "en-US" ? "Tickets" : "工单";
   const ticketsTitle = settings.locale === "en-US" ? "View tickets" : "查看工单";
+  const createTicketLabel = settings.locale === "en-US" ? "New Ticket" : "提需求";
   // 运行中禁止切会话：后端同一时刻只允许一个活动 run，切走只会留下一条无人接管的流。
   const blockedHint = busy ? t("busyHint") : undefined;
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTicketSummary() {
+      try {
+        const response = await apiGet<TicketSummary>("/business-query/tickets/summary");
+        if (cancelled || !response?.data) return;
+        const summary = normalizeTicketSummary(response.data);
+        setCanCreateTicket(summary.enabled && summary.can_create);
+      } catch {
+        if (!cancelled) setCanCreateTicket(false);
+      }
+    }
+    void loadTicketSummary();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return <header className="agent-toolbar">
     <div className="agent-toolbar-title">
       {/* 窄屏会把 ERP 侧栏让给对话（见 globals.css 的手机端规则），这里留一个回工作台的入口，
@@ -29,6 +52,9 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy:
       <span className="agent-toolbar-sub">{t("appSubtitle")}</span>
     </div>
     <div className="agent-toolbar-actions">
+      {canCreateTicket && (
+        <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link"><Link href="/agent/tickets/new"><Plus size={14} />{createTicketLabel}</Link></Button>
+      )}
       <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets"><ClipboardList size={14} />{ticketsLabel}</Link></Button>
       <Button variant="ghost" size="sm" onClick={onOpenHistory} disabled={busy} title={blockedHint ?? t("historyHint")} data-testid="agent-history-open"><History size={14} />{t("history")}</Button>
       <Button variant="secondary" size="sm" onClick={onNewConversation} disabled={busy} title={blockedHint ?? t("newConversationHint")} data-testid="agent-new-conversation"><Plus size={14} />{t("newConversation")}</Button>

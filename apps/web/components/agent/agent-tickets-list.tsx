@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { type FormEvent, type KeyboardEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Search, WifiOff } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Plus, Search, WifiOff } from "lucide-react";
 import {
   buildTicketsListQuery,
   formatModuleLabel,
@@ -368,6 +368,14 @@ export function AgentTicketsList() {
             </span>
           )}
         </div>
+        {summary?.enabled && summary?.can_create && (
+          <Button asChild size="sm" data-testid="ticket-create-link">
+            <Link href="/agent/tickets/new">
+              <Plus size={14} aria-hidden="true" />
+              <span>提需求</span>
+            </Link>
+          </Button>
+        )}
       </header>
 
       {summary && !summary.worker.online && (
@@ -380,7 +388,7 @@ export function AgentTicketsList() {
       {summary && !summary.enabled && (
         <div className={`${styles.banner} ${styles.bannerInfo}`} role="status" data-testid="ticket-disabled-banner">
           <AlertTriangle size={16} aria-hidden="true" />
-          <span>工单功能当前已关闭，仅可查看历史工单</span>
+          <span>提单功能暂未开放，仅可查看历史工单</span>
         </div>
       )}
 

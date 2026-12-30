@@ -4,6 +4,8 @@
   gap: 16px;
   width: 100%;
   max-width: 1080px;
+  height: 100%;
+  overflow-y: auto;
   margin: 0 auto;
   padding: 20px;
   color: var(--text);
@@ -497,12 +499,158 @@
   display: grid;
   gap: 10px;
   font-size: 13px;
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
+.formCard {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.checkboxRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.uploader {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.uploaderControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.uploaderHint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.uploadList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uploadItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  font-size: 12px;
+}
+
+.uploadItemMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.uploadFileName {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.uploadOk {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.uploadFail {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.uploadItemActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inlineLink {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--primary);
+  font-size: 13px;
+  text-decoration: underline;
+}
+
+.submitBar {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
 }
 
 @media (max-width: 720px) {
   .page {
-    padding: 12px;
+    padding: 12px 12px max(24px, env(safe-area-inset-bottom));
     overflow-x: hidden;
+    max-width: 100%;
+  }
+
+  .fieldGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .buttonRow button,
+  .submitBar button,
+  .uploadItemActions button {
+    min-height: 44px;
+  }
+
+  .submitBar {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+    padding: 10px 0 max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+  }
+
+  .submitBar button {
+    width: 100%;
+  }
+
+  .previewGrid {
+    max-height: 70dvh;
+    overflow-y: auto;
   }
 
   .toolbar {

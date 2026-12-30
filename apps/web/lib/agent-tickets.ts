@@ -719,3 +719,102 @@ export function normalizeTicketDetail(
     updated_at: asString(raw?.updated_at),
   };
 }
+
+export const MAX_TICKET_ATTACHMENTS = 5;
+export const MAX_TICKET_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const TICKET_ATTACHMENT_ACCEPT = "application/pdf,image/jpeg,image/png,.xls,.xlsx";
+export const TICKET_ATTACHMENT_HINT = "附件供人查看，请同时用文字说明需求";
+
+const ALLOWED_ATTACHMENT_EXTS = new Set([".pdf", ".jpg", ".jpeg", ".png", ".xls", ".xlsx"]);
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
+
+export function sanitizeFromPath(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return "";
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return "";
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return "";
+  return trimmed;
+}
+
+export function validateTicketAttachmentFile(file: File): string | null {
+  if (file.size >= MAX_TICKET_ATTACHMENT_BYTES) {
+    return `${file.name}：文件需小于 20 MB`;
+  }
+  const lowerName = file.name.toLowerCase();
+  const dotIndex = lowerName.lastIndexOf(".");
+  const ext = dotIndex >= 0 ? lowerName.slice(dotIndex) : "";
+  const hasAllowedExt = ALLOWED_ATTACHMENT_EXTS.has(ext);
+  const hasAllowedMime = !file.type || ALLOWED_ATTACHMENT_MIMES.has(file.type);
+  if (!hasAllowedExt || !hasAllowedMime) {
+    return `${file.name}：不支持的文件类型，仅支持 PDF、JPG、PNG、Excel`;
+  }
+  return null;
+}
+
+export function formatTicketBadgeCount(count: number | null | undefined): string | null {
+  if (typeof count !== "number" || count <= 0) return null;
+  if (count > 99) return "99+";
+  return String(count);
+}
+
+export type TicketNewDraft = {
+  text: string;
+  module: string;
+  pagePath: string;
+  financeRelated: boolean;
+};
+
+export function ticketDraftKey(userId: string): string {
+  return `drafts:${userId}:ticket-new`;
+}
+
+export function loadTicketDraft(userId: string | null | undefined): TicketNewDraft | null {
+  if (!userId) return null;
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const raw = sessionStorage.getItem(ticketDraftKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TicketNewDraft>;
+    return {
+      text: typeof parsed.text === "string" ? parsed.text : "",
+      module: typeof parsed.module === "string" ? parsed.module : "",
+      pagePath: typeof parsed.pagePath === "string" ? sanitizeFromPath(parsed.pagePath) : "",
+      financeRelated: Boolean(parsed.financeRelated),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveTicketDraft(userId: string | null | undefined, draft: TicketNewDraft): void {
+  if (!userId) return;
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const empty = !draft.text && !draft.module && !draft.pagePath && !draft.financeRelated;
+    if (empty) {
+      sessionStorage.removeItem(ticketDraftKey(userId));
+      return;
+    }
+    sessionStorage.setItem(ticketDraftKey(userId), JSON.stringify(draft));
+  } catch {
+    return;
+  }
+}
+
+export function clearTicketDraft(userId: string | null | undefined): void {
+  if (!userId) return;
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    sessionStorage.removeItem(ticketDraftKey(userId));
+  } catch {
+    return;
+  }
+}

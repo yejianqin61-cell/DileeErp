@@ -41,6 +41,10 @@ import {
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { TicketStatusBadge } from "./ticket-status-badge";
+import {
+  TicketAttachmentsUploader,
+  type TicketUploadItem,
+} from "./ticket-attachments-uploader";
 import styles from "./agent-tickets.module.css";
 
 type ConfirmKind = "cancel" | "kill" | null;
@@ -83,6 +87,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [reconnecting, setReconnecting] = useState(false);
 
   const [appendText, setAppendText] = useState("");
+  const [appendUploads, setAppendUploads] = useState<TicketUploadItem[]>([]);
   const [appendError, setAppendError] = useState("");
   const [appendSubmitting, setAppendSubmitting] = useState(false);
 
@@ -207,6 +212,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setLoading(true);
     setError("");
     setAppendText("");
+    setAppendUploads([]);
     setAppendError("");
     setAppendSubmitting(false);
     setAcceptText("");
@@ -263,13 +269,20 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
 
   async function handleAppendSubmit() {
     if (appendLockRef.current) return;
+    if (appendUploads.some((item) => item.status === "uploading")) return;
     const body = appendText.trim();
     if (!body) {
       setAppendError("请填写补充说明");
       return;
     }
+    const attachmentIds = appendUploads
+      .filter((item) => item.status === "uploaded" && item.attachmentId)
+      .map((item) => item.attachmentId as string);
     const targetTicketId = ticketId;
-    const payload = { body };
+    const payload = {
+      body,
+      ...(attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
+    };
     const requestId = requestIdTrackerRef.current.get("append", payload);
     appendLockRef.current = true;
     setAppendSubmitting(true);
@@ -285,6 +298,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       requestIdTrackerRef.current.clear("append");
       setAppendText("");
+      setAppendUploads([]);
       setActionMessage("补充说明已提交，正在处理中");
       await loadDetail({ silent: true });
     } catch (err) {
@@ -742,6 +756,12 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                   onChange={(event) => setAppendText(event.target.value)}
                   disabled={appendSubmitting}
                 />
+                <TicketAttachmentsUploader
+                  items={appendUploads}
+                  onChange={setAppendUploads}
+                  disabled={appendSubmitting}
+                  inputTestId="ticket-append-attachment-input"
+                />
                 {appendError && (
                   <p className={styles.errorText} role="alert" data-testid="ticket-append-error">
                     {appendError}
@@ -751,7 +771,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={appendSubmitting}
+                    disabled={appendSubmitting || appendUploads.some((item) => item.status === "uploading")}
                     onClick={() => void handleAppendSubmit()}
                   >
                     {appendSubmitting ? "提交中..." : "发送补充"}

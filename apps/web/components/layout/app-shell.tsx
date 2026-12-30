@@ -2,13 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, ClipboardList, Coins, Factory, History, LayoutDashboard, LogOut, Package, ShieldCheck, Sparkles, UserCog, Users, WalletCards } from "lucide-react";
 import type { ReactNode } from "react";
 import { browserSessionStore, clearPrivateData } from "../../features/agent-chat/chat/drafts";
 import { openAgentCacheStore } from "../../lib/agent-cache-idb";
+import {
+  formatTicketBadgeCount,
+  normalizeTicketSummary,
+  type TicketSummary,
+} from "../../lib/agent-tickets";
 import { cn } from "../../lib/utils";
-import { ApiClientError, apiPost } from "../../lib/api-client";
+import { ApiClientError, apiGet, apiPost } from "../../lib/api-client";
 import { fetchSessionProfile, type SessionProfile } from "../../lib/session";
 import { SessionContext } from "../../lib/session-context";
 import { canVisitPath, surfaceRoleName } from "../../lib/surface-permission";
@@ -36,15 +41,58 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(pathname === "/login");
   const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [authError, setAuthError] = useState("");
+  const [ticketBadgeCount, setTicketBadgeCount] = useState<number>(0);
+  const badgeUserRef = useRef<string | null>(null);
+  const profileId = profile?.id ?? null;
+  const canVisitAgent = profile ? canVisitPath(profile.surface_sections, "/agent") : false;
   useEffect(() => {
     if (pathname === "/login") { setReady(true); setAuthError(""); return; }
     setReady(false); setAuthError("");
-    fetchSessionProfile().then((result) => { setProfile(result); setReady(true); }).catch((cause) => {
+    fetchSessionProfile().then((result) => {
+      if (badgeUserRef.current !== result.id) {
+        badgeUserRef.current = result.id;
+        setTicketBadgeCount(0);
+      }
+      setProfile(result);
+      setReady(true);
+    }).catch((cause) => {
       if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) { window.location.href = "/login"; return; }
       setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试"); setReady(true);
     });
   }, [pathname]);
+  useEffect(() => {
+    if (!profileId || !canVisitAgent) {
+      setTicketBadgeCount(0);
+      return;
+    }
+    let cancelled = false;
+    const expectedUserId = profileId;
+    const loadBadge = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      apiGet<TicketSummary>("/business-query/tickets/summary")
+        .then((response) => {
+          if (cancelled || badgeUserRef.current !== expectedUserId) return;
+          setTicketBadgeCount(normalizeTicketSummary(response.data).action_required);
+        })
+        .catch(() => {
+          return;
+        });
+    };
+    loadBadge();
+    const timer = setInterval(loadBadge, 60_000);
+    const onVisibility = () => {
+      if (!document.hidden) loadBadge();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [profileId, canVisitAgent]);
   async function logout() {
+    badgeUserRef.current = null;
+    setTicketBadgeCount(0);
     const cleared = clearPrivateData(openAgentCacheStore(), browserSessionStore());
     await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, 1000))]);
     await apiPost("/auth/logout");
@@ -62,7 +110,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark">迪</span><div><strong>迪礼管理系统</strong><small>厂内业务系统</small></div></div>
       <nav aria-label="主导航" data-testid="app-nav">
-        {visibleNavigation.map(([label, href, Icon]) => <Link key={href} href={href} data-testid={`nav-link-${href === "/" ? "dashboard" : href.slice(1).replace(/\//g, "-")}`} className={cn("nav-item", pathname === href && "nav-item-active")}><Icon size={17} strokeWidth={1.8} /><span>{label}</span></Link>)}
+        {visibleNavigation.map(([label, href, Icon]) => {
+          const badge = href === "/agent" ? formatTicketBadgeCount(ticketBadgeCount) : null;
+          return <Link key={href} href={href} data-testid={`nav-link-${href === "/" ? "dashboard" : href.slice(1).replace(/\//g, "-")}`} className={cn("nav-item", pathname === href && "nav-item-active")}><Icon size={17} strokeWidth={1.8} /><span>{label}</span>{badge && <span className="nav-badge" data-testid="agent-tickets-badge" aria-label={`${ticketBadgeCount} 个待处理工单`}>{badge}</span>}</Link>;
+        })}
         <Link href="/account" data-testid="nav-link-account" className={cn("nav-item", pathname === "/account" && "nav-item-active")}><UserCog size={17} strokeWidth={1.8} /><span>账号中心</span></Link>
       </nav>
     </aside>
