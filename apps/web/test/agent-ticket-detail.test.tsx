@@ -400,4 +400,79 @@ describe("工单详情页", () => {
     const tech = screen.getByTestId("ticket-tech-info") as HTMLDetailsElement;
     expect(tech.open).toBe(false);
   });
+
+  it("时间线合并 messages 与 notices 按时间升序排列，同时间系统提示在前，缺失时间放最后", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [
+              {
+                id: "m-answer",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "用户回答：间距改为 12px",
+                attachments: [],
+                created_at: "2026-12-30T10:02:00.000Z",
+              },
+              {
+                id: "m-same-time",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "同时间用户消息",
+                attachments: [],
+                created_at: "2026-12-30T10:05:00.000Z",
+              },
+              {
+                id: "m-missing-time",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "缺失时间用户消息",
+                attachments: [],
+                created_at: "",
+              },
+            ],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T10:01:00.000Z",
+                data: { text: "系统提问：请补充间距数值" },
+              },
+              {
+                seq: 2,
+                at: "2026-12-30T10:05:00.000Z",
+                data: { text: "同时间系统提示" },
+              },
+              {
+                seq: 3,
+                at: "",
+                data: { text: "缺失时间系统提示" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("系统提问：请补充间距数值")).toBeVisible();
+    const list = screen.getByRole("heading", { name: "消息时间线" }).parentElement?.querySelector("ul");
+    expect(list).not.toBeNull();
+    const items = within(list as HTMLUListElement).getAllByRole("listitem");
+    const texts = items.map((item) => item.textContent ?? "");
+    expect(texts[0]).toContain("系统提问：请补充间距数值");
+    expect(texts[1]).toContain("用户回答：间距改为 12px");
+    expect(texts[2]).toContain("同时间系统提示");
+    expect(texts[3]).toContain("同时间用户消息");
+    expect(texts[4]).toContain("缺失时间");
+    expect(texts[5]).toContain("缺失时间");
+    expect(texts[4]).toContain("缺失时间系统提示");
+    expect(texts[5]).toContain("缺失时间用户消息");
+  });
 });

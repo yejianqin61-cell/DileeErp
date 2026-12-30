@@ -63,6 +63,11 @@
   color: var(--text-muted);
 }
 
+.createLink,
+.createLink:hover {
+  text-decoration: none;
+}
+
 .banner {
   display: flex;
   align-items: center;
@@ -797,8 +802,18 @@
   }
 
   .filterSelect {
-    flex: 1 1 120px;
+    height: 44px;
+    min-height: 44px;
     min-width: 0;
+  }
+
+  .filters .filterSelect {
+    flex: 1 1 120px;
+  }
+
+  .createLink,
+  .loadMoreRow button {
+    min-height: 44px;
   }
 
   .searchForm {
@@ -813,6 +828,13 @@
     flex: 1 1 auto;
     width: 0;
     min-width: 0;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .field :global(.ui-input) {
+    height: 44px;
+    min-height: 44px;
   }
 
   .tableWrap {

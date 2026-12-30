@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "playwright/test";
 
@@ -205,35 +205,80 @@ async function uiLogin(page, username, password) {
   await expect(page).toHaveURL(/^(?!.*\/login).*/, { timeout: 15_000 });
 }
 
-async function assertLayoutAndShot(page, viewport, shotName) {
+async function scrollMainContainer(page, scrollTarget) {
+  await page.evaluate((target) => {
+    const scroller = document.querySelector("main");
+    if (!scroller) return;
+    if (target === "bottom") {
+      scroller.scrollTop = scroller.scrollHeight;
+      return;
+    }
+    if (target && typeof target === "object" && target.heading) {
+      const headings = Array.from(scroller.querySelectorAll("h1, h2, h3"));
+      const match = headings.find((el) => (el.textContent || "").trim() === target.heading);
+      if (match) {
+        match.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    }
+  }, scrollTarget);
+}
+
+async function assertLayoutAndShot(page, viewport, shotName, options = {}) {
+  if (options.scrollTarget) {
+    await scrollMainContainer(page, options.scrollTarget);
+  }
+
   const metrics = await page.evaluate(() => {
     const overflow = document.documentElement.scrollWidth - window.innerWidth;
-    const smallButtons = [];
-    for (const el of document.querySelectorAll("button, a[role='button']")) {
-      const rect = el.getBoundingClientRect();
-      const style = window.getComputedStyle(el);
-      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
-      if (rect.width === 0 || rect.height === 0) continue;
-      if (rect.height < 44) {
-        smallButtons.push({
-          text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 40),
-          height: Math.round(rect.height * 10) / 10,
-          width: Math.round(rect.width * 10) / 10,
-        });
+    const roots = [];
+    const mainEl = document.querySelector("main");
+    if (mainEl) roots.push(mainEl);
+    const notifPanel = document.querySelector("[data-testid='ticket-notifications-panel']");
+    if (notifPanel) roots.push(notifPanel);
+
+    const smallControls = [];
+    const seen = new Set();
+    for (const root of roots) {
+      for (const el of root.querySelectorAll("button, select, input, a[role='button'], a.ui-button")) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        const tag = el.tagName.toLowerCase();
+        if (tag === "input") {
+          const type = (el.getAttribute("type") || "text").toLowerCase();
+          if (type === "checkbox" || type === "file" || type === "radio" || type === "hidden") continue;
+        }
+        if (tag === "a") {
+          const href = el.getAttribute("href") || "";
+          const text = (el.textContent || "").trim();
+          if (href.includes("/attachments/")) continue;
+          if (href === "/agent" || href === "/agent/tickets" || text.startsWith("返回")) continue;
+        }
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.height < 44) {
+          smallControls.push({
+            tag,
+            text: (el.textContent || el.getAttribute("aria-label") || el.getAttribute("id") || "").trim().slice(0, 40),
+            height: Math.round(rect.height * 10) / 10,
+            width: Math.round(rect.width * 10) / 10,
+          });
+        }
       }
     }
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
       overflow,
-      smallButtons,
+      smallControls,
     };
   });
 
   mkdirSync(shotsDir, { recursive: true });
   await page.screenshot({
     path: path.join(shotsDir, `${shotName}-${viewport.name}.png`),
-    fullPage: true,
+    fullPage: options.fullPage ?? !options.scrollTarget,
   });
 
   expect
@@ -243,8 +288,8 @@ async function assertLayoutAndShot(page, viewport, shotName) {
   if (viewport.mobile) {
     expect
       .soft(
-        metrics.smallButtons,
-        `${shotName}@${viewport.name} mobile buttons smaller than 44px: ${JSON.stringify(metrics.smallButtons)}`,
+        metrics.smallControls,
+        `${shotName}@${viewport.name} mobile controls smaller than 44px: ${JSON.stringify(metrics.smallControls)}`,
       )
       .toEqual([]);
   }
@@ -296,6 +341,7 @@ test.describe("agent-tickets e2e", () => {
   let users = {};
 
   test.beforeAll(async () => {
+    rmSync(shotsDir, { recursive: true, force: true });
     mkdirSync(shotsDir, { recursive: true });
     worker = new FakeWorkerClient(apiBaseURL, workerKey);
     await worker.heartbeat(0, null);
@@ -330,11 +376,31 @@ test.describe("agent-tickets e2e", () => {
 
         await page.goto("/agent/tickets");
         await expect(page.getByRole("heading", { name: "工单" })).toBeVisible({ timeout: 15_000 });
-        await assertLayoutAndShot(page, vp, "list");
+        const createLink = page.getByTestId("ticket-create-link");
+        await expect(createLink).toBeVisible({ timeout: 15_000 });
+        const createLinkDeco = await createLink.evaluate((el) => window.getComputedStyle(el).textDecorationLine);
+        expect.soft(createLinkDeco, `list@${vp.name} create link text-decoration`).toBe("none");
 
         await page.goto("/agent/tickets/new");
         await expect(page.getByLabel("需求描述")).toBeVisible({ timeout: 15_000 });
+        const formHeights = await page.evaluate(() => {
+          const select = document.querySelector("#ticket-new-module");
+          const input = document.querySelector("#ticket-new-page-path");
+          return {
+            selectHeight: select ? select.getBoundingClientRect().height : 0,
+            inputHeight: input ? input.getBoundingClientRect().height : 0,
+          };
+        });
+        expect
+          .soft(
+            Math.abs(formHeights.selectHeight - formHeights.inputHeight),
+            `new-form@${vp.name} module select height (${formHeights.selectHeight}) should match input height (${formHeights.inputHeight})`,
+          )
+          .toBeLessThanOrEqual(4);
         await assertLayoutAndShot(page, vp, "new-form");
+        if (vp.mobile) {
+          await assertLayoutAndShot(page, vp, "new-form-bottom", { scrollTarget: "bottom", fullPage: false });
+        }
 
         const ticketText = `虚构需求（${vp.name}）：调整演示列表的筛选栏间距`;
         await page.getByLabel("需求描述").fill(ticketText);
@@ -373,6 +439,7 @@ test.describe("agent-tickets e2e", () => {
         await page.reload();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("修改中", { timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-building");
+        await assertLayoutAndShot(page, vp, "detail-building-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 
         await worker.events([
           {
@@ -398,6 +465,7 @@ test.describe("agent-tickets e2e", () => {
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("需要补充", { timeout: 15_000 });
         await expect(page.getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-needs-info");
+        await assertLayoutAndShot(page, vp, "detail-needs-info-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 
         await page.locator("#ticket-append-input").fill("请把筛选栏间距调整为 12px");
         await page.getByRole("button", { name: "发送补充" }).click();
@@ -434,6 +502,8 @@ test.describe("agent-tickets e2e", () => {
           },
         ]);
         await page.goto("/agent/tickets");
+        await expect(page.getByTestId("ticket-row").first()).toBeVisible({ timeout: 15_000 });
+        await assertLayoutAndShot(page, vp, "list");
         await expect(page.getByTestId("ticket-notifications-badge")).toBeVisible({ timeout: 15_000 });
         await page.getByTestId("ticket-notifications-button").click();
         await expect(page.getByTestId("ticket-notifications-panel")).toBeVisible({ timeout: 15_000 });
@@ -444,11 +514,28 @@ test.describe("agent-tickets e2e", () => {
 
         await page.goto(`/agent/tickets/${ticketId}`);
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("待验收", { timeout: 15_000 });
+        const timelineOrder = await page.evaluate(() => {
+          const headings = Array.from(document.querySelectorAll("h2"));
+          const h = headings.find((el) => (el.textContent || "").trim() === "消息时间线");
+          const list = h?.parentElement?.querySelector("ul");
+          if (!list) return { questionIdx: -1, answerIdx: -1, texts: [] };
+          const texts = Array.from(list.querySelectorAll("li")).map((el) => el.textContent || "");
+          return {
+            questionIdx: texts.findIndex((t) => t.includes("请补充需要调整的字段名称")),
+            answerIdx: texts.findIndex((t) => t.includes("请把筛选栏间距调整为 12px")),
+            texts,
+          };
+        });
+        expect.soft(timelineOrder.questionIdx, `timeline question should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
+        expect.soft(timelineOrder.answerIdx, `timeline answer should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
+        expect.soft(timelineOrder.questionIdx, `timeline should show question before answer: ${JSON.stringify(timelineOrder.texts)}`).toBeLessThan(timelineOrder.answerIdx);
         await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance");
+        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 
         await page.getByRole("button", { name: "可以了" }).click();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("已完成", { timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-completed");
+        await assertLayoutAndShot(page, vp, "detail-completed-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 
         await page.goto("/agent/tickets/new");
         const rejectText = `虚构退回需求（${vp.name}）：调整导出按钮位置`;

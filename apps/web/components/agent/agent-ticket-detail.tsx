@@ -81,6 +81,66 @@ function readNoticeText(data: Record<string, unknown> | null): string {
   return "";
 }
 
+type TimelineEntry =
+  | {
+      kind: "message";
+      key: string;
+      sortTime: number | null;
+      typeOrder: 1;
+      originalIndex: number;
+      message: TicketDetail["messages"][number];
+    }
+  | {
+      kind: "notice";
+      key: string;
+      sortTime: number | null;
+      typeOrder: 0;
+      originalIndex: number;
+      notice: TicketDetail["notices"][number];
+    };
+
+function parseTimelineTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function buildTimelineEntries(
+  messages: TicketDetail["messages"],
+  notices: TicketDetail["notices"],
+): TimelineEntry[] {
+  const entries: TimelineEntry[] = [
+    ...messages.map((message, index) => ({
+      kind: "message" as const,
+      key: message.id,
+      sortTime: parseTimelineTime(message.created_at),
+      typeOrder: 1 as const,
+      originalIndex: index,
+      message,
+    })),
+    ...notices.map((notice, index) => ({
+      kind: "notice" as const,
+      key: `notice-${notice.seq}`,
+      sortTime: parseTimelineTime(notice.at),
+      typeOrder: 0 as const,
+      originalIndex: index,
+      notice,
+    })),
+  ];
+
+  entries.sort((a, b) => {
+    if (a.sortTime === null && b.sortTime !== null) return 1;
+    if (a.sortTime !== null && b.sortTime === null) return -1;
+    if (a.sortTime !== null && b.sortTime !== null && a.sortTime !== b.sortTime) {
+      return a.sortTime - b.sortTime;
+    }
+    if (a.typeOrder !== b.typeOrder) return a.typeOrder - b.typeOrder;
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return entries;
+}
+
 export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const session = useContext(SessionContext);
   const ticketSummaryCtx = useTicketSummary();
@@ -654,40 +714,41 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
               <p className={styles.mutedText}>暂无消息记录</p>
             ) : (
               <ul className={styles.timeline}>
-                {detail.messages.map((msg) => (
-                  <li key={msg.id} className={styles.timelineItem}>
-                    <div className={styles.timelineMeta}>
-                      <span>{MESSAGE_KIND_LABELS[msg.kind] ?? "消息"}</span>
-                      <span>{formatMessageAuthor(detail.source, msg.author_id, msg.author_name, session?.id)}</span>
-                      <span>{formatBeijingShort(msg.created_at)}</span>
-                    </div>
-                    <p className={styles.preText}>{msg.body}</p>
-                    {msg.attachments.length > 0 && (
-                      <ul className={styles.attachmentList}>
-                        {msg.attachments.map((att) => (
-                          <li key={att.id}>
-                            <a
-                              href={`/api/v1/business-query/tickets/${encodeURIComponent(detail.id)}/attachments/${encodeURIComponent(att.id)}`}
-                              className={styles.attachmentLink}
-                            >
-                              <Paperclip size={13} aria-hidden="true" />
-                              <span>{att.file_name}</span>
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </li>
-                ))}
-                {detail.notices.map((notice) => (
-                  <li key={`notice-${notice.seq}`} className={styles.timelineItem}>
-                    <div className={styles.timelineMeta}>
-                      <span>系统提示</span>
-                      <span>{formatBeijingShort(notice.at)}</span>
-                    </div>
-                    <p className={styles.preText}>{readNoticeText(notice.data)}</p>
-                  </li>
-                ))}
+                {buildTimelineEntries(detail.messages, detail.notices).map((entry) =>
+                  entry.kind === "message" ? (
+                    <li key={entry.key} className={styles.timelineItem}>
+                      <div className={styles.timelineMeta}>
+                        <span>{MESSAGE_KIND_LABELS[entry.message.kind] ?? "消息"}</span>
+                        <span>{formatMessageAuthor(detail.source, entry.message.author_id, entry.message.author_name, session?.id)}</span>
+                        <span>{formatBeijingShort(entry.message.created_at)}</span>
+                      </div>
+                      <p className={styles.preText}>{entry.message.body}</p>
+                      {entry.message.attachments.length > 0 && (
+                        <ul className={styles.attachmentList}>
+                          {entry.message.attachments.map((att) => (
+                            <li key={att.id}>
+                              <a
+                                href={`/api/v1/business-query/tickets/${encodeURIComponent(detail.id)}/attachments/${encodeURIComponent(att.id)}`}
+                                className={styles.attachmentLink}
+                              >
+                                <Paperclip size={13} aria-hidden="true" />
+                                <span>{att.file_name}</span>
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ) : (
+                    <li key={entry.key} className={styles.timelineItem}>
+                      <div className={styles.timelineMeta}>
+                        <span>系统提示</span>
+                        <span>{formatBeijingShort(entry.notice.at)}</span>
+                      </div>
+                      <p className={styles.preText}>{readNoticeText(entry.notice.data)}</p>
+                    </li>
+                  ),
+                )}
               </ul>
             )}
           </section>

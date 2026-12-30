@@ -385,7 +385,7 @@ export function AgentTicketsList() {
           )}
         </div>
         {summary?.enabled && summary?.can_create && (
-          <Button asChild size="sm" data-testid="ticket-create-link">
+          <Button asChild size="sm" className={styles.createLink} data-testid="ticket-create-link">
             <Link href="/agent/tickets/new">
               <Plus size={14} aria-hidden="true" />
               <span>提需求</span>
