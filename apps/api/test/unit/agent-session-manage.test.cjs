@@ -90,3 +90,53 @@ test("普通档位看不到含财务轮次会话的自定义标题", async () =>
   assert.deepEqual(await titles("full"), { [finance.id]: "应付款", [plain.id]: "订单" });
   assert.deepEqual(await titles("operational"), { [finance.id]: null, [plain.id]: "订单" });
 });
+
+test("display_title：未命名会话取首条非空问题并折叠空白，最多 40 字", async () => {
+  const { state, controller, as, addRun } = harness();
+  const unnamed = await state.createSession(USER_A);
+  const blankFirst = await state.createSession(USER_A);
+  const longSession = await state.createSession(USER_A);
+  const named = await state.createSession(USER_A);
+  const empty = await state.createSession(USER_A);
+
+  await addRun(unnamed.id, { question: " 这周  有哪些订单 ", createdAt: new Date("2026-12-30T01:00:00.000Z") });
+  await addRun(unnamed.id, { question: "第二个问题", createdAt: new Date("2026-12-30T02:00:00.000Z") });
+  await addRun(blankFirst.id, { question: "   \n\t ", createdAt: new Date("2026-12-30T01:00:00.000Z") });
+  await addRun(blankFirst.id, { question: "  真正的  首问\n内容 ", createdAt: new Date("2026-12-30T02:00:00.000Z") });
+  await addRun(longSession.id, { question: "字".repeat(45), createdAt: new Date("2026-12-30T01:00:00.000Z") });
+  await addRun(named.id, { question: "原始首问", createdAt: new Date("2026-12-30T01:00:00.000Z") });
+  await controller.renameSession(named.id, { title: "自定义名称" }, as());
+
+  const byId = Object.fromEntries((await controller.listSessions(as())).data.sessions.map((item) => [item.session_id, item]));
+  assert.equal(byId[unnamed.id].display_title, "这周 有哪些订单");
+  assert.equal(byId[unnamed.id].title, null);
+  assert.equal(byId[blankFirst.id].display_title, "真正的 首问 内容");
+  assert.equal(byId[longSession.id].display_title, "字".repeat(40));
+  assert.equal(byId[named.id].display_title, "自定义名称");
+  assert.equal(byId[named.id].title, "自定义名称");
+  assert.equal(byId[empty.id].display_title, null);
+});
+
+test("display_title：需隐藏的会话返回 null 且响应不含首问", async () => {
+  const { db, state, controller, as, addRun } = harness();
+  const finance = await state.createSession(USER_A);
+  const plain = await state.createSession(USER_A);
+  await addRun(finance.id, { accessLevel: "full", question: "机密财务毛利报表" });
+  await addRun(plain.id, { accessLevel: "operational", question: "本周发货列表" });
+
+  const originalFindMany = db.agentRun.findMany;
+  let runQueries = 0;
+  db.agentRun.findMany = async (...args) => {
+    runQueries += 1;
+    return originalFindMany(...args);
+  };
+
+  const response = await controller.listSessions(as("operational"));
+  const serialized = JSON.stringify(response);
+  assert.equal(serialized.includes("机密财务毛利报表"), false);
+  const byId = Object.fromEntries(response.data.sessions.map((item) => [item.session_id, item]));
+  assert.equal(byId[finance.id].display_title, null);
+  assert.equal(byId[finance.id].title, null);
+  assert.equal(byId[plain.id].display_title, "本周发货列表");
+  assert.equal(runQueries, 2, "一次查 hidden、一次批量查首问，不逐个会话查询");
+});

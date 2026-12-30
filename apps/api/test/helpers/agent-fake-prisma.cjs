@@ -37,9 +37,25 @@ function createPrisma() {
       updateMany: async ({ where = {}, data }) => { const matched = store.sessions.filter((row) => matches(row, where)); for (const row of matched) Object.assign(row, { updatedAt: new Date() }, data); return { count: matched.length }; },
     },
     agentRun: {
-      create: async ({ data }) => { const row = { id: randomUUID(), ...data, createdAt: new Date(), updatedAt: new Date() }; store.runs.push(row); return row; },
+      create: async ({ data }) => { const row = { id: randomUUID(), createdAt: new Date(), updatedAt: new Date(), ...data }; store.runs.push(row); return row; },
       findFirst: async ({ where = {} } = {}) => store.runs.find((row) => matches(row, where)) ?? null,
-      findMany: async ({ where = {} } = {}) => store.runs.filter((row) => matches(row, where)),
+      findMany: async ({ where = {}, orderBy } = {}) => {
+        const found = store.runs.filter((row) => matches(row, where));
+        const orders = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+        if (orders.length) {
+          found.sort((a, b) => {
+            for (const rule of orders) {
+              for (const [key, dir] of Object.entries(rule)) {
+                const av = a[key] instanceof Date ? a[key].getTime() : a[key];
+                const bv = b[key] instanceof Date ? b[key].getTime() : b[key];
+                if (av !== bv) return dir === "desc" ? (av < bv ? 1 : -1) : (av < bv ? -1 : 1);
+              }
+            }
+            return 0;
+          });
+        }
+        return found;
+      },
       updateMany: async ({ where = {}, data }) => { const matched = store.runs.filter((row) => matches(row, where)); for (const row of matched) Object.assign(row, data, { updatedAt: new Date() }); return { count: matched.length }; },
     },
     agentRunEvent: {

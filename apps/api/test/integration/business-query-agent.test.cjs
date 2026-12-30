@@ -10,6 +10,7 @@ const { test } = require("node:test");
 const { randomUUID } = require("node:crypto");
 const { PrismaClient } = require("@prisma/client");
 const { cleanup, requireTestDatabaseUrl, testRun } = require("../../../../tests/helpers/test-context.cjs");
+const { AgentStateManager } = require("../../dist/modules/business-query-agent/state-manager.js");
 
 const TEST_DATABASE_URL = requireTestDatabaseUrl();
 const prisma = new PrismaClient({ datasources: { db: { url: TEST_DATABASE_URL } } });
@@ -97,6 +98,34 @@ test("只读账号对业务表与 agent 表都写不进（R-1 的数据库层证
       context.prefix.replaceAll("-", "_") + "_read_only",
     ).catch(() => {});
     await prisma.$executeRawUnsafe(`DROP ROLE IF EXISTS ${roleName}`).catch(() => {});
+  }
+});
+
+test("firstQuestionsBySession 在真实库上一次查询返回各会话首条非空问题并折叠空白", async () => {
+  const state = new AgentStateManager(prisma);
+  const ownerId = randomUUID();
+  const s1 = randomUUID();
+  const s2 = randomUUID();
+  try {
+    await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now()), ($3::uuid, $2::uuid, now())`, s1, ownerId, s2);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+       VALUES
+         ($1::uuid, $2::uuid, $3::uuid, $4, ' 这周  有哪些订单 ', 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+         ($5::uuid, $2::uuid, $3::uuid, $6, '第二个问题', 'operational', 'completed', '2026-12-30T02:00:00Z', now()),
+         ($7::uuid, $8::uuid, $3::uuid, $9, '   ', 'operational', 'completed', '2026-12-30T01:00:00Z', now()),
+         ($10::uuid, $8::uuid, $3::uuid, $11, $12, 'operational', 'completed', '2026-12-30T02:00:00Z', now())`,
+      randomUUID(), s1, ownerId, `${context.prefix}-fq-1`,
+      randomUUID(), `${context.prefix}-fq-2`,
+      randomUUID(), s2, `${context.prefix}-fq-3`,
+      randomUUID(), `${context.prefix}-fq-4`, "长".repeat(45),
+    );
+    const map = await state.firstQuestionsBySession(ownerId, [s1, s2]);
+    assert.equal(map.get(s1), "这周 有哪些订单");
+    assert.equal(map.get(s2), "长".repeat(40));
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id = $1::uuid`, ownerId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id = $1::uuid`, ownerId);
   }
 });
 

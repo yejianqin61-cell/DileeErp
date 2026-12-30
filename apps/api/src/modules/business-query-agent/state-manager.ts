@@ -79,6 +79,23 @@ export class AgentStateManager {
     return new Set(runs.map((run) => run.sessionId));
   }
 
+  async firstQuestionsBySession(userId: string, sessionIds: readonly string[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (sessionIds.length === 0) return result;
+    const runs = await this.prisma.agentRun.findMany({
+      where: { userId, sessionId: { in: [...sessionIds] } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { sessionId: true, question: true },
+    });
+    for (const run of runs) {
+      if (result.has(run.sessionId)) continue;
+      const collapsed = run.question.trim().replace(/\s+/g, " ");
+      if (!collapsed) continue;
+      result.set(run.sessionId, collapsed.slice(0, 40));
+    }
+    return result;
+  }
+
   /** 某会话下的本人 run（快照恢复用）；降权可见性由调用方按档位过滤。 */
   async listRuns(sessionId: string, userId: string): Promise<AgentRunRow[]> {
     return this.prisma.agentRun.findMany({ where: { sessionId, userId }, orderBy: { createdAt: "asc" } });

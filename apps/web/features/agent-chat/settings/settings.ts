@@ -18,6 +18,7 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
 export type AgentSettingsValue = { settings: AgentSettings; theme: Theme; update: (patch: Partial<AgentSettings>) => void };
 
 export const AgentSettingsContext = createContext<AgentSettingsValue>({ settings: DEFAULT_SETTINGS, theme: "light", update: () => undefined });
+export const AgentSettingsProvidedContext = createContext<boolean>(false);
 
 function readSettings(): AgentSettings {
   try {

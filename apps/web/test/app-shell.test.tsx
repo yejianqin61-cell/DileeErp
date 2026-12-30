@@ -555,3 +555,49 @@ describe("AppShell · 表面权限门禁", () => {
     expect(screen.getByTestId("nav-link-account")).toHaveAttribute("href", "/account");
   });
 });
+
+describe("AppShell · 迪礼顾问图标栏外壳", () => {
+  it("打开 /agent/tickets：图标栏出现，顶栏不出现，设置/头像/退出可用且退出失败可见", async () => {
+    const location = stubLocation();
+    route.pathname = "/agent/tickets";
+    const calls = stubApi((url) => {
+      if (url.endsWith("/auth/logout")) return apiErr(500, "INTERNAL_SERVER_ERROR", "服务器错误");
+      return me({ surface_sections: [...FULL_SECTIONS, "business-query"] });
+    });
+
+    renderShell(<div data-testid="page-content">工单列表</div>);
+
+    const rail = await screen.findByTestId("app-icon-rail");
+    expect(rail).toBeVisible();
+    expect(screen.queryByText("厂内系统")).toBeNull();
+    expect(screen.getByTestId("app-main")).toHaveAttribute("data-layout", "fixed");
+    expect(within(rail).getByTestId("agent-settings-open")).toBeVisible();
+    const avatar = within(rail).getByTestId("user-menu-account");
+    expect(avatar).toHaveAttribute("href", "/account");
+    expect(avatar).toHaveAttribute("title", expect.stringContaining("张三"));
+    expect(avatar).toHaveAttribute("title", expect.stringContaining("老板"));
+    const navLink = within(rail).getByTestId("nav-link-sales");
+    expect(navLink).toHaveAttribute("aria-label", "客户与销售");
+    expect(navLink).toHaveAttribute("title", "客户与销售");
+
+    await userEvent.click(within(rail).getByTestId("logout-button"));
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
+    expect(await screen.findByTestId("logout-error")).toHaveTextContent("退出失败，请重试");
+    expect(location.href).not.toBe("/login");
+  });
+
+  it("打开 /sales：侧栏与顶栏和原来一致，不出现图标栏", async () => {
+    route.pathname = "/sales";
+    stubApi(() => me({ surface_sections: [...FULL_SECTIONS, "business-query"] }));
+
+    renderShell(<div data-testid="page-content">销售订单</div>);
+
+    const navEl = await screen.findByTestId("app-nav");
+    expect(screen.queryByTestId("app-icon-rail")).toBeNull();
+    expect(screen.getByText("厂内系统")).toBeVisible();
+    expect(screen.getByText("迪礼管理系统")).toBeVisible();
+    expect(screen.getByTestId("user-menu-role")).toHaveTextContent("老板");
+    expect(screen.getByTestId("app-main")).not.toHaveAttribute("data-layout");
+    expect(within(navEl).getByRole("link", { name: "客户与销售" })).toHaveAttribute("href", "/sales");
+  });
+});

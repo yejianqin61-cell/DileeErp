@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgentComposer } from "../../components/agent/agent-composer";
 import { AgentHistoryDialog, type AgentHistoryEntry } from "../../components/agent/agent-history-dialog";
 import { AgentThread } from "../../components/agent/agent-thread";
@@ -9,7 +9,8 @@ import { ErrorState, LoadingState } from "../../components/feedback/states";
 import { EMPTY_BRANCHES, addBranch, ancestryOf, isBranchState, parentOf, revealing, selectVersion, versionsOf, visiblePath, type BranchState } from "../../features/agent-chat/chat/branches";
 import { browserSessionStore, loadDraft, saveDraft } from "../../features/agent-chat/chat/drafts";
 import { translatorFor } from "../../features/agent-chat/i18n";
-import { AgentSettingsContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
+import { useAgentSessions } from "../../features/agent-chat/sessions/agent-sessions-context";
+import { AgentSettingsContext, AgentSettingsProvidedContext, useAgentSettingsState } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { cacheAccessLevel, clearCachedSession, readCachedSession, writeCachedSession } from "../../lib/agent-cache";
 import { openAgentCacheStore } from "../../lib/agent-cache-idb";
@@ -43,7 +44,11 @@ type Resend = { question: string; parent: string | null };
 
 export default function AgentPage() {
   const [state, dispatch] = useReducer(reduce, initialBusinessQueryState);
-  const appearance = useAgentSettingsState();
+  const settingsProvided = useContext(AgentSettingsProvidedContext);
+  const parentAppearance = useContext(AgentSettingsContext);
+  const localAppearance = useAgentSettingsState();
+  const appearance = settingsProvided ? parentAppearance : localAppearance;
+  const sessionsCtx = useAgentSessions();
   const t = useMemo(() => translatorFor(appearance.settings.locale), [appearance.settings.locale]);
   const translate = useRef(t);
   translate.current = t;
@@ -66,6 +71,7 @@ export default function AgentPage() {
   const busy = isBusyPhase(state.phase);
   const [syncing, setSyncing] = useState(false);
   const epoch = useRef(0);
+  const bootstrappedRef = useRef(false);
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
   const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
@@ -74,6 +80,12 @@ export default function AgentPage() {
   );
   const ticketIntentRef = useRef(ticketIntent);
   ticketIntentRef.current = ticketIntent;
+  const requestedSessionRef = useRef<string | null>(
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null,
+  );
+  const requestedNewRef = useRef<boolean>(
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("new") === "1",
+  );
   const [submittedTickets, setSubmittedTickets] = useState<Record<string, TicketDraftTicketInfo>>({});
   const [ticketUpdates, setTicketUpdates] = useState<Record<string, { ticket_no: string | null; display_status: string }>>({});
   const userId = profile?.id ?? null;
@@ -84,6 +96,11 @@ export default function AgentPage() {
   }, [userId, level]);
   const drafts = useMemo(() => (cache ? { ...cache, session: browserSessionStore() } : null), [cache]);
   const typed = useRef(0);
+  const prevCacheUserRef = useRef<string | null | undefined>(undefined);
+  if (prevCacheUserRef.current !== userId) {
+    prevCacheUserRef.current = userId;
+    bootstrappedRef.current = false;
+  }
 
   const keepDraft = useCallback((target: string | null, text: string) => {
     if (drafts) void saveDraft(drafts, target, text);
@@ -165,7 +182,21 @@ export default function AgentPage() {
     if (!isTerminalRunState(lastRun.state)) followStream(lastRun.run_id, lastRun.latest_seq);
   }, [cache, followStream]);
 
+  const hasSessionsCtx = Boolean(sessionsCtx);
+  const sessionsCtxLoaded = sessionsCtx?.loaded ?? false;
+  const sessionsCtxSessionsRef = useRef<AgentSessionSummary[]>(sessionsCtx?.sessions ?? []);
+  sessionsCtxSessionsRef.current = sessionsCtx?.sessions ?? [];
+  const sessionsCtxErrorRef = useRef<string>(sessionsCtx?.error ?? "");
+  sessionsCtxErrorRef.current = sessionsCtx?.error ?? "";
+
   useEffect(() => {
+    if (bootstrappedRef.current) return;
+    const requestedSessionId = requestedSessionRef.current;
+    const requestedNew = requestedNewRef.current;
+    const needsSharedList = hasSessionsCtx && !ticketIntentRef.current && !requestedSessionId && !requestedNew;
+    if (needsSharedList && !sessionsCtxLoaded) return;
+
+    bootstrappedRef.current = true;
     let cancelled = false;
     let answered = false;
     let shown = false;
@@ -184,8 +215,9 @@ export default function AgentPage() {
       answered = true;
       return true;
     };
-    if (ticketIntentRef.current) {
+    if (ticketIntentRef.current || requestedNew) {
       accept();
+      requestedNewRef.current = false;
       if (typeof window !== "undefined" && window.location.search) {
         window.history.replaceState(window.history.state, "", "/agent");
       }
@@ -196,6 +228,41 @@ export default function AgentPage() {
       setLoading(false);
       return () => {
         cancelled = true;
+        if (!answered) bootstrappedRef.current = false;
+        streamAbort.current?.abort();
+      };
+    }
+    if (requestedSessionId) {
+      requestedSessionRef.current = null;
+      if (typeof window !== "undefined" && window.location.search) {
+        window.history.replaceState(window.history.state, "", "/agent");
+      }
+      setSyncing(false);
+      setLoadError("");
+      setLoading(true);
+      setSessionId(requestedSessionId);
+      setHistory([]);
+      draftFor(requestedSessionId);
+      void (async () => {
+        try {
+          await hydrateSession(requestedSessionId, accept);
+        } catch (cause) {
+          if (!current()) return;
+          answered = true;
+          if (cache) void clearCachedSession(cache.store, cache.userId);
+          setSessionId(null);
+          setHistory([]);
+          setLoadError(cause instanceof ApiClientError ? cause.message : translate.current("sessionFailed"));
+        } finally {
+          if (current()) setLoading(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+        if (!answered) {
+          requestedSessionRef.current = requestedSessionId;
+          bootstrappedRef.current = false;
+        }
         streamAbort.current?.abort();
       };
     }
@@ -216,7 +283,13 @@ export default function AgentPage() {
     }
     void (async () => {
       try {
-        const sessions = (await apiGet<{ sessions: AgentSessionSummary[] }>("/business-query/sessions")).data.sessions;
+        let sessions: AgentSessionSummary[];
+        if (hasSessionsCtx) {
+          if (sessionsCtxErrorRef.current) throw new Error(sessionsCtxErrorRef.current);
+          sessions = sessionsCtxSessionsRef.current;
+        } else {
+          sessions = (await apiGet<{ sessions: AgentSessionSummary[] }>("/business-query/sessions")).data.sessions;
+        }
         if (!current()) return;
         const latest = sessions[0];
         if (!latest) {
@@ -244,16 +317,17 @@ export default function AgentPage() {
           if (cache) void clearCachedSession(cache.store, cache.userId);
           setHistory([]);
         }
-        setLoadError(cause instanceof ApiClientError ? cause.message : translate.current("unreachable"));
+        setLoadError(cause instanceof ApiClientError ? cause.message : cause instanceof Error ? cause.message : translate.current("unreachable"));
       } finally {
         if (current()) setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
+      if (!answered) bootstrappedRef.current = false;
       streamAbort.current?.abort();
     };
-  }, [cache, hydrateSession, showDraft]);
+  }, [cache, hydrateSession, showDraft, hasSessionsCtx, sessionsCtxLoaded]);
 
   const revoked = state.error?.code === "ACCESS_REVOKED";
   const previousPhase = useRef(state.phase);
@@ -304,6 +378,17 @@ export default function AgentPage() {
         client_message_id: createClientMessageId(),
         context_run_ids: context,
       })).data;
+      if (sessionsCtx && !sessionId) {
+        const nowIso = new Date().toISOString();
+        const collapsed = question.trim().replace(/\s+/g, " ").slice(0, 40);
+        sessionsCtx.upsertSession({
+          session_id: activeSessionId,
+          title: null,
+          display_title: collapsed || null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      }
       keepBranches(activeSessionId, addBranch(branches, created.run_id, parent));
       dispatch({ type: "RUN_CREATED", runId: created.run_id });
       if (fromInput) keepDraft(sessionId, "");
@@ -320,7 +405,7 @@ export default function AgentPage() {
     } finally {
       submitLock.current = false;
     }
-  }, [branches, followStream, history, input, keepBranches, keepDraft, sessionId, state, syncing]);
+  }, [branches, followStream, history, input, keepBranches, keepDraft, sessionId, sessionsCtx, state, syncing]);
 
   const submitRef = useRef(submit);
   useEffect(() => { submitRef.current = submit; }, [submit]);
@@ -383,6 +468,9 @@ export default function AgentPage() {
       const limited = sessions.slice(0, HISTORY_LIMIT);
       setHistoryTruncated(sessions.length > limited.length);
       const entries = await Promise.all(limited.map(async (session): Promise<AgentHistoryEntry> => {
+        if (session.display_title !== undefined) {
+          return { ...session, title: session.display_title ?? session.title ?? translate.current("emptySession"), runCount: 0 };
+        }
         try {
           const snapshot = (await apiGet<{ runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(session.session_id)}`)).data;
           const derived = snapshot.runs.some((run) => run.question.trim()) ? sessionTitleFromRuns(snapshot.runs) : translate.current("emptySession");
@@ -427,10 +515,17 @@ export default function AgentPage() {
     try {
       const result = (await apiPatch<{ title: string }>(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`, { title })).data;
       setHistoryEntries((entries) => entries.map((entry) => (entry.session_id === targetSessionId ? { ...entry, title: result.title } : entry)));
+      sessionsCtx?.upsertSession({
+        session_id: targetSessionId,
+        title: result.title,
+        display_title: result.title,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
     } catch (cause) {
       setHistoryActionError(cause instanceof ApiClientError ? cause.message : translate.current("renameFailed"));
     }
-  }, []);
+  }, [sessionsCtx]);
 
   const deleteSession = useCallback(async (targetSessionId: string) => {
     setHistoryActionError("");
@@ -445,6 +540,38 @@ export default function AgentPage() {
       setHistoryActionError(cause instanceof ApiClientError ? cause.message : translate.current("removeFailed"));
     }
   }, [cache, keepDraft, sessionId, startNewConversation]);
+
+  const sessionsSetCurrent = sessionsCtx?.setCurrentSessionId;
+  const sessionsSetBusy = sessionsCtx?.setBusy;
+  const sessionsRegister = sessionsCtx?.registerHandlers;
+
+  useEffect(() => {
+    sessionsSetCurrent?.(sessionId);
+  }, [sessionsSetCurrent, sessionId]);
+
+  useEffect(() => {
+    sessionsSetBusy?.(busy);
+    return () => {
+      sessionsSetBusy?.(false);
+    };
+  }, [sessionsSetBusy, busy]);
+
+  useEffect(() => {
+    if (!sessionsRegister) return;
+    sessionsRegister({
+      onNewConversation: startNewConversation,
+      onSelectSession: (targetSessionId) => { void switchSession(targetSessionId); },
+      onSessionDeleted: (targetSessionId) => {
+        setHistoryEntries((entries) => entries.filter((entry) => entry.session_id !== targetSessionId));
+        keepDraft(targetSessionId, "");
+        if (targetSessionId === sessionId) {
+          startNewConversation();
+          if (cache) void clearCachedSession(cache.store, cache.userId);
+        }
+      },
+    });
+    return () => { sessionsRegister(null); };
+  }, [sessionsRegister, startNewConversation, switchSession, keepDraft, sessionId, cache]);
 
   const themed = { "data-agent-theme": appearance.theme };
 
