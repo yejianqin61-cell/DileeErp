@@ -106,6 +106,10 @@ case "$KEEP_DAYS" in
     ;;
 esac
 
+while [ "${#SOURCE}" -gt 1 ] && [ "${SOURCE%/}" != "$SOURCE" ]; do
+  SOURCE="${SOURCE%/}"
+done
+
 if [ ! -d "$SOURCE" ]; then
   fail "source directory not found: $SOURCE" 1
 fi

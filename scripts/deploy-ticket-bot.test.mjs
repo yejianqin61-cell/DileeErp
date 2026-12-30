@@ -993,3 +993,129 @@ exec "${realTar}" "$@"
     assert.match(readFileSync(logFile, "utf8"), /ERROR/);
   });
 });
+
+test("返工8: DEST 为只读空目录(0500)时恢复非 0 且 DEST 保持空目录和原权限 0500", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "parent");
+    const dest = join(parent, "dest");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(dest, { mode: 0o500 });
+    chmodSync(dest, 0o500);
+    try {
+      const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
+      assert.notEqual(r.status, 0);
+      assert.equal(existsSync(dest), true);
+      assert.equal(statSync(dest).mode & 0o777, 0o500);
+      assert.deepEqual(readdirSync(dest), []);
+      assert.deepEqual(readdirSync(parent), ["dest"]);
+    } finally {
+      chmodSync(dest, 0o700);
+    }
+  });
+});
+
+test("返工8: DEST 父目录不可写时恢复非 0 且 DEST 保持原样不留半成品", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parentAbsent = join(tmp, "ro-parent-absent");
+    const destAbsent = join(parentAbsent, "dest");
+    const parentEmpty = join(tmp, "ro-parent-empty");
+    const destEmpty = join(parentEmpty, "dest");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parentAbsent, { recursive: true });
+    chmodSync(parentAbsent, 0o500);
+    try {
+      const r1 = runBash(restoreScript, ["--source", archivePath, "--dest", destAbsent]);
+      assert.notEqual(r1.status, 0);
+      assert.equal(existsSync(destAbsent), false);
+      assert.deepEqual(readdirSync(parentAbsent), []);
+    } finally {
+      chmodSync(parentAbsent, 0o700);
+    }
+
+    mkdirSync(destEmpty, { recursive: true });
+    chmodSync(destEmpty, 0o755);
+    chmodSync(parentEmpty, 0o500);
+    try {
+      const r2 = runBash(restoreScript, ["--source", archivePath, "--dest", destEmpty]);
+      assert.notEqual(r2.status, 0);
+      assert.equal(existsSync(destEmpty), true);
+      assert.equal(statSync(destEmpty).mode & 0o777, 0o755);
+      assert.deepEqual(readdirSync(destEmpty), []);
+      assert.deepEqual(readdirSync(parentEmpty), ["dest"]);
+    } finally {
+      chmodSync(parentEmpty, 0o700);
+    }
+  });
+});
+
+test("返工8: 中途 mv 失败时恢复非 0 且 DEST 保持原样不留半成品目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeMv = join(fakeBin, "mv");
+    writeFileSync(
+      fakeMv,
+      `#!/usr/bin/env bash
+echo "simulated mv failure" >&2
+exit 1
+`,
+      "utf8",
+    );
+    chmodSync(fakeMv, 0o755);
+    const env = { PATH: `${fakeBin}:${process.env.PATH}` };
+
+    const parentAbsent = join(tmp, "mv-parent-absent");
+    const destAbsent = join(parentAbsent, "dest");
+    mkdirSync(parentAbsent, { recursive: true });
+    const r1 = runBash(restoreScript, ["--source", archivePath, "--dest", destAbsent], env);
+    assert.notEqual(r1.status, 0);
+    assert.equal(existsSync(destAbsent), false);
+    assert.deepEqual(readdirSync(parentAbsent), []);
+
+    const parentEmpty = join(tmp, "mv-parent-empty");
+    const destEmpty = join(parentEmpty, "dest");
+    mkdirSync(destEmpty, { recursive: true });
+    chmodSync(destEmpty, 0o755);
+    const r2 = runBash(restoreScript, ["--source", archivePath, "--dest", destEmpty], env);
+    assert.notEqual(r2.status, 0);
+    assert.equal(existsSync(destEmpty), true);
+    assert.equal(statSync(destEmpty).mode & 0o777, 0o755);
+    assert.deepEqual(readdirSync(destEmpty), []);
+    assert.deepEqual(readdirSync(parentEmpty), ["dest"]);
+  });
+});
+
+test("返工8: 父目录名含反斜杠且 --source 带尾斜杠时备份成功", () => {
+  withTempDir((tmp) => {
+    const parentWithBackslash = join(tmp, "dir\\with-bs");
+    const src = join(parentWithBackslash, "tickets");
+    const backups = join(tmp, "backups");
+    const dest = join(tmp, "restored");
+    const logFile = join(tmp, "backup.log");
+    const files = seedTickets(src);
+
+    const b = runBash(backupScript, ["--source", `${src}/`, "--dest", backups], {
+      TICKET_BACKUP_LOG: logFile,
+    });
+    assert.equal(b.status, 0, b.stderr || b.stdout);
+    const archivePath = join(backups, readdirSync(backups).find((f) => f.endsWith(".tar.gz")));
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest]);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.deepEqual(readdirSync(dest).sort(), Object.keys(files).sort());
+  });
+});

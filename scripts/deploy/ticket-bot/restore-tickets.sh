@@ -62,6 +62,10 @@ if [ -z "$DEST" ]; then
   exit 1
 fi
 
+while [ "${#DEST}" -gt 1 ] && [ "${DEST%/}" != "$DEST" ]; do
+  DEST="${DEST%/}"
+done
+
 check_dest_empty_or_absent() {
   if [ -L "$DEST" ]; then
     echo "destination is a symlink (possibly dangling): $DEST" >&2
@@ -76,6 +80,10 @@ check_dest_empty_or_absent() {
       echo "destination directory is not empty: $DEST" >&2
       exit 1
     fi
+    if [ ! -w "$DEST" ]; then
+      echo "destination directory is not writable: $DEST" >&2
+      exit 1
+    fi
   fi
 }
 
@@ -88,7 +96,11 @@ if [ -z "$NODE_BIN" ]; then
 fi
 
 WORK_DIR="$(mktemp -d)"
+STAGE_DEST=""
 cleanup() {
+  if [ -n "$STAGE_DEST" ]; then
+    rm -rf "$STAGE_DEST"
+  fi
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
@@ -119,16 +131,22 @@ if [ -L "$WORK_DIR/MANIFEST.sha256" ] || [ -L "$WORK_DIR/data" ] || [ ! -f "$WOR
   exit 1
 fi
 
-if [ -s "$WORK_DIR/MANIFEST.sha256" ]; then
-  (cd "$WORK_DIR/data" && sha256sum -c "$WORK_DIR/MANIFEST.sha256" >/dev/null)
-fi
+verify_manifest_and_files() {
+  local target_dir="$1"
+  local manifest="$2"
+  if [ -s "$manifest" ]; then
+    (cd "$target_dir" && sha256sum -c "$manifest" >/dev/null)
+  fi
+  local actual_files manifest_files
+  actual_files="$(cd "$target_dir" && find . -type f | LC_ALL=C sort)"
+  manifest_files="$(sed 's/^[0-9a-fA-F]\{64\} [ *]//' "$manifest" | LC_ALL=C sort)"
+  if [ "$actual_files" != "$manifest_files" ]; then
+    echo "manifest file list mismatch" >&2
+    return 1
+  fi
+}
 
-actual_files="$(cd "$WORK_DIR/data" && find . -type f | LC_ALL=C sort)"
-manifest_files="$(sed 's/^[0-9a-fA-F]\{64\} [ *]//' "$WORK_DIR/MANIFEST.sha256" | LC_ALL=C sort)"
-if [ "$actual_files" != "$manifest_files" ]; then
-  echo "manifest file list mismatch" >&2
-  exit 1
-fi
+verify_manifest_and_files "$WORK_DIR/data" "$WORK_DIR/MANIFEST.sha256"
 
 "$NODE_BIN" -e '
   const fs = require("fs");
@@ -147,12 +165,33 @@ fi
 
 check_dest_empty_or_absent
 
-if [ ! -e "$DEST" ]; then
-  mkdir -p "$(dirname "$DEST")"
-  mv "$WORK_DIR/data" "$DEST"
-else
-  find "$WORK_DIR/data" -mindepth 1 -maxdepth 1 -exec mv {} "$DEST/" \;
+DEST_PARENT="$(dirname "$DEST")"
+mkdir -p "$DEST_PARENT"
+STAGE_DEST="$(mktemp -d "$DEST_PARENT/.tickets-restore-XXXXXX")"
+cp -a "$WORK_DIR/data"/. "$STAGE_DEST/"
+find "$STAGE_DEST" -type d -exec chmod 700 {} +
+find "$STAGE_DEST" -type f -exec chmod 600 {} +
+
+check_dest_empty_or_absent
+
+DEST_EXISTED=0
+DEST_MODE=""
+if [ -e "$DEST" ]; then
+  DEST_EXISTED=1
+  DEST_MODE="$(stat -c '%a' "$DEST")"
+  rmdir "$DEST"
 fi
 
-find "$DEST" -type d -exec chmod 700 {} +
-find "$DEST" -type f -exec chmod 600 {} +
+if ! mv "$STAGE_DEST" "$DEST"; then
+  if [ "$DEST_EXISTED" -eq 1 ] && [ ! -e "$DEST" ]; then
+    mkdir "$DEST" 2>/dev/null || true
+    if [ -n "$DEST_MODE" ]; then
+      chmod "$DEST_MODE" "$DEST" 2>/dev/null || true
+    fi
+  fi
+  echo "failed to move restored directory into place: $DEST" >&2
+  exit 1
+fi
+STAGE_DEST=""
+
+verify_manifest_and_files "$DEST" "$WORK_DIR/MANIFEST.sha256"
