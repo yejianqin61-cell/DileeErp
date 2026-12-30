@@ -1,0 +1,525 @@
+import { ConflictException, Inject, Injectable, Optional } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import { PrismaService } from "../../platform/database/prisma.service";
+import type { HeartbeatDto, ImportTicketDto, WorkerEventItemDto } from "./worker.dto";
+
+export const TICKET_CLOCK = Symbol("TICKET_CLOCK");
+export const WORKER_ONLINE_WINDOW_MS = 90_000;
+
+const REVERT_LINK_STATES = new Set(["gated", "deploying", "done"]);
+
+type DbClient = Prisma.TransactionClient | PrismaService;
+
+type SnapshotShape = {
+  state?: unknown;
+  turns_count?: unknown;
+  original_text?: unknown;
+  created_at?: unknown;
+  updated_at?: unknown;
+  revert_of?: unknown;
+  deploy?: {
+    ok?: unknown;
+    release?: unknown;
+    at?: unknown;
+  } | null;
+  result?: Record<string, unknown> | null;
+};
+
+type TicketRecord = {
+  id: string;
+  botTicketId: string | null;
+  ticketNo: string | null;
+  source: string;
+  execState: string | null;
+  execSnapshot: Prisma.JsonValue | null;
+  lastSeq: number;
+  liveAt: Date | null;
+  liveRelease: string | null;
+};
+
+function defaultTitle(text: string | null | undefined, fallback: string): string {
+  const firstLine = (text ?? "").split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine.length === 0) return fallback.slice(0, 120);
+  return firstLine.slice(0, 40);
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function parseOptionalDate(value: unknown): Date | null {
+  if (typeof value !== "string") return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+@Injectable()
+export class TicketProjectionService {
+  private readonly clock: () => Date;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() @Inject(TICKET_CLOCK) clock?: () => Date,
+  ) {
+    this.clock = clock ?? (() => new Date());
+  }
+
+  now(): Date {
+    return this.clock();
+  }
+
+  async reconcileIdentity(
+    tx: DbClient,
+    ticketId: string,
+    ticketNo: string,
+    botTicketId: string,
+  ): Promise<void> {
+    const ticket = await tx.agentTicket.findUnique({
+      where: { id: ticketId },
+      select: { id: true, botTicketId: true, ticketNo: true },
+    });
+    if (!ticket) {
+      throw new ConflictException({ code: "TICKET_UNKNOWN", message: "工单不存在" });
+    }
+    if (ticket.botTicketId && ticket.botTicketId !== botTicketId) {
+      throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "工单身份标识冲突" });
+    }
+    if (ticket.ticketNo && ticket.ticketNo !== ticketNo) {
+      throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "工单编号冲突" });
+    }
+    const otherByBot = await tx.agentTicket.findFirst({
+      where: { botTicketId, NOT: { id: ticketId } },
+      select: { id: true },
+    });
+    if (otherByBot) {
+      throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "bot_ticket_id 已被占用" });
+    }
+    const otherByNo = await tx.agentTicket.findFirst({
+      where: { ticketNo, NOT: { id: ticketId } },
+      select: { id: true },
+    });
+    if (otherByNo) {
+      throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "ticket_no 已被占用" });
+    }
+    if (ticket.botTicketId === botTicketId && ticket.ticketNo === ticketNo) {
+      return;
+    }
+    await tx.agentTicket.update({
+      where: { id: ticketId },
+      data: { botTicketId, ticketNo },
+    });
+  }
+
+  async markSubmitRejected(tx: DbClient, ticketId: string, summary: string, at: Date): Promise<void> {
+    const ticket = await tx.agentTicket.findUnique({
+      where: { id: ticketId },
+      select: { execSnapshot: true },
+    });
+    const prev = asObject(ticket?.execSnapshot);
+    const prevResult = asObject(prev.result);
+    const nextSnapshot: Record<string, unknown> = {
+      ...prev,
+      state: "failed",
+      result: {
+        ...prevResult,
+        outcome: "failed",
+        summary,
+        at: at.toISOString(),
+      },
+    };
+    await tx.agentTicket.update({
+      where: { id: ticketId },
+      data: {
+        execState: "failed",
+        execSnapshot: nextSnapshot as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  async markCancelled(tx: DbClient, ticketId: string, at: Date): Promise<void> {
+    await tx.agentTicket.update({
+      where: { id: ticketId },
+      data: { cancelledAt: at },
+    });
+  }
+
+  async touchWorker(
+    workerId: string,
+    version: string,
+    extra?: { queueLength: number; currentTicketNo: string | null },
+  ): Promise<Date> {
+    const now = this.now();
+    await this.prisma.agentTicketWorker.upsert({
+      where: { workerId },
+      create: {
+        workerId,
+        version,
+        queueLength: extra?.queueLength ?? 0,
+        currentTicketNo: extra?.currentTicketNo ?? null,
+        lastSeenAt: now,
+      },
+      update: {
+        version,
+        lastSeenAt: now,
+        ...(extra
+          ? {
+              queueLength: extra.queueLength,
+              currentTicketNo: extra.currentTicketNo,
+            }
+          : {}),
+      },
+    });
+    return now;
+  }
+
+  async recordHeartbeat(dto: HeartbeatDto): Promise<{ ok: true; last_seen_at: string }> {
+    const now = await this.touchWorker(dto.worker_id, dto.version, {
+      queueLength: dto.queue_length,
+      currentTicketNo: dto.current_ticket_no ?? null,
+    });
+    return { ok: true, last_seen_at: now.toISOString() };
+  }
+
+  async getWorkerStatus(): Promise<{
+    online: boolean;
+    last_seen_at: string | null;
+    current_ticket_no: string | null;
+    queue_length: number;
+  }> {
+    const worker = await this.prisma.agentTicketWorker.findFirst({
+      orderBy: { lastSeenAt: "desc" },
+    });
+    if (!worker) {
+      return { online: false, last_seen_at: null, current_ticket_no: null, queue_length: 0 };
+    }
+    const online = this.now().getTime() - worker.lastSeenAt.getTime() <= WORKER_ONLINE_WINDOW_MS;
+    return {
+      online,
+      last_seen_at: worker.lastSeenAt.toISOString(),
+      current_ticket_no: worker.currentTicketNo,
+      queue_length: worker.queueLength,
+    };
+  }
+
+  async ingestEvents(events: WorkerEventItemDto[]): Promise<{ accepted: number; duplicates: number }> {
+    return this.prisma.$transaction(async (tx) => {
+      let accepted = 0;
+      let duplicates = 0;
+      const cache = new Map<string, TicketRecord>();
+
+      for (const event of events) {
+        const ticket = await this.resolveOrCreateTicket(tx, event, cache);
+        const inserted = await tx.agentTicketEvent.createMany({
+          data: [
+            {
+              ticketId: ticket.id,
+              seq: event.seq,
+              type: event.type,
+              data: event.data as Prisma.InputJsonValue,
+              at: new Date(event.at),
+            },
+          ],
+          skipDuplicates: true,
+        });
+        if (inserted.count === 0) {
+          duplicates += 1;
+          continue;
+        }
+        accepted += 1;
+        if (event.seq > ticket.lastSeq) {
+          const updated = await this.applyProjection(tx, ticket, event);
+          cache.set(updated.id, updated);
+        }
+      }
+
+      return { accepted, duplicates };
+    });
+  }
+
+  private async resolveOrCreateTicket(
+    tx: Prisma.TransactionClient,
+    event: WorkerEventItemDto,
+    cache: Map<string, TicketRecord>,
+  ): Promise<TicketRecord> {
+    if (event.web_ticket_id) {
+      let ticket = cache.get(event.web_ticket_id) ?? null;
+      if (!ticket) {
+        ticket = await tx.agentTicket.findUnique({
+          where: { id: event.web_ticket_id },
+          select: {
+            id: true,
+            botTicketId: true,
+            ticketNo: true,
+            source: true,
+            execState: true,
+            execSnapshot: true,
+            lastSeq: true,
+            liveAt: true,
+            liveRelease: true,
+          },
+        });
+      }
+      if (!ticket) {
+        throw new ConflictException({ code: "TICKET_UNKNOWN", message: "找不到对应的工单" });
+      }
+      await this.reconcileIdentity(tx, ticket.id, event.ticket_no, event.bot_ticket_id);
+      const merged: TicketRecord = {
+        ...ticket,
+        botTicketId: event.bot_ticket_id,
+        ticketNo: event.ticket_no,
+      };
+      cache.set(merged.id, merged);
+      return merged;
+    }
+
+    for (const cached of cache.values()) {
+      if (cached.botTicketId === event.bot_ticket_id) {
+        await this.reconcileIdentity(tx, cached.id, event.ticket_no, event.bot_ticket_id);
+        return { ...cached, ticketNo: event.ticket_no };
+      }
+    }
+
+    const existing = await tx.agentTicket.findUnique({
+      where: { botTicketId: event.bot_ticket_id },
+      select: {
+        id: true,
+        botTicketId: true,
+        ticketNo: true,
+        source: true,
+        execState: true,
+        execSnapshot: true,
+        lastSeq: true,
+        liveAt: true,
+        liveRelease: true,
+      },
+    });
+    if (existing) {
+      await this.reconcileIdentity(tx, existing.id, event.ticket_no, event.bot_ticket_id);
+      const merged: TicketRecord = { ...existing, ticketNo: event.ticket_no };
+      cache.set(merged.id, merged);
+      return merged;
+    }
+
+    const existingByNo = await tx.agentTicket.findUnique({
+      where: { ticketNo: event.ticket_no },
+      select: { id: true },
+    });
+    if (existingByNo) {
+      throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "ticket_no 已被占用" });
+    }
+
+    const snap = event.type === "snapshot" ? (event.data as SnapshotShape) : {};
+    const originalText = typeof snap.original_text === "string" ? snap.original_text : "";
+    const created = await tx.agentTicket.create({
+      data: {
+        botTicketId: event.bot_ticket_id,
+        ticketNo: event.ticket_no,
+        source: "feishu",
+        requesterId: null,
+        title: defaultTitle(originalText, event.ticket_no),
+        originalText,
+        lastSeq: 0,
+      },
+      select: {
+        id: true,
+        botTicketId: true,
+        ticketNo: true,
+        source: true,
+        execState: true,
+        execSnapshot: true,
+        lastSeq: true,
+        liveAt: true,
+        liveRelease: true,
+      },
+    });
+    cache.set(created.id, created);
+    return created;
+  }
+
+  private async applyProjection(
+    tx: Prisma.TransactionClient,
+    ticket: TicketRecord,
+    event: WorkerEventItemDto,
+  ): Promise<TicketRecord> {
+    if (event.type !== "snapshot") {
+      await tx.agentTicket.update({
+        where: { id: ticket.id },
+        data: { lastSeq: event.seq },
+      });
+      return { ...ticket, lastSeq: event.seq };
+    }
+
+    const snap = event.data as SnapshotShape;
+    const oldSnap = asObject(ticket.execSnapshot) as SnapshotShape;
+    const newState = typeof snap.state === "string" ? snap.state : ticket.execState;
+    const oldTurns = typeof oldSnap.turns_count === "number" ? oldSnap.turns_count : 0;
+    const newTurns = typeof snap.turns_count === "number" ? snap.turns_count : oldTurns;
+
+    const data: Prisma.AgentTicketUpdateInput = {
+      execState: newState,
+      execSnapshot: event.data as Prisma.InputJsonValue,
+      lastSeq: event.seq,
+    };
+
+    let nextLiveAt = ticket.liveAt;
+    let nextLiveRelease = ticket.liveRelease;
+
+    if (newState === "done" && snap.deploy?.ok === true && !ticket.liveAt) {
+      nextLiveAt = parseOptionalDate(snap.deploy.at) ?? new Date(event.at);
+      nextLiveRelease = typeof snap.deploy.release === "string" ? snap.deploy.release : null;
+      data.liveAt = nextLiveAt;
+      data.liveRelease = nextLiveRelease;
+    }
+
+    if (newTurns > oldTurns && ticket.execState === "done" && newState !== "done") {
+      data.acceptedAt = null;
+      data.acceptedBy = null;
+      data.acceptanceKind = null;
+      data.liveAt = null;
+      data.liveRelease = null;
+      nextLiveAt = null;
+      nextLiveRelease = null;
+    }
+
+    await tx.agentTicket.update({
+      where: { id: ticket.id },
+      data,
+    });
+
+    if (
+      typeof snap.revert_of === "string" &&
+      snap.revert_of.length > 0 &&
+      typeof newState === "string" &&
+      REVERT_LINK_STATES.has(newState)
+    ) {
+      await tx.agentTicket.updateMany({
+        where: { ticketNo: snap.revert_of },
+        data: { revertedByTicketNo: event.ticket_no },
+      });
+    }
+
+    return {
+      ...ticket,
+      execState: newState,
+      execSnapshot: event.data as Prisma.JsonValue,
+      lastSeq: event.seq,
+      liveAt: nextLiveAt,
+      liveRelease: nextLiveRelease,
+    };
+  }
+
+  async importTickets(
+    items: ImportTicketDto[],
+  ): Promise<{ created: number; updated: number; skipped: number }> {
+    return this.prisma.$transaction(async (tx) => {
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+
+      for (const item of items) {
+        const existing = await tx.agentTicket.findFirst({
+          where: {
+            OR: [{ botTicketId: item.bot_ticket_id }, { ticketNo: item.ticket_no }],
+          },
+        });
+        const snap = item.snapshot as SnapshotShape;
+        const execState = typeof snap.state === "string" ? snap.state : null;
+        const isTerminal = execState === "done" || execState === "failed";
+        const deployOk = snap.deploy?.ok === true;
+        const liveAt =
+          execState === "done" && deployOk
+            ? (parseOptionalDate(snap.deploy?.at) ?? parseOptionalDate(snap.updated_at) ?? this.now())
+            : null;
+        const liveRelease =
+          execState === "done" && deployOk && typeof snap.deploy?.release === "string"
+            ? snap.deploy.release
+            : null;
+        const originalText =
+          typeof snap.original_text === "string"
+            ? snap.original_text
+            : (item.turns[0]?.text ?? "");
+        const createdAt = parseOptionalDate(snap.created_at) ?? this.now();
+        const updatedAt = parseOptionalDate(snap.updated_at) ?? createdAt;
+
+        if (!existing) {
+          const ticket = await tx.agentTicket.create({
+            data: {
+              botTicketId: item.bot_ticket_id,
+              ticketNo: item.ticket_no,
+              source: "import",
+              requesterId: null,
+              title: defaultTitle(originalText, item.ticket_no),
+              originalText,
+              execState,
+              execSnapshot: item.snapshot as Prisma.InputJsonValue,
+              lastSeq: item.last_seq,
+              liveAt,
+              liveRelease,
+              acceptedAt: execState === "done" ? updatedAt : null,
+              acceptanceKind: isTerminal ? "import" : null,
+              createdAt,
+              updatedAt,
+            },
+          });
+          if (item.turns.length > 0) {
+            await tx.agentTicketMessage.createMany({
+              data: item.turns.map((turn, index) => ({
+                ticketId: ticket.id,
+                authorId: null,
+                kind: turn.kind.slice(0, 20),
+                body: turn.text,
+                clientRequestId: `import:${index}`,
+                createdAt: new Date(turn.at),
+              })),
+              skipDuplicates: true,
+            });
+          }
+          created += 1;
+          continue;
+        }
+
+        if (existing.source !== "import") {
+          skipped += 1;
+          continue;
+        }
+
+        if (item.last_seq > existing.lastSeq) {
+          await tx.agentTicket.update({
+            where: { id: existing.id },
+            data: {
+              execState,
+              execSnapshot: item.snapshot as Prisma.InputJsonValue,
+              lastSeq: item.last_seq,
+              liveAt: existing.liveAt ?? liveAt,
+              liveRelease: existing.liveRelease ?? liveRelease,
+              acceptedAt: execState === "done" ? (existing.acceptedAt ?? updatedAt) : existing.acceptedAt,
+              acceptanceKind: isTerminal ? (existing.acceptanceKind ?? "import") : existing.acceptanceKind,
+              updatedAt,
+            },
+          });
+          if (item.turns.length > 0) {
+            await tx.agentTicketMessage.createMany({
+              data: item.turns.map((turn, index) => ({
+                ticketId: existing.id,
+                authorId: null,
+                kind: turn.kind.slice(0, 20),
+                body: turn.text,
+                clientRequestId: `import:${index}`,
+                createdAt: new Date(turn.at),
+              })),
+              skipDuplicates: true,
+            });
+          }
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      }
+
+      return { created, updated, skipped };
+    });
+  }
+}

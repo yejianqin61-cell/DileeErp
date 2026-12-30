@@ -23,9 +23,10 @@ import { ReportsModule } from "./modules/reports/reports.module";
 import { AlertsModule } from "./modules/alerts/alerts.module";
 import { TaskRemindersModule } from "./modules/task-reminders/task-reminders.module";
 import { BusinessQueryAgentModule } from "./modules/business-query-agent/business-query-agent.module";
+import { AgentTicketsModule } from "./modules/agent-tickets/agent-tickets.module";
 
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }), DatabaseModule, InventoryModule, AuthModule, AuthorizationModule, AuditModule, DictionariesModule, CurrencyModule, StateMachineModule, AttachmentsModule, FormsModule, ProcurementModule, ProductionModule, SalesModule, FinanceModule, HrModule, OrderWorkbenchModule, ReorderModule, ReportsModule, AlertsModule, TaskRemindersModule, BusinessQueryAgentModule],
+  imports: [ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }), DatabaseModule, InventoryModule, AuthModule, AuthorizationModule, AuditModule, DictionariesModule, CurrencyModule, StateMachineModule, AttachmentsModule, FormsModule, ProcurementModule, ProductionModule, SalesModule, FinanceModule, HrModule, OrderWorkbenchModule, ReorderModule, ReportsModule, AlertsModule, TaskRemindersModule, BusinessQueryAgentModule, AgentTicketsModule],
   controllers: [HealthController],
 })
 export class AppModule {}
