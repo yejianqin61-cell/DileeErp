@@ -17,6 +17,7 @@ import { PrismaService } from "../../platform/database/prisma.service";
 import { resolveDisplayStatus } from "./display-status";
 import { TicketCommandsService } from "./ticket-commands.service";
 import {
+  isTicketActionRequired,
   resolveAvailableActions,
   resolveTicketPermissions,
   resolveTicketReadLevel,
@@ -34,6 +35,18 @@ import type {
 
 const PREVIEW_MAX_AGE_MS = 15 * 60_000;
 const FINISHED_REVERT_STATES = ["done", "failed", "rolled_back"];
+const UNSETTLED_COMMAND_STATES = ["pending", "leased"] as const;
+const FEEDBACK_COMMAND_TYPES = ["append", "retry"] as const;
+const SINGLE_PENDING_ACTIONS = new Set([
+  "cancel",
+  "kill",
+  "continue",
+  "retry",
+  "redeploy",
+  "revert_preview",
+]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 
 type CursorPayload = {
   updated_at: string;
@@ -97,17 +110,15 @@ function sameIdSet(a: string[], b: string[]): boolean {
   return sa.every((id, index) => id === sb[index]);
 }
 
+function escapeLikePattern(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
   return null;
-}
-
-function hasPendingWatch(snapshot: unknown): boolean {
-  const root = asRecord(snapshot);
-  const watch = root ? asRecord(root.watch) : null;
-  return watch !== null && watch.decided == null;
 }
 
 function encodeCursor(updatedAt: Date, id: string): string {
@@ -117,9 +128,18 @@ function encodeCursor(updatedAt: Date, id: string): string {
 
 function decodeCursor(raw?: string): { updatedAt: Date; id: string } | null {
   if (!raw) return null;
+  if (!BASE64URL_RE.test(raw)) {
+    throw new BadRequestException({ code: "INVALID_CURSOR", message: "分页游标无效" });
+  }
   try {
     const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Partial<CursorPayload>;
-    if (typeof parsed.updated_at !== "string" || typeof parsed.id !== "string") {
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.updated_at !== "string" ||
+      typeof parsed.id !== "string" ||
+      !UUID_RE.test(parsed.id)
+    ) {
       throw new Error("invalid");
     }
     const updatedAt = new Date(parsed.updated_at);
@@ -256,15 +276,6 @@ export class TicketsService {
     return keys;
   }
 
-  private async touchAndLockTicket(tx: Prisma.TransactionClient, ticketId: string, now: Date): Promise<void> {
-    await tx.$queryRaw`
-      UPDATE "agent_tickets"
-      SET "updated_at" = ${now}
-      WHERE "id" = ${ticketId}::uuid
-      RETURNING "id"
-    `;
-  }
-
   private async validateOwnedAttachments(
     db: Prisma.TransactionClient | PrismaService,
     userId: string,
@@ -336,7 +347,7 @@ export class TicketsService {
     if (!existing) return null;
     const cmd = await this.prisma.agentTicketCommand.findFirst({
       where: { ticketId: existing.id, type: "submit" },
-      orderBy: { orderNo: "asc" },
+      orderBy: { queueNo: "asc" },
       select: { id: true, payload: true },
     });
     const existingAttachmentIds = extractPayloadAttachmentIds(cmd?.payload);
@@ -485,7 +496,7 @@ export class TicketsService {
       andClauses.push({ module: query.module });
     }
     if (query.q && query.q.trim().length > 0) {
-      const q = query.q.trim();
+      const q = escapeLikePattern(query.q.trim());
       if (hasFullFinance) {
         andClauses.push({
           OR: [
@@ -542,24 +553,15 @@ export class TicketsService {
     return andClauses.length > 0 ? { AND: andClauses } : {};
   }
 
-  private isActionRequired(ticket: TicketRow, roleKeys: string[]): boolean {
-    const display = resolveDisplayStatus({
-      execState: ticket.execState,
-      execSnapshot: ticket.execSnapshot,
-      cancelledAt: ticket.cancelledAt,
-      acceptedAt: ticket.acceptedAt,
-      revertedByTicketNo: ticket.revertedByTicketNo,
-    }).display_status;
-    if (display === "needs_info" || display === "awaiting_acceptance") return true;
-    if (hasPendingWatch(ticket.execSnapshot)) return true;
-    if (display === "not_live" && (roleKeys.includes("laoban") || roleKeys.includes("administrator"))) {
-      return true;
-    }
-    return false;
+  private isActionRequired(ticket: Pick<TicketRow, "requesterId" | "source" | "execState" | "execSnapshot" | "cancelledAt" | "acceptedAt" | "revertedByTicketNo">, roleKeys: string[], userId: string): boolean {
+    return isTicketActionRequired(roleKeys, ticket.requesterId === userId, ticket);
   }
 
   async listTickets(user: CurrentUser, query: ListTicketsQueryDto) {
     const roleKeys = await this.readActiveRoleKeys(user.id);
+    if (typeof query.q === "string" && query.q.includes("\0")) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "搜索关键词包含非法字符" });
+    }
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 50);
     let cursor = decodeCursor(query.cursor);
     const needPostFilter = Boolean(query.status) || query.scope === "action_required";
@@ -587,7 +589,7 @@ export class TicketsService {
           }).display_status;
           if (status !== query.status) continue;
         }
-        if (query.scope === "action_required" && !this.isActionRequired(row, roleKeys)) {
+        if (query.scope === "action_required" && !this.isActionRequired(row, roleKeys, user.id)) {
           continue;
         }
         collected.push(row);
@@ -613,15 +615,47 @@ export class TicketsService {
   async getSummary(user: CurrentUser) {
     const roleKeys = await this.readActiveRoleKeys(user.id);
     const where = this.buildListWhere(user.id, roleKeys, { scope: "all" }, null);
+    const isOperator = roleKeys.includes("laoban") || roleKeys.includes("administrator");
+    const statusOr: Prisma.AgentTicketWhereInput[] = [
+      { requesterId: user.id, execState: "needs_info" },
+      { requesterId: user.id, execState: "done", acceptedAt: null },
+      { requesterId: user.id, execState: "rolled_back" },
+      { requesterId: user.id, execState: "gated" },
+      { requesterId: user.id, execState: "failed" },
+      { requesterId: user.id, execSnapshot: { not: Prisma.JsonNull } },
+    ];
+    if (isOperator) {
+      statusOr.push(
+        { execState: "rolled_back" },
+        { execState: "gated" },
+        { execSnapshot: { not: Prisma.JsonNull } },
+      );
+    }
     const rows = await this.prisma.agentTicket.findMany({
       where: {
-        ...where,
-        cancelledAt: null,
+        AND: [
+          where,
+          {
+            cancelledAt: null,
+            revertedByTicketNo: null,
+            source: { not: "import" },
+            OR: statusOr,
+          },
+        ],
+      },
+      select: {
+        requesterId: true,
+        source: true,
+        execState: true,
+        execSnapshot: true,
+        cancelledAt: true,
+        acceptedAt: true,
+        revertedByTicketNo: true,
       },
     });
     let actionRequired = 0;
     for (const row of rows) {
-      if (this.isActionRequired(row, roleKeys)) actionRequired += 1;
+      if (this.isActionRequired(row, roleKeys, user.id)) actionRequired += 1;
     }
     const worker = await this.projection.getWorkerStatus();
     const enabled = this.isEnabled();
@@ -693,11 +727,30 @@ export class TicketsService {
       acceptedAt: ticket.acceptedAt,
       revertedByTicketNo: ticket.revertedByTicketNo,
     });
-    const actions = resolveAvailableActions(roleKeys, isRequester, ticket.visibility, ticket);
+    const pendingCommandRows = await this.prisma.agentTicketCommand.findMany({
+      where: {
+        ticketId: ticket.id,
+        state: { in: [...UNSETTLED_COMMAND_STATES] },
+      },
+      orderBy: { queueNo: "asc" },
+      select: { id: true, type: true, createdAt: true },
+    });
+    const hasPendingFeedback = pendingCommandRows.some((cmd) =>
+      (FEEDBACK_COMMAND_TYPES as readonly string[]).includes(cmd.type),
+    );
+    const pendingCommands = pendingCommandRows.map((cmd) => ({
+      command_id: cmd.id,
+      type: cmd.type,
+      created_at: cmd.createdAt.toISOString(),
+    }));
+    const actions = resolveAvailableActions(roleKeys, isRequester, ticket.visibility, {
+      ...ticket,
+      hasPendingFeedback,
+    });
 
     const lastPreviewCmd = await this.prisma.agentTicketCommand.findFirst({
       where: { ticketId: ticket.id, type: "revert_preview" },
-      orderBy: { orderNo: "desc" },
+      orderBy: { queueNo: "desc" },
     });
     const lastRevertPreview = lastPreviewCmd
       ? {
@@ -734,6 +787,7 @@ export class TicketsService {
         attachments: [],
         notices: [],
         actions,
+        pending_commands: pendingCommands,
         last_revert_preview: lastRevertPreview,
         created_at: ticket.createdAt.toISOString(),
         updated_at: ticket.updatedAt.toISOString(),
@@ -793,29 +847,42 @@ export class TicketsService {
         data: ev.data,
       })),
       actions,
+      pending_commands: pendingCommands,
       last_revert_preview: lastRevertPreview,
       created_at: ticket.createdAt.toISOString(),
       updated_at: ticket.updatedAt.toISOString(),
     };
   }
 
-  private async matchExistingMessage(ticketId: string, clientRequestId: string, body: string, attachmentIds: string[]) {
-    const existing = await this.prisma.agentTicketMessage.findUnique({
+  private async matchExistingMessage(
+    db: Prisma.TransactionClient | PrismaService,
+    ticketId: string,
+    clientRequestId: string,
+    body: string,
+    attachmentIds: string[],
+  ) {
+    const existing = await db.agentTicketMessage.findUnique({
       where: { ticketId_clientRequestId: { ticketId, clientRequestId } },
     });
-    if (!existing) return null;
-    const cmd = await this.prisma.agentTicketCommand.findUnique({
+    const cmd = await db.agentTicketCommand.findUnique({
       where: { ticketId_clientRequestId: { ticketId, clientRequestId } },
-      select: { id: true, payload: true },
+      select: { id: true, type: true, payload: true },
     });
-    const existingAttachmentIds = extractPayloadAttachmentIds(cmd?.payload);
-    if (existing.kind !== "append" || existing.body !== body || !sameIdSet(existingAttachmentIds, attachmentIds)) {
+    if (!existing && !cmd) return null;
+    if (!existing || !cmd || cmd.type !== "append" || existing.kind !== "append") {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键已被其他操作使用",
+      });
+    }
+    const existingAttachmentIds = extractPayloadAttachmentIds(cmd.payload);
+    if (existing.body !== body || !sameIdSet(existingAttachmentIds, attachmentIds)) {
       throw new ConflictException({
         code: "IDEMPOTENCY_CONFLICT",
         message: "相同幂等键的请求内容不一致",
       });
     }
-    return { message_id: existing.id, command_id: cmd?.id ?? null };
+    return { message_id: existing.id, command_id: cmd.id };
   }
 
   async appendMessage(user: CurrentUser, ticketId: string, dto: AppendMessageDto) {
@@ -827,25 +894,22 @@ export class TicketsService {
       throw new ForbiddenException({ code: "FORBIDDEN", message: "无权向该工单补充说明" });
     }
     const attachmentIds = dedupIds(dto.attachment_ids);
-    const existing = await this.matchExistingMessage(ticket.id, dto.client_request_id, dto.body, attachmentIds);
-    if (existing) return existing;
-
-    if (ticket.cancelledAt != null) {
-      throw new ConflictException({ code: "INVALID_STATE", message: "已取消的工单不能补充说明" });
-    }
-    if (ticket.revertOfTicketId != null) {
-      throw new ConflictException({ code: "INVALID_STATE", message: "撤销单不能补充说明" });
-    }
-
     const now = this.now();
     try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        await this.touchAndLockTicket(tx, ticket.id, now);
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await this.projection.lockTickets(tx, [ticket.id]);
+        const existing = await this.matchExistingMessage(tx, ticket.id, dto.client_request_id, dto.body, attachmentIds);
+        if (existing) return { result: existing, created: false };
+
         const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
         if (!latest || latest.cancelledAt != null || latest.revertOfTicketId != null) {
           throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能补充说明" });
         }
         const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, attachmentIds);
+        await tx.agentTicket.update({
+          where: { id: ticket.id },
+          data: { updatedAt: now },
+        });
         const message = await tx.agentTicketMessage.create({
           data: {
             ticketId: ticket.id,
@@ -895,30 +959,56 @@ export class TicketsService {
           },
           tx,
         );
-        return { message_id: message.id, command_id: cmd.id };
+        return { result: { message_id: message.id, command_id: cmd.id }, created: true };
       });
-      this.commands.notifyCommandAvailable();
-      return result;
+      if (outcome.created) {
+        this.commands.notifyCommandAvailable();
+      }
+      return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        const retried = await this.matchExistingMessage(ticket.id, dto.client_request_id, dto.body, attachmentIds);
+        const retried = await this.matchExistingMessage(this.prisma, ticket.id, dto.client_request_id, dto.body, attachmentIds);
         if (retried) return retried;
+        throw new ConflictException({
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "相同幂等键已被其他操作使用",
+        });
       }
       throw error;
     }
   }
 
-  private async matchExistingRevertConfirm(userId: string, targetTicketId: string, dto: TicketActionDto) {
-    const existing = await this.prisma.agentTicket.findFirst({
+  private async matchExistingRevertConfirm(
+    db: Prisma.TransactionClient | PrismaService,
+    userId: string,
+    targetTicketId: string,
+    dto: TicketActionDto,
+  ) {
+    const existing = await db.agentTicket.findFirst({
       where: { requesterId: userId, clientRequestId: dto.client_request_id },
     });
+    const targetMsg = await db.agentTicketMessage.findUnique({
+      where: { ticketId_clientRequestId: { ticketId: targetTicketId, clientRequestId: dto.client_request_id } },
+      select: { id: true },
+    });
+    const targetCmd = await db.agentTicketCommand.findUnique({
+      where: { ticketId_clientRequestId: { ticketId: targetTicketId, clientRequestId: dto.client_request_id } },
+      select: { id: true },
+    });
+    if (targetMsg || targetCmd) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键已被其他操作使用",
+      });
+    }
     if (!existing) return null;
-    const cmd = await this.prisma.agentTicketCommand.findFirst({
+    const cmd = await db.agentTicketCommand.findFirst({
       where: { ticketId: existing.id, type: "revert_confirm" },
       select: { id: true, payload: true },
     });
     const payload = asRecord(cmd?.payload);
     if (
+      !cmd ||
       existing.revertOfTicketId !== targetTicketId ||
       payload?.preview_command_id !== (dto.preview_command_id ?? null)
     ) {
@@ -927,19 +1017,27 @@ export class TicketsService {
         message: "相同幂等键的请求内容不一致",
       });
     }
-    return { command_id: cmd!.id, ticket_id: existing.id };
+    return { command_id: cmd.id, ticket_id: existing.id };
   }
 
-  private async matchExistingAction(ticketId: string, dto: TicketActionDto) {
-    const existing = await this.prisma.agentTicketCommand.findUnique({
+  private async matchExistingAction(
+    db: Prisma.TransactionClient | PrismaService,
+    ticketId: string,
+    dto: TicketActionDto,
+  ) {
+    const existing = await db.agentTicketCommand.findUnique({
       where: { ticketId_clientRequestId: { ticketId, clientRequestId: dto.client_request_id } },
       select: { id: true, type: true },
     });
-    if (!existing) return null;
-    if (existing.type !== dto.action) {
+    const existingMsg = await db.agentTicketMessage.findUnique({
+      where: { ticketId_clientRequestId: { ticketId, clientRequestId: dto.client_request_id } },
+      select: { id: true },
+    });
+    if (!existing && !existingMsg) return null;
+    if (!existing || existingMsg || existing.type !== dto.action) {
       throw new ConflictException({
         code: "IDEMPOTENCY_CONFLICT",
-        message: "相同幂等键的请求内容不一致",
+        message: "相同幂等键已被其他操作使用",
       });
     }
     return { command_id: existing.id };
@@ -955,15 +1053,16 @@ export class TicketsService {
     }
 
     if (dto.action === "revert_confirm") {
-      const existing = await this.matchExistingRevertConfirm(user.id, ticket.id, dto);
-      if (existing) return existing;
-      if (!dto.preview_command_id) {
-        throw new BadRequestException({ code: "PREVIEW_REQUIRED", message: "确认撤销必须提供预览命令 ID" });
-      }
       const now = this.now();
       try {
-        const result = await this.prisma.$transaction(async (tx) => {
-          await this.touchAndLockTicket(tx, ticket.id, now);
+        const outcome = await this.prisma.$transaction(async (tx) => {
+          await this.projection.lockTickets(tx, [ticket.id]);
+          const existing = await this.matchExistingRevertConfirm(tx, user.id, ticket.id, dto);
+          if (existing) return { result: existing, created: false };
+
+          if (!dto.preview_command_id) {
+            throw new BadRequestException({ code: "PREVIEW_REQUIRED", message: "确认撤销必须提供预览命令 ID" });
+          }
           const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
           if (!latest) {
             throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
@@ -1008,6 +1107,10 @@ export class TicketsService {
               message: "该工单已有未结束的撤销单",
             });
           }
+          await tx.agentTicket.update({
+            where: { id: latest.id },
+            data: { updatedAt: now },
+          });
           const revertTicket = await tx.agentTicket.create({
             data: {
               source: "web",
@@ -1050,26 +1153,32 @@ export class TicketsService {
             },
             tx,
           );
-          return { command_id: cmd.id, ticket_id: revertTicket.id };
+          return { result: { command_id: cmd.id, ticket_id: revertTicket.id }, created: true };
         });
-        this.commands.notifyCommandAvailable();
-        return result;
+        if (outcome.created) {
+          this.commands.notifyCommandAvailable();
+        }
+        return outcome.result;
       } catch (error) {
         if (isUniqueConstraintError(error)) {
-          const retried = await this.matchExistingRevertConfirm(user.id, ticket.id, dto);
+          const retried = await this.matchExistingRevertConfirm(this.prisma, user.id, ticket.id, dto);
           if (retried) return retried;
+          throw new ConflictException({
+            code: "IDEMPOTENCY_CONFLICT",
+            message: "相同幂等键已被其他操作使用",
+          });
         }
         throw error;
       }
     }
 
-    const existing = await this.matchExistingAction(ticket.id, dto);
-    if (existing) return existing;
-
     const now = this.now();
     try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        await this.touchAndLockTicket(tx, ticket.id, now);
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await this.projection.lockTickets(tx, [ticket.id]);
+        const existing = await this.matchExistingAction(tx, ticket.id, dto);
+        if (existing) return { result: existing, created: false };
+
         const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
         if (!latest) {
           throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
@@ -1078,6 +1187,23 @@ export class TicketsService {
         if (!allowed.includes(dto.action)) {
           throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不允许执行此操作" });
         }
+        if (SINGLE_PENDING_ACTIONS.has(dto.action)) {
+          const pendingSame = await tx.agentTicketCommand.findFirst({
+            where: {
+              ticketId: latest.id,
+              type: dto.action,
+              state: { in: [...UNSETTLED_COMMAND_STATES] },
+            },
+            select: { id: true },
+          });
+          if (pendingSame) {
+            throw new ConflictException({ code: "ACTION_PENDING", message: "同类操作正在处理中，请等待结果" });
+          }
+        }
+        await tx.agentTicket.update({
+          where: { id: latest.id },
+          data: { updatedAt: now },
+        });
         const cmd = await tx.agentTicketCommand.create({
           data: {
             ticketId: latest.id,
@@ -1097,14 +1223,20 @@ export class TicketsService {
           { client_request_id: dto.client_request_id, command_id: cmd.id },
           tx,
         );
-        return { command_id: cmd.id };
+        return { result: { command_id: cmd.id }, created: true };
       });
-      this.commands.notifyCommandAvailable();
-      return result;
+      if (outcome.created) {
+        this.commands.notifyCommandAvailable();
+      }
+      return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        const retried = await this.matchExistingAction(ticket.id, dto);
+        const retried = await this.matchExistingAction(this.prisma, ticket.id, dto);
         if (retried) return retried;
+        throw new ConflictException({
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "相同幂等键已被其他操作使用",
+        });
       }
       throw error;
     }
@@ -1130,18 +1262,34 @@ export class TicketsService {
     };
   }
 
-  private async matchExistingAcceptance(ticket: TicketRow, dto: AcceptTicketDto) {
-    const existing = await this.prisma.agentTicketMessage.findUnique({
+  private async matchExistingAcceptance(
+    db: Prisma.TransactionClient | PrismaService,
+    ticket: TicketRow,
+    dto: AcceptTicketDto,
+  ) {
+    const existing = await db.agentTicketMessage.findUnique({
       where: { ticketId_clientRequestId: { ticketId: ticket.id, clientRequestId: dto.client_request_id } },
     });
-    if (!existing) return null;
-    const expectedBody = dto.verdict === "ok" ? (dto.body?.trim() || "验收通过") : (dto.body?.trim() ?? "");
-    const linkedCmd = await this.prisma.agentTicketCommand.findUnique({
+    const linkedCmd = await db.agentTicketCommand.findUnique({
       where: { ticketId_clientRequestId: { ticketId: ticket.id, clientRequestId: dto.client_request_id } },
       select: { id: true, type: true },
     });
+    if (!existing && !linkedCmd) return null;
+    if (!existing || existing.kind !== "acceptance") {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键已被其他操作使用",
+      });
+    }
+    if (linkedCmd && linkedCmd.type !== "append") {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键已被其他操作使用",
+      });
+    }
+    const expectedBody = dto.verdict === "ok" ? (dto.body?.trim() || "验收通过") : (dto.body?.trim() ?? "");
     const existingVerdict = linkedCmd?.type === "append" ? "not_ok" : "ok";
-    if (existing.kind !== "acceptance" || existingVerdict !== dto.verdict || existing.body !== expectedBody) {
+    if (existingVerdict !== dto.verdict || existing.body !== expectedBody) {
       throw new ConflictException({
         code: "IDEMPOTENCY_CONFLICT",
         message: "相同幂等键的请求内容不一致",
@@ -1174,29 +1322,18 @@ export class TicketsService {
       throw new BadRequestException({ code: "VALIDATION_ERROR", message: "验收不通过时必须填写说明" });
     }
 
-    const existing = await this.matchExistingAcceptance(ticket, dto);
-    if (existing) return existing;
-
-    const currentStatus = resolveDisplayStatus({
-      execState: ticket.execState,
-      execSnapshot: ticket.execSnapshot,
-      cancelledAt: ticket.cancelledAt,
-      acceptedAt: ticket.acceptedAt,
-      revertedByTicketNo: ticket.revertedByTicketNo,
-    }).display_status;
-    if (currentStatus !== "awaiting_acceptance") {
-      throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能验收" });
-    }
-
     const now = this.now();
     const body = dto.verdict === "ok" ? (dto.body?.trim() || "验收通过") : dto.body!.trim();
     try {
-      const result = await this.prisma.$transaction(async (tx) => {
-        await this.touchAndLockTicket(tx, ticket.id, now);
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await this.projection.lockTickets(tx, [ticket.id]);
         const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
         if (!latest) {
           throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
         }
+        const existing = await this.matchExistingAcceptance(tx, latest, dto);
+        if (existing) return { result: existing, created: false };
+
         const status = resolveDisplayStatus({
           execState: latest.execState,
           execSnapshot: latest.execSnapshot,
@@ -1207,6 +1344,18 @@ export class TicketsService {
         if (status !== "awaiting_acceptance") {
           throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能验收" });
         }
+        const pendingFeedback = await tx.agentTicketCommand.findFirst({
+          where: {
+            ticketId: latest.id,
+            type: { in: [...FEEDBACK_COMMAND_TYPES] },
+            state: { in: [...UNSETTLED_COMMAND_STATES] },
+          },
+          select: { id: true },
+        });
+        if (pendingFeedback) {
+          throw new ConflictException({ code: "FEEDBACK_PENDING", message: "有尚未处理的补充或重试命令，暂不能验收" });
+        }
+
         const message = await tx.agentTicketMessage.create({
           data: {
             ticketId: latest.id,
@@ -1240,20 +1389,27 @@ export class TicketsService {
             tx,
           );
           return {
-            ticket_id: updated.id,
-            verdict: "ok",
-            command_id: null,
-            acceptance_kind: updated.acceptanceKind,
-            display_status: resolveDisplayStatus({
-              execState: updated.execState,
-              execSnapshot: updated.execSnapshot,
-              cancelledAt: updated.cancelledAt,
-              acceptedAt: updated.acceptedAt,
-              revertedByTicketNo: updated.revertedByTicketNo,
-            }).display_status,
+            result: {
+              ticket_id: updated.id,
+              verdict: "ok",
+              command_id: null,
+              acceptance_kind: updated.acceptanceKind,
+              display_status: resolveDisplayStatus({
+                execState: updated.execState,
+                execSnapshot: updated.execSnapshot,
+                cancelledAt: updated.cancelledAt,
+                acceptedAt: updated.acceptedAt,
+                revertedByTicketNo: updated.revertedByTicketNo,
+              }).display_status,
+            },
+            created: false,
           };
         }
 
+        await tx.agentTicket.update({
+          where: { id: latest.id },
+          data: { updatedAt: now },
+        });
         const cmd = await tx.agentTicketCommand.create({
           data: {
             ticketId: latest.id,
@@ -1282,21 +1438,31 @@ export class TicketsService {
           tx,
         );
         return {
-          ticket_id: latest.id,
-          verdict: "not_ok",
-          command_id: cmd.id,
-          acceptance_kind: null,
-          display_status: status,
+          result: {
+            ticket_id: latest.id,
+            verdict: "not_ok",
+            command_id: cmd.id,
+            acceptance_kind: null,
+            display_status: status,
+          },
+          created: true,
         };
       });
-      if (dto.verdict === "not_ok") {
+      if (outcome.created) {
         this.commands.notifyCommandAvailable();
       }
-      return result;
+      return outcome.result;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        const retried = await this.matchExistingAcceptance(ticket, dto);
-        if (retried) return retried;
+        const latest = await this.prisma.agentTicket.findUnique({ where: { id: ticket.id } });
+        if (latest) {
+          const retried = await this.matchExistingAcceptance(this.prisma, latest, dto);
+          if (retried) return retried;
+        }
+        throw new ConflictException({
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "相同幂等键已被其他操作使用",
+        });
       }
       throw error;
     }

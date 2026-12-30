@@ -163,7 +163,7 @@ test("存在子记录时删除 agent_tickets 被 ON DELETE RESTRICT 拒绝", { s
   });
 });
 
-test("并发写入 commands 与 events 获得唯一 order_no 且默认字段正确", { skip: !testDbUrl }, async () => {
+test("并发写入 commands 与 events 获得唯一 queue_no/ingest_no 且默认字段正确", { skip: !testDbUrl }, async () => {
   await withPrisma(async (prisma) => {
     const ticketId = randomUUID();
     const actorId = randomUUID();
@@ -191,11 +191,11 @@ test("并发写入 commands 与 events 获得唯一 order_no 且默认字段正�
         )
       );
       const cmds = await prisma.$queryRawUnsafe(
-        `SELECT "order_no", "state", "attempt" FROM "agent_ticket_commands" WHERE "ticket_id" = $1::uuid`,
+        `SELECT "queue_no", "state", "attempt" FROM "agent_ticket_commands" WHERE "ticket_id" = $1::uuid`,
         ticketId
       );
       assert.equal(cmds.length, 10);
-      assert.equal(new Set(cmds.map((c) => String(c.order_no))).size, 10);
+      assert.equal(new Set(cmds.map((c) => String(c.queue_no))).size, 10);
       for (const c of cmds) {
         assert.equal(c.state, "pending");
         assert.equal(c.attempt, 0);
@@ -212,11 +212,11 @@ test("并发写入 commands 与 events 获得唯一 order_no 且默认字段正�
         )
       );
       const evs = await prisma.$queryRawUnsafe(
-        `SELECT "order_no" FROM "agent_ticket_events" WHERE "ticket_id" = $1::uuid`,
+        `SELECT "ingest_no" FROM "agent_ticket_events" WHERE "ticket_id" = $1::uuid`,
         ticketId
       );
       assert.equal(evs.length, 10);
-      assert.equal(new Set(evs.map((e) => String(e.order_no))).size, 10);
+      assert.equal(new Set(evs.map((e) => String(e.ingest_no))).size, 10);
     } finally {
       await prisma.$executeRawUnsafe(`DELETE FROM "agent_ticket_commands" WHERE "ticket_id" = $1::uuid`, ticketId);
       await prisma.$executeRawUnsafe(`DELETE FROM "agent_ticket_events" WHERE "ticket_id" = $1::uuid`, ticketId);

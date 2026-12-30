@@ -316,7 +316,7 @@ test("返工2: 并发 seq=2 与 seq=3 重复 50 轮始终保持 seq=3 且重复�
       await new Promise((resolve) => setTimeout(resolve, 25));
       const dupRes = await req("POST", "/internal/ticket-worker/events", { events: [ev3] }, workerHeaders());
       assert.equal(dupRes.status, 200);
-      assert.deepEqual(dupRes.json.data, { accepted: 0, duplicates: 1 });
+      assert.deepEqual(dupRes.json.data, { accepted: 0, duplicates: 1, behind: [] });
       const afterDup = await prisma.agentTicket.findUnique({ where: { id: ticket.id } });
       assert.equal(afterDup.updatedAt.getTime(), beforeDup, "重复事件不得刷新 updated_at");
     }

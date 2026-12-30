@@ -3752,7 +3752,7 @@ model AgentTicketMessage {
 model AgentTicketCommand {
   id              String      @id @default(uuid()) @db.Uuid
   ticketId        String      @map("ticket_id") @db.Uuid
-  orderNo         BigInt      @unique @default(autoincrement()) @map("order_no")
+  queueNo         BigInt      @unique @default(autoincrement()) @map("queue_no")
   type            String      @db.VarChar(20)
   payload         Json
   actorId         String      @map("actor_id") @db.Uuid
@@ -3768,14 +3768,14 @@ model AgentTicketCommand {
   ticket          AgentTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
 
   @@unique([ticketId, clientRequestId])
-  @@index([state, orderNo])
-  @@index([ticketId, orderNo])
+  @@index([state, queueNo])
+  @@index([ticketId, queueNo])
   @@map("agent_ticket_commands")
 }
 
 model AgentTicketEvent {
   id        String      @id @default(uuid()) @db.Uuid
-  orderNo   BigInt      @unique @default(autoincrement()) @map("order_no")
+  ingestNo  BigInt      @unique @default(autoincrement()) @map("ingest_no")
   ticketId  String      @map("ticket_id") @db.Uuid
   seq       Int
   type      String      @db.VarChar(20)

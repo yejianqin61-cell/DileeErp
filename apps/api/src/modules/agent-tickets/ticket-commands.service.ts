@@ -125,13 +125,13 @@ export class TicketCommandsService {
             { state: "leased", leaseUntil: { lte: now } },
           ],
         },
-        orderBy: { orderNo: "asc" },
+        orderBy: { queueNo: "asc" },
         skip,
         take: CANDIDATE_BATCH_SIZE,
         select: {
           id: true,
           ticketId: true,
-          orderNo: true,
+          queueNo: true,
           state: true,
           leaseUntil: true,
         },
@@ -142,7 +142,7 @@ export class TicketCommandsService {
         const earlier = await this.prisma.agentTicketCommand.findFirst({
           where: {
             ticketId: candidate.ticketId,
-            orderNo: { lt: candidate.orderNo },
+            queueNo: { lt: candidate.queueNo },
             state: { in: ["pending", "leased"] },
           },
           select: { id: true },

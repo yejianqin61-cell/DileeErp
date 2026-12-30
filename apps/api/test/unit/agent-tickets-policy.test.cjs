@@ -8,6 +8,7 @@ const {
   resolveTicketPermissions,
   resolveAvailableActions,
   resolveAcceptanceKind,
+  isTicketActionRequired,
 } = require("../../dist/modules/agent-tickets/ticket-policy.js");
 
 test("resolveTicketVisibility 根据 finance_related、module、page_path 判定", () => {
@@ -118,7 +119,17 @@ test("resolveAvailableActions 状态矩阵", () => {
     }),
     ["append", "kill", "continue"],
   );
-  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "deploying" }), ["append", "kill"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "deploying" }), ["append"]);
+  assert.deepEqual(resolveAvailableActions(["laoban"], false, "normal", { ...base, execState: "done", hasPendingFeedback: true }), [
+    "append",
+    "revert_preview",
+    "revert_confirm",
+  ]);
+  assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done", hasPendingFeedback: true }), [
+    "append",
+    "revert_preview",
+    "revert_confirm",
+  ]);
   assert.deepEqual(
     resolveAvailableActions(["laoban"], false, "normal", {
       ...base,
@@ -147,4 +158,49 @@ test("resolveAvailableActions 状态矩阵", () => {
   ]);
   assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "queued", cancelledAt: new Date() }), []);
   assert.deepEqual(resolveAvailableActions(["sales"], true, "normal", { ...base, execState: "done", revertOfTicketId: "00000000-0000-0000-0000-000000000001" }), ["accept"]);
+});
+
+test("isTicketActionRequired 统一规则矩阵", () => {
+  const base = {
+    source: "web",
+    execState: null,
+    execSnapshot: null,
+    cancelledAt: null,
+    acceptedAt: null,
+    revertedByTicketNo: null,
+  };
+
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "needs_info" }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "done" }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "rolled_back" }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "gated", execSnapshot: { deploy: { ok: false } } }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "failed" }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "building", execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", decided: null } } }), true);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "building", execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", decided: "continue" } } }), false);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "done", acceptedAt: new Date() }), false);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, execState: "queued" }), false);
+
+  assert.equal(isTicketActionRequired(["sales"], false, { ...base, execState: "needs_info" }), false);
+  assert.equal(isTicketActionRequired(["sales"], false, { ...base, execState: "done" }), false);
+  assert.equal(isTicketActionRequired(["sales"], false, { ...base, execState: "rolled_back" }), false);
+  assert.equal(isTicketActionRequired(["sales"], false, { ...base, execState: "failed" }), false);
+  assert.equal(isTicketActionRequired(["sales"], false, { ...base, execState: "building", execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", decided: null } } }), false);
+
+  assert.equal(isTicketActionRequired(["caiwu"], false, { ...base, execState: "rolled_back" }), false);
+  assert.equal(isTicketActionRequired(["caiwu"], false, { ...base, execState: "building", execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", decided: null } } }), false);
+
+  for (const role of ["laoban", "administrator"]) {
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "rolled_back" }), true);
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "gated", execSnapshot: { deploy: { ok: false } } }), true);
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "building", execSnapshot: { watch: { asked_at: "2026-12-30T10:00:00.000Z", decided: null } } }), true);
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "needs_info" }), false);
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "done" }), false);
+    assert.equal(isTicketActionRequired([role], false, { ...base, execState: "failed" }), false);
+  }
+
+  assert.equal(isTicketActionRequired(["laoban"], true, { ...base, execState: "needs_info", cancelledAt: new Date() }), false);
+  assert.equal(isTicketActionRequired(["laoban"], true, { ...base, execState: "done", revertedByTicketNo: "T-0002" }), false);
+  assert.equal(isTicketActionRequired(["laoban"], true, { ...base, source: "import", execState: "rolled_back" }), false);
+  assert.equal(isTicketActionRequired(["sales"], true, { ...base, source: "import", execState: "failed" }), false);
+  assert.equal(isTicketActionRequired([], true, { ...base, execState: "needs_info" }), false);
 });

@@ -268,11 +268,11 @@ test("用例7: 事件 1、2 重发，再发 3，事件表 3 行，last_seq=3，d
 
   const res1 = await req("POST", "/internal/ticket-worker/events", { events: [baseEvent(1, "received"), baseEvent(2, "queued")] }, workerHeaders());
   assert.equal(res1.status, 200);
-  assert.deepEqual(res1.json.data, { accepted: 2, duplicates: 0 });
+  assert.deepEqual(res1.json.data, { accepted: 2, duplicates: 0, behind: [] });
 
   const res2 = await req("POST", "/internal/ticket-worker/events", { events: [baseEvent(1, "received"), baseEvent(2, "queued"), baseEvent(3, "building")] }, workerHeaders());
   assert.equal(res2.status, 200);
-  assert.deepEqual(res2.json.data, { accepted: 1, duplicates: 2 });
+  assert.deepEqual(res2.json.data, { accepted: 1, duplicates: 2, behind: [] });
 
   const count = await prisma.agentTicketEvent.count({ where: { ticketId: ticket.id } });
   const updated = await prisma.agentTicket.findUnique({ where: { id: ticket.id } });

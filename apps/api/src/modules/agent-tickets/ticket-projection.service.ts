@@ -21,6 +21,7 @@ const TICKET_RECORD_SELECT = {
   lastSeq: true,
   liveAt: true,
   liveRelease: true,
+  updatedAt: true,
 } as const;
 
 type DbClient = Prisma.TransactionClient | PrismaService;
@@ -52,7 +53,29 @@ type TicketRecord = {
   lastSeq: number;
   liveAt: Date | null;
   liveRelease: string | null;
+  updatedAt: Date;
 };
+
+function stableStringify(value: unknown): string {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`).join(",")}}`;
+}
+
+function stripSnapshotUpdatedAt(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return value;
+  }
+  const copy: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  delete copy.updated_at;
+  return copy;
+}
 
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
@@ -259,7 +282,11 @@ export class TicketProjectionService {
     };
   }
 
-  async ingestEvents(events: WorkerEventItemDto[]): Promise<{ accepted: number; duplicates: number }> {
+  async ingestEvents(events: WorkerEventItemDto[]): Promise<{
+    accepted: number;
+    duplicates: number;
+    behind: Array<{ bot_ticket_id: string; last_seq: number }>;
+  }> {
     return this.runWithUniqueRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const webIds = new Set<string>();
@@ -291,9 +318,12 @@ export class TicketProjectionService {
         let accepted = 0;
         let duplicates = 0;
         const cache = new Map<string, TicketRecord>();
+        const behindTicketIds = new Map<string, string>();
 
         for (const event of events) {
           const ticket = await this.resolveOrCreateTicket(tx, event, cache);
+          const preLastSeq = ticket.lastSeq;
+          const eventAt = new Date(event.at);
           const inserted = await tx.agentTicketEvent.createMany({
             data: [
               {
@@ -301,23 +331,44 @@ export class TicketProjectionService {
                 seq: event.seq,
                 type: event.type,
                 data: event.data as Prisma.InputJsonValue,
-                at: new Date(event.at),
+                at: eventAt,
               },
             ],
             skipDuplicates: true,
           });
           if (inserted.count === 0) {
             duplicates += 1;
+            const existing = await tx.agentTicketEvent.findUnique({
+              where: { ticketId_seq: { ticketId: ticket.id, seq: event.seq } },
+              select: { type: true, at: true, data: true },
+            });
+            if (
+              existing &&
+              (existing.type !== event.type ||
+                existing.at.getTime() !== eventAt.getTime() ||
+                stableStringify(existing.data) !== stableStringify(event.data))
+            ) {
+              behindTicketIds.set(ticket.id, event.bot_ticket_id);
+            }
             continue;
           }
           accepted += 1;
+          if (event.seq < preLastSeq) {
+            behindTicketIds.set(ticket.id, event.bot_ticket_id);
+          }
           if (event.seq > ticket.lastSeq) {
             const updated = await this.applyProjection(tx, ticket, event);
             cache.set(updated.id, updated);
           }
         }
 
-        return { accepted, duplicates };
+        const behind: Array<{ bot_ticket_id: string; last_seq: number }> = [];
+        for (const [ticketId, botTicketId] of behindTicketIds.entries()) {
+          const current = cache.get(ticketId);
+          behind.push({ bot_ticket_id: botTicketId, last_seq: current?.lastSeq ?? 0 });
+        }
+
+        return { accepted, duplicates, behind };
       }),
     );
   }
@@ -407,6 +458,18 @@ export class TicketProjectionService {
 
     const snap = event.data as SnapshotShape;
     const oldSnap = asObject(ticket.execSnapshot) as SnapshotShape;
+    const sameContent =
+      ticket.execSnapshot !== null &&
+      stableStringify(stripSnapshotUpdatedAt(ticket.execSnapshot)) ===
+        stableStringify(stripSnapshotUpdatedAt(event.data));
+    if (sameContent) {
+      await tx.agentTicket.update({
+        where: { id: ticket.id },
+        data: { lastSeq: event.seq, updatedAt: ticket.updatedAt },
+      });
+      return { ...ticket, lastSeq: event.seq };
+    }
+
     const newState = typeof snap.state === "string" ? snap.state : ticket.execState;
     const oldTurns = typeof oldSnap.turns_count === "number" ? oldSnap.turns_count : 0;
     const newTurns = typeof snap.turns_count === "number" ? snap.turns_count : oldTurns;

@@ -1,3 +1,5 @@
+import { resolveDisplayStatus } from "./display-status";
+
 export type TicketVisibility = "normal" | "finance";
 export type TicketReadLevel = "full" | "redacted" | "none";
 export type TicketAcceptanceKind = "user" | "delegate";
@@ -29,6 +31,16 @@ export type TicketPolicyState = {
   cancelledAt: Date | string | null;
   acceptedAt: Date | string | null;
   revertOfTicketId: string | null;
+  revertedByTicketNo: string | null;
+  hasPendingFeedback?: boolean;
+};
+
+export type TicketActionRequiredState = {
+  source: string;
+  execState: string | null;
+  execSnapshot: unknown;
+  cancelledAt: Date | string | null;
+  acceptedAt: Date | string | null;
   revertedByTicketNo: string | null;
 };
 
@@ -135,7 +147,7 @@ export function resolveAvailableActions(
     if (execState == null || execState === "received" || execState === "queued" || execState === "needs_info") {
       actions.push("cancel");
     }
-    if (execState === "building" || execState === "deploying") {
+    if (execState === "building") {
       actions.push("kill");
     }
     if (hasPendingWatch(state.execSnapshot)) {
@@ -152,9 +164,51 @@ export function resolveAvailableActions(
     }
   }
 
-  if (perms.acceptanceKind !== null && execState === "done" && state.acceptedAt == null) {
+  if (
+    perms.acceptanceKind !== null &&
+    execState === "done" &&
+    state.acceptedAt == null &&
+    !state.hasPendingFeedback
+  ) {
     actions.push("accept");
   }
 
   return actions;
+}
+
+export function isTicketActionRequired(
+  roleKeys: readonly string[],
+  isRequester: boolean,
+  state: TicketActionRequiredState,
+): boolean {
+  if (!hasAnyRole(roleKeys)) return false;
+  if (state.cancelledAt != null) return false;
+  if (state.revertedByTicketNo != null) return false;
+  if (state.source === "import") return false;
+
+  const display = resolveDisplayStatus({
+    execState: state.execState,
+    execSnapshot: state.execSnapshot,
+    cancelledAt: state.cancelledAt,
+    acceptedAt: state.acceptedAt,
+    revertedByTicketNo: state.revertedByTicketNo,
+  }).display_status;
+
+  const pendingWatch = hasPendingWatch(state.execSnapshot);
+  if (
+    isRequester &&
+    (display === "needs_info" ||
+      display === "awaiting_acceptance" ||
+      display === "not_live" ||
+      display === "failed" ||
+      pendingWatch)
+  ) {
+    return true;
+  }
+
+  if (hasRoleIn(roleKeys, OPERATOR_ROLES) && (display === "not_live" || pendingWatch)) {
+    return true;
+  }
+
+  return false;
 }

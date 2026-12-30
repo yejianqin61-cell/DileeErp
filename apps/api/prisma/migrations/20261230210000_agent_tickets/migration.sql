@@ -41,7 +41,7 @@ CREATE TABLE "agent_ticket_messages" (
 CREATE TABLE "agent_ticket_commands" (
   "id" UUID NOT NULL,
   "ticket_id" UUID NOT NULL,
-  "order_no" BIGSERIAL NOT NULL,
+  "queue_no" BIGSERIAL NOT NULL,
   "type" VARCHAR(20) NOT NULL,
   "payload" JSONB NOT NULL,
   "actor_id" UUID NOT NULL,
@@ -59,7 +59,7 @@ CREATE TABLE "agent_ticket_commands" (
 
 CREATE TABLE "agent_ticket_events" (
   "id" UUID NOT NULL,
-  "order_no" BIGSERIAL NOT NULL,
+  "ingest_no" BIGSERIAL NOT NULL,
   "ticket_id" UUID NOT NULL,
   "seq" INTEGER NOT NULL,
   "type" VARCHAR(20) NOT NULL,
@@ -101,12 +101,12 @@ CREATE INDEX "agent_tickets_revert_of_ticket_id_idx" ON "agent_tickets"("revert_
 CREATE UNIQUE INDEX "agent_ticket_messages_ticket_id_client_request_id_key" ON "agent_ticket_messages"("ticket_id", "client_request_id");
 CREATE INDEX "agent_ticket_messages_ticket_id_created_at_idx" ON "agent_ticket_messages"("ticket_id", "created_at");
 
-CREATE UNIQUE INDEX "agent_ticket_commands_order_no_key" ON "agent_ticket_commands"("order_no");
+CREATE UNIQUE INDEX "agent_ticket_commands_queue_no_key" ON "agent_ticket_commands"("queue_no");
 CREATE UNIQUE INDEX "agent_ticket_commands_ticket_id_client_request_id_key" ON "agent_ticket_commands"("ticket_id", "client_request_id");
-CREATE INDEX "agent_ticket_commands_state_order_no_idx" ON "agent_ticket_commands"("state", "order_no");
-CREATE INDEX "agent_ticket_commands_ticket_id_order_no_idx" ON "agent_ticket_commands"("ticket_id", "order_no");
+CREATE INDEX "agent_ticket_commands_state_queue_no_idx" ON "agent_ticket_commands"("state", "queue_no");
+CREATE INDEX "agent_ticket_commands_ticket_id_queue_no_idx" ON "agent_ticket_commands"("ticket_id", "queue_no");
 
-CREATE UNIQUE INDEX "agent_ticket_events_order_no_key" ON "agent_ticket_events"("order_no");
+CREATE UNIQUE INDEX "agent_ticket_events_ingest_no_key" ON "agent_ticket_events"("ingest_no");
 CREATE UNIQUE INDEX "agent_ticket_events_ticket_id_seq_key" ON "agent_ticket_events"("ticket_id", "seq");
 CREATE INDEX "agent_ticket_events_type_created_at_idx" ON "agent_ticket_events"("type", "created_at");
 
