@@ -179,14 +179,17 @@ export function AgentTicketsList() {
     const epoch = filterEpochRef.current;
     refreshInFlightRef.current = true;
     const targetCount = itemsRef.current.length;
+    const maxRequests = Math.ceil(targetCount / REFRESH_MAX_LIMIT) + 2;
     const collected: TicketListItem[] = [];
     const seenIds = new Set<string>();
     const visitedCursors = new Set<string>();
     let cursor: string | null = null;
     let finalCursor: string | null = null;
+    let requests = 0;
 
     try {
-      while (true) {
+      while (requests < maxRequests) {
+        requests += 1;
         const remaining = targetCount - collected.length;
         const limit = Math.min(REFRESH_MAX_LIMIT, Math.max(PAGE_LIMIT, remaining));
         const qs = buildTicketsListQuery({
@@ -200,13 +203,26 @@ export function AgentTicketsList() {
         const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
         if (!mountedRef.current || epoch !== filterEpochRef.current) return;
         const normalized = normalizeTicketListResponse(response.data);
+        if (normalized.items.length === 0) {
+          finalCursor = normalized.next_cursor;
+          break;
+        }
+        let added = 0;
         for (const row of normalized.items) {
           if (seenIds.has(row.id)) continue;
           seenIds.add(row.id);
           collected.push(row);
+          added += 1;
         }
         finalCursor = normalized.next_cursor;
-        if (!finalCursor || collected.length >= targetCount || visitedCursors.has(finalCursor)) {
+        if (
+          added === 0 ||
+          !finalCursor ||
+          finalCursor === cursor ||
+          collected.length >= targetCount ||
+          visitedCursors.has(finalCursor) ||
+          requests >= maxRequests
+        ) {
           break;
         }
         visitedCursors.add(finalCursor);
@@ -229,6 +245,10 @@ export function AgentTicketsList() {
               void runLoadMore();
             } else {
               setLoadingMore(false);
+              if (pendingRefreshRef.current) {
+                pendingRefreshRef.current = false;
+                void runSilentRefreshRef.current();
+              }
             }
           } else if (pendingRefreshRef.current) {
             pendingRefreshRef.current = false;

@@ -350,4 +350,129 @@ describe("T10 第二次返工对抗性测试", () => {
     expect(screen.queryByTestId("ticket-append-error")).toBeNull();
     expect(screen.queryByText("工单A新状态")).toBeNull();
   });
+
+  it("第三轮(1): 静默刷新遇到空页且游标不断变化时立即停止，请求次数有上限", async () => {
+    vi.useFakeTimers();
+    let phase = "init";
+    let refreshCalls = 0;
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", () => {
+        if (phase === "init") {
+          return HttpResponse.json({
+            data: { items: [makeItem("t-1", "旧数据")], next_cursor: null },
+            meta: {},
+          });
+        }
+        refreshCalls += 1;
+        return HttpResponse.json({
+          data: { items: [], next_cursor: `cursor-${refreshCalls}` },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText("旧数据")).toBeVisible();
+
+    phase = "refresh";
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-1",
+        ticket_no: "T-0001",
+        display_status: "building",
+        updated_at: "2026-12-30T10:01:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(refreshCalls).toBe(1);
+    expect(screen.getByText("暂无工单")).toBeVisible();
+  });
+
+  it("第三轮(2): 刷新中点了加载更多又收到推送，而刷新结果没有下一页时仍补刷一次", async () => {
+    vi.useFakeTimers();
+    let phase = "init";
+    let refreshCalls = 0;
+    let resolveFirst!: (res: Response) => void;
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", () => {
+        if (phase === "init") {
+          return HttpResponse.json({
+            data: { items: [makeItem("t-1", "第一页")], next_cursor: "cursor-page-2" },
+            meta: {},
+          });
+        }
+        refreshCalls += 1;
+        if (refreshCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return HttpResponse.json({
+          data: { items: [makeItem("t-1", "补刷后结果")], next_cursor: null },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByTestId("ticket-load-more")).toBeVisible();
+
+    phase = "refresh";
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-1",
+        ticket_no: "T-0001",
+        display_status: "building",
+        updated_at: "2026-12-30T10:01:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(550);
+    });
+    expect(refreshCalls).toBe(1);
+
+    await act(async () => {
+      screen.getByTestId("ticket-load-more").click();
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-1",
+        ticket_no: "T-0001",
+        display_status: "completed",
+        updated_at: "2026-12-30T10:02:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(550);
+    });
+    expect(refreshCalls).toBe(1);
+
+    await act(async () => {
+      resolveFirst(
+        HttpResponse.json({
+          data: { items: [makeItem("t-1", "第一次刷新无下一页")], next_cursor: null },
+          meta: {},
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(refreshCalls).toBe(2);
+    expect(screen.getByText("补刷后结果")).toBeVisible();
+  });
 });

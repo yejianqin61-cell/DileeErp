@@ -4,7 +4,8 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentTicketsList } from "../components/agent/agent-tickets-list";
 import type { TicketSseEvent } from "../lib/agent-tickets";
-import { SessionContext, type UserProfile } from "../lib/session-context";
+import type { SessionProfile } from "../lib/session";
+import { SessionContext } from "../lib/session-context";
 
 const streamMock = vi.hoisted(() => ({
   handlers: null as null | {
@@ -37,11 +38,15 @@ vi.mock("../lib/agent-tickets-stream", async () => {
   };
 });
 
-const profile: UserProfile = {
+const profile: SessionProfile = {
   id: "u-1",
   username: "tester",
-  displayName: "测试员",
-  roles: ["sales"],
+  display_name: "测试员",
+  role_keys: ["sales"],
+  surface_roles: ["sales"],
+  surface_scope: "general",
+  surface_sections: ["business-query"],
+  module_keys: [],
 };
 
 const server = setupServer();
