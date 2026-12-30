@@ -1,4 +1,4 @@
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { PrismaService } from "../../platform/database/prisma.service";
 import { resolveDisplayStatus } from "./display-status";
 import { TICKET_CLOCK } from "./ticket-clock";
@@ -12,6 +12,7 @@ const AUTO_COMPLETE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(TicketAutoCompleteService.name);
   private readonly clock: () => Date;
   private initialTimer: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -28,14 +29,22 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
   onModuleInit(): void {
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null;
-      void this.runOnce().catch(() => {});
+      void this.runOnce().catch((err: unknown) => {
+        this.logger.error(`auto-complete failed: ${this.errorName(err)}`);
+      });
     }, AUTO_COMPLETE_INITIAL_DELAY_MS);
     this.initialTimer.unref?.();
 
     this.timer = setInterval(() => {
-      void this.runOnce().catch(() => {});
+      void this.runOnce().catch((err: unknown) => {
+        this.logger.error(`auto-complete failed: ${this.errorName(err)}`);
+      });
     }, AUTO_COMPLETE_INTERVAL_MS);
     this.timer.unref?.();
+  }
+
+  private errorName(err: unknown): string {
+    return err instanceof Error && err.name ? err.name : typeof err;
   }
 
   onModuleDestroy(): void {

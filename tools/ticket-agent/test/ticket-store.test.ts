@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -212,4 +212,145 @@ test('onChange 同步通知且监听器抛错不影响写入', () => {
     assert.equal(store.get(created.id)?.deploy?.ok, true)
     assert.deepEqual(seen, ['T-0001:received', 'T-0001:queued', 'T-0001:queued'])
   })
+})
+
+function writeTicketFile(dir: string, id: string, no: string): void {
+  writeFileSync(
+    join(dir, `${id}.json`),
+    JSON.stringify({
+      id,
+      no,
+      chatId: 'oc_1',
+      cardMessageId: null,
+      sessionId: null,
+      state: 'received',
+      turns: [{ messageId: `om_${no}`, text: 'x', at, kind: 'create' }],
+      createdAt: at,
+      updatedAt: at,
+    }),
+    'utf8',
+  )
+}
+
+function captureWarnings(fn: () => void): string[] {
+  const warnings: string[] = []
+  const orig = console.warn
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '))
+  }
+  try {
+    fn()
+  } finally {
+    console.warn = orig
+  }
+  return warnings
+}
+
+test('index.json 缺失且目录已有工单时从最大编号加一继续编号', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    writeTicketFile(dir, 'tk_a00000000000000000000001', 'T-0003')
+    writeTicketFile(dir, 'tk_b00000000000000000000002', 'T-0007')
+    const store = new TicketStore(dir)
+    const created = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0008')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('index.json 无法解析时改名备份、记录警告并按扫描结果重建', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    writeTicketFile(dir, 'tk_a00000000000000000000001', 'T-0005')
+    writeFileSync(join(dir, 'index.json'), '{broken-json', 'utf8')
+    let store!: TicketStore
+    const warnings = captureWarnings(() => {
+      store = new TicketStore(dir)
+    })
+    const backups = readdirSync(dir).filter((name) => name.startsWith('index.json.corrupt-'))
+    assert.equal(backups.length, 1)
+    assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), '{broken-json')
+    assert.equal(warnings.length >= 1, true)
+    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
+    assert.equal(index.nextNo, 6)
+    const created = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0006')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('index.json nextNo 偏小时自动抬高到现有最大编号加一', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    writeTicketFile(dir, 'tk_a00000000000000000000001', 'T-0010')
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 2 }), 'utf8')
+    const store = new TicketStore(dir)
+    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
+    assert.equal(index.nextNo, 11)
+    const created = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0011')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('index.json nextNo 正常且大于最大编号加一时保留原值', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    writeTicketFile(dir, 'tk_a00000000000000000000001', 'T-0004')
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 12 }), 'utf8')
+    const store = new TicketStore(dir)
+    const created = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0012')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('空目录且 index.json 缺失时从 T-0001 开始', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    const created = store.create({ messageId: 'om_first', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0001')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('含损坏工单文件时不阻碍启动，尽力提取编号并在无法提取时记录文件名警告', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    writeTicketFile(dir, 'tk_good00000000000000000001', 'T-0002')
+    writeFileSync(join(dir, 'tk_partial_corrupt.json'), '{"id":"tk_partial","no":"T-0009",broken', 'utf8')
+    writeFileSync(join(dir, 'tk_unreadable_no.json'), '<<<not json at all>>>', 'utf8')
+    let store!: TicketStore
+    const warnings = captureWarnings(() => {
+      store = new TicketStore(dir)
+    })
+    assert.equal(
+      warnings.some((line) => line.includes('tk_unreadable_no.json')),
+      true,
+    )
+    const created = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0010')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('运行期 index.json 被删除后仍按现有工单最大编号加一重建', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    store.create({ messageId: 'om_1', chatId: 'oc_1', text: '1', at, state: 'received' })
+    store.create({ messageId: 'om_2', chatId: 'oc_1', text: '2', at, state: 'received' })
+    unlinkSync(join(dir, 'index.json'))
+    const third = store.create({ messageId: 'om_3', chatId: 'oc_1', text: '3', at, state: 'received' })
+    assert.equal(third.no, 'T-0003')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

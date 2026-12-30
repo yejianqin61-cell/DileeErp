@@ -224,6 +224,7 @@ export class TicketStore {
     this.indexPath = join(dir, 'index.json')
     this.byCardPath = join(dir, 'by-card.json')
     mkdirSync(dir, { recursive: true })
+    this.reconcileIndex()
   }
 
   onChange(listener: (ticket: StoredTicket) => void): () => void {
@@ -252,14 +253,95 @@ export class TicketStore {
     return join(this.dir, `${id}.json`)
   }
 
-  /** 读或初始化索引。 */
+  private scanMaxTicketNo(): number {
+    let maxNo = 0
+    for (const name of readdirSync(this.dir)) {
+      if (!name.startsWith('tk_') || !name.endsWith('.json')) continue
+      const fullPath = join(this.dir, name)
+      let raw: string
+      try {
+        raw = readFileSync(fullPath, 'utf8')
+      } catch {
+        console.warn(`[ticket-store] failed to read ticket file: ${name}`)
+        continue
+      }
+      let extracted = 0
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const no = (parsed as { no?: unknown }).no
+          if (typeof no === 'string') {
+            extracted = parseTicketNo(no)
+          }
+        }
+      } catch {
+        const match = /"no"\s*:\s*"(T-\d+)"/.exec(raw)
+        if (match) {
+          extracted = parseTicketNo(match[1])
+        }
+      }
+      if (extracted === 0) {
+        console.warn(`[ticket-store] could not extract ticket number from file: ${name}`)
+      } else if (extracted > maxNo) {
+        maxNo = extracted
+      }
+    }
+    return maxNo
+  }
+
+  private rebuildCorruptIndex(maxNo: number): StoreIndex {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const backupPath = `${this.indexPath}.corrupt-${stamp}`
+    renameSync(this.indexPath, backupPath)
+    const rebuilt: StoreIndex = { nextNo: maxNo + 1 }
+    writeJsonAtomic(this.indexPath, rebuilt)
+    console.warn(`[ticket-store] corrupt index.json backed up to ${backupPath}; rebuilt nextNo=${rebuilt.nextNo}`)
+    return rebuilt
+  }
+
+  private reconcileIndex(): void {
+    const maxNo = this.scanMaxTicketNo()
+    if (!existsSync(this.indexPath)) {
+      writeJsonAtomic(this.indexPath, { nextNo: maxNo + 1 })
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(this.indexPath, 'utf8'))
+    } catch {
+      this.rebuildCorruptIndex(maxNo)
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      this.rebuildCorruptIndex(maxNo)
+      return
+    }
+    const nextNo = (parsed as { nextNo?: unknown }).nextNo
+    if (typeof nextNo !== 'number' || !Number.isSafeInteger(nextNo) || nextNo < 1) {
+      return
+    }
+    const targetNextNo = Math.max(nextNo, maxNo + 1)
+    if (targetNextNo > nextNo) {
+      writeJsonAtomic(this.indexPath, { nextNo: targetNextNo })
+    }
+  }
+
   private index(): StoreIndex {
-    const existing = readJson<StoreIndex>(this.indexPath)
-    if (existing === null) {
-      const fresh: StoreIndex = { nextNo: 1 }
+    if (!existsSync(this.indexPath)) {
+      const fresh: StoreIndex = { nextNo: this.scanMaxTicketNo() + 1 }
       writeJsonAtomic(this.indexPath, fresh)
       return fresh
     }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(this.indexPath, 'utf8'))
+    } catch {
+      return this.rebuildCorruptIndex(this.scanMaxTicketNo())
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return this.rebuildCorruptIndex(this.scanMaxTicketNo())
+    }
+    const existing = parsed as StoreIndex
     if (!Number.isSafeInteger(existing.nextNo) || existing.nextNo < 1) {
       // 索引损坏时不能静默从 1 重来：那会让新工单占用已存在的短号。
       throw new TicketStoreError('corrupt-index', `index.json nextNo invalid: ${String(existing.nextNo)}`)
