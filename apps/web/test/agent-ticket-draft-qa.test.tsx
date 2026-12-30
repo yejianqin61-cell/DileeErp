@@ -331,7 +331,10 @@ describe("T14 对抗性反例", () => {
 
     renderAgent();
     expect(await screen.findByText("正在生成的回答内容")).toBeVisible();
-    await userEvent.click(screen.getByTestId("agent-tickets-new-link"));
+    const ticketBtn = screen.getByTestId("agent-tickets-new-link");
+    expect(ticketBtn).toBeDisabled();
+    expect(screen.getByTestId("agent-new-conversation")).toBeDisabled();
+    await userEvent.click(ticketBtn);
     await waitFor(() => expect(screen.getByText("正在生成的回答内容")).toBeVisible());
     expect(screen.queryByTestId("agent-welcome")).toBeNull();
   });

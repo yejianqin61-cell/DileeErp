@@ -93,13 +93,23 @@ export function buildDraftContextRunIds(
   branchRunIds: readonly string[],
   draftRunId: string,
   limit = 200,
+  draftRunIds?: readonly string[],
 ): string[] {
   const realIds = branchRunIds.filter((id) => id && id !== "pending");
   if (realIds.length <= limit) return realIds;
   const draftIndex = realIds.indexOf(draftRunId);
   if (draftIndex < 0) return realIds.slice(-limit);
-  const start = Math.min(Math.max(0, realIds.length - limit), draftIndex);
-  return realIds.slice(start, start + limit);
+  const draftIdSet = draftRunIds ? new Set(draftRunIds) : null;
+  const kept = new Set<string>([draftRunId]);
+  if (draftIdSet) {
+    for (let i = draftIndex + 1; i < realIds.length; i += 1) {
+      if (draftIdSet.has(realIds[i])) kept.add(realIds[i]);
+    }
+  }
+  for (let i = realIds.length - 1; i >= 0 && kept.size < limit; i -= 1) {
+    kept.add(realIds[i]);
+  }
+  return realIds.filter((id) => kept.has(id));
 }
 
 /** 历史 run 快照 → AgentTurn。失败轮的 error 只有错误码（快照不含 message），文案用稳定兜底。 */

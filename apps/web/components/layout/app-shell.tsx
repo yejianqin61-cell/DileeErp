@@ -5,8 +5,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ClipboardList, Coins, Factory, History, LayoutDashboard, LogOut, Package, ShieldCheck, Sparkles, UserCog, Users, WalletCards } from "lucide-react";
 import type { ReactNode } from "react";
-import { browserSessionStore, clearPrivateData } from "../../features/agent-chat/chat/drafts";
-import { openAgentCacheStore } from "../../lib/agent-cache-idb";
+import { clearSessionCache } from "../../lib/clear-session-cache";
 import {
   formatTicketBadgeCount,
   getTicketErrorMessage,
@@ -64,7 +63,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       setProfile(result);
       setReady(true);
     }).catch((cause) => {
-      if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) { window.location.href = "/login"; return; }
+      if (cause instanceof ApiClientError && ["UNAUTHORIZED", "UNAUTHENTICATED", "AUTH_REQUIRED", "SESSION_EXPIRED"].includes(cause.code)) {
+        void clearSessionCache().finally(() => { window.location.href = "/login"; });
+        return;
+      }
       setAuthError(cause instanceof ApiClientError ? cause.message : "无法连接服务，请稍后重试"); setReady(true);
     });
   }, [pathname]);
@@ -123,8 +125,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     setTicketSummary(null);
     setTicketSummaryLoaded(false);
     setTicketSummaryError("");
-    const cleared = clearPrivateData(openAgentCacheStore(), browserSessionStore());
-    await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, 1000))]);
+    await clearSessionCache();
     await apiPost("/auth/logout");
     window.location.href = "/login";
   }

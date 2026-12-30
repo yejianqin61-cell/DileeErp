@@ -53,3 +53,17 @@ test("分支切换后 context_run_ids 只含当前可见分支", () => {
   assert.deepEqual(buildDraftContextRunIds(branchA, "r-1"), ["r-1", "r-2a"]);
   assert.deepEqual(buildDraftContextRunIds(branchB, "r-1"), ["r-1", "r-2b", "r-3b"]);
 });
+
+test("分支超过 200 轮时必须保留当前草稿和其后所有带草稿的轮次，其余按最近优先补足", () => {
+  const branch = Array.from({ length: 250 }, (_, i) => `r-${i}`);
+  const result = buildDraftContextRunIds(branch, "r-10", 200, ["r-10", "r-120", "r-240"]);
+  assert.equal(result.length, 200);
+  assert.ok(result.includes("r-10"));
+  assert.ok(result.includes("r-120"));
+  assert.ok(result.includes("r-240"));
+  assert.ok(result.includes("r-249"));
+  assert.ok(result.includes("r-51"));
+  assert.ok(!result.includes("r-50"));
+  assert.equal(result[0], "r-10");
+  assert.equal(result[result.length - 1], "r-249");
+});

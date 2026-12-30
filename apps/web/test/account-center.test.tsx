@@ -7,11 +7,14 @@
 // 另外两条防自锁约束在界面层也各有一条影子（真正拦住的是后端，见
 // apps/api/test/unit/auth-account-service.test.cjs）：自己那一行的「停用」必须点不动；
 // 改角色失败（最后一个老板）要把后端的话原样显示出来，而不是静默失败。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { apiErr, apiNoContent, apiOk, callsTo, stubApi, type StubbedCall } from "./helpers/api-stub";
 import { AccountCenter } from "../components/account/account-center";
+
+const cacheStore = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), delete: vi.fn(), clear: vi.fn(), keys: vi.fn() }));
+vi.mock("../lib/agent-cache-idb", () => ({ openAgentCacheStore: () => cacheStore }));
 
 const ALL_MODULES = ["sales", "procurement", "production", "warehouse", "finance", "hr"];
 const FULL_SECTIONS = ["dashboard", "production", "procurement", "qc", "warehouse", "sales", "customers", "reports", "finance", "hr", "account"];
@@ -249,3 +252,29 @@ describe("账号管理中心 · 管理部分（仅老板/财务）", () => {
       expect(within(panel).getByTestId("account-row-renshi")).toBeVisible();
     });
   });
+
+describe("账号管理中心 · 退出登录", () => {
+  it("退出登录前清除本地草稿与会话缓存，保留分支关系", async () => {
+    const location = { href: "/account", reload: vi.fn(), assign: vi.fn(), replace: vi.fn() };
+    const shellWindow = Object.create(window) as Window;
+    Object.defineProperty(shellWindow, "location", { value: location, writable: true, configurable: true });
+    vi.stubGlobal("window", shellWindow);
+
+    window.sessionStorage.setItem("drafts:u-owner:s-1", "未发送草稿");
+    window.sessionStorage.setItem("dilee:ticket-draft:r-1", "{\"title\":\"草稿\"}");
+    cacheStore.keys.mockResolvedValue(["session:u-owner", "drafts:u-owner:new", "branches:u-owner:s-1"]);
+    cacheStore.delete.mockResolvedValue(undefined);
+    const calls = stubBackend();
+
+    render(<AccountCenter />);
+    await userEvent.click(await screen.findByTestId("account-logout"));
+
+    await waitFor(() => expect(callsTo(calls, "/auth/logout")).toHaveLength(1));
+    expect(location.href).toBe("/login");
+    expect(window.sessionStorage.getItem("drafts:u-owner:s-1")).toBeNull();
+    expect(window.sessionStorage.getItem("dilee:ticket-draft:r-1")).toBeNull();
+    expect(cacheStore.delete).toHaveBeenCalledWith("session:u-owner");
+    expect(cacheStore.delete).toHaveBeenCalledWith("drafts:u-owner:new");
+    expect(cacheStore.delete).not.toHaveBeenCalledWith("branches:u-owner:s-1");
+  });
+});

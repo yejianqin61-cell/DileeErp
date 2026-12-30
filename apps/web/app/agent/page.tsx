@@ -457,10 +457,11 @@ export default function AgentPage() {
   const versions = useMemo(() => new Map(turns.map((turn) => [turn.runId, versionsOf(ids, shownBranches, turn.runId)])), [ids, shownBranches, turns]);
   const draftContextByRunId = useMemo(() => {
     const branchRunIds = turns.map((turn) => turn.runId);
+    const draftRunIds = turns.filter((turn) => turn.ticketDraft).map((turn) => turn.runId);
     const map = new Map<string, string[]>();
     for (const turn of turns) {
       if (!turn.ticketDraft) continue;
-      map.set(turn.runId, buildDraftContextRunIds(branchRunIds, turn.runId));
+      map.set(turn.runId, buildDraftContextRunIds(branchRunIds, turn.runId, 200, draftRunIds));
     }
     return map;
   }, [turns]);
