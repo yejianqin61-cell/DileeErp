@@ -21,6 +21,7 @@ import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import {
   TicketAttachmentsUploader,
@@ -28,6 +29,8 @@ import {
 } from "./ticket-attachments-uploader";
 import styles from "./agent-tickets.module.css";
 import listStyles from "./agent-tickets-list.module.css";
+
+const MODULE_NONE = "__none__";
 
 export function AgentTicketNewForm() {
   const router = useRouter();
@@ -259,23 +262,30 @@ export function AgentTicketNewForm() {
               <label htmlFor="ticket-new-module" className={listStyles.fieldLabel}>
                 模块
               </label>
-              <select
-                id="ticket-new-module"
-                className={listStyles.nativeSelect}
-                value={moduleKey}
+              <Select
+                value={moduleKey || MODULE_NONE}
                 disabled={submitting}
-                onChange={(event) => {
-                  setModuleKey(event.target.value);
+                onValueChange={(value) => {
+                  setModuleKey(value === MODULE_NONE ? "" : value);
                   setConflictPending(false);
                 }}
               >
-                <option value="">不指定</option>
-                {MODULE_FILTER_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  id="ticket-new-module"
+                  className={listStyles.formSelectTrigger}
+                  aria-label="模块"
+                >
+                  <SelectValue placeholder="不指定" />
+                </SelectTrigger>
+                <SelectContent className={listStyles.selectContent}>
+                  <SelectItem value={MODULE_NONE}>不指定</SelectItem>
+                  {MODULE_FILTER_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <div className={listStyles.field}>

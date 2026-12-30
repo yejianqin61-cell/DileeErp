@@ -204,15 +204,15 @@ export function TicketAttachmentsUploader({
                 <Paperclip size={13} aria-hidden="true" />
                 <span className={styles.uploadFileName}>{item.name}</span>
                 {item.status === "uploading" && (
-                  <span className={styles.mutedText}>
+                  <span className={styles.mutedText} role="status">
                     <LoaderCircle size={12} className="spin" aria-hidden="true" /> 上传中
                   </span>
                 )}
                 {item.status === "uploaded" && (
-                  <span className={styles.uploadOk}>已上传</span>
+                  <span className={styles.uploadOk} role="status">已上传</span>
                 )}
                 {item.status === "failed" && (
-                  <span className={styles.uploadFail}>
+                  <span className={styles.uploadFail} role="alert">
                     {item.error || "上传失败"}
                   </span>
                 )}

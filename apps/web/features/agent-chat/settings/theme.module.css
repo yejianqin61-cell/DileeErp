@@ -22,6 +22,7 @@
   --agent-status-danger: #b42318;
   --agent-warning-bg: #fdf8ee;
   --agent-warning-border: #e6c68a;
+  --agent-warning-text: #8f5600;
   --agent-info-bg: #f2f6fc;
   --agent-info-border: #bfd1ea;
   --agent-input-shadow: 0 6px 24px rgb(23 32 51 / 6%);
@@ -63,6 +64,7 @@
   --agent-status-danger: #ff8a80;
   --agent-warning-bg: #332714;
   --agent-warning-border: #6e5222;
+  --agent-warning-text: #f0b35c;
   --agent-info-bg: #172336;
   --agent-info-border: #2c4366;
   --agent-input-shadow: 0 6px 24px rgb(0 0 0 / 28%);

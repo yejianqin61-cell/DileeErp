@@ -247,6 +247,7 @@ async function assertLayoutAndShot(page, viewport, shotName, options = {}) {
       for (const el of root.querySelectorAll("button, select, input, a[role='button'], a.ui-button")) {
         if (seen.has(el)) continue;
         seen.add(el);
+        if (el.getAttribute("aria-hidden") === "true") continue;
         const tag = el.tagName.toLowerCase();
         if (tag === "input") {
           const type = (el.getAttribute("type") || "text").toLowerCase();
@@ -533,7 +534,8 @@ test.describe("agent-tickets e2e", () => {
 
         const ticketText = `虚构需求（${vp.name}）：调整演示列表的筛选栏间距`;
         await page.getByLabel("需求描述").fill(ticketText);
-        await page.getByLabel("模块").selectOption("sales");
+        await page.getByLabel("模块").click();
+        await page.getByRole("option", { name: "销售" }).click();
         await page.getByTestId("ticket-attachment-input").setInputFiles({
           name: `demo-${vp.name}.png`,
           mimeType: "image/png",

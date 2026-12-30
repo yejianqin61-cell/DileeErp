@@ -256,7 +256,8 @@ describe("U4 工单列表独立回归", () => {
     await userEvent.upload(screen.getByTestId("ticket-attachment-input"), new File(["x"], "a.png", { type: "image/png" }));
     await screen.findByText("已上传");
     await userEvent.type(textInput, "精确字段核对");
-    await userEvent.selectOptions(screen.getByLabelText("模块"), "finance");
+    await userEvent.click(screen.getByLabelText("模块"));
+    await userEvent.click(await screen.findByRole("option", { name: "财务" }));
     await userEvent.type(screen.getByLabelText("相关页面"), "/finance/payable");
     await userEvent.click(screen.getByLabelText("涉及金额或财务数据"));
     await userEvent.click(screen.getByRole("button", { name: "提交需求" }));

@@ -24,6 +24,7 @@ import {
   SheetTrigger,
 } from "../ui/sheet";
 import styles from "./agent-tickets.module.css";
+import listStyles from "./agent-tickets-list.module.css";
 
 type TicketNotificationsPanelProps = {
   unreadCount: number;
@@ -122,9 +123,9 @@ export function TicketNotificationsPanel({
       <SheetTrigger asChild>
         <Button
           type="button"
-          variant="secondary"
+          variant="ghost"
           size="sm"
-          className={styles.notifButton}
+          className={`${styles.notifButton} ${listStyles.notifButton}`}
           data-testid="ticket-notifications-button"
         >
           <Bell size={14} aria-hidden="true" />
