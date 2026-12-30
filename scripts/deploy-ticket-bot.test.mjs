@@ -1219,3 +1219,73 @@ exec "${realMv}" "$@"
     assert.equal(readFileSync(join(dest, "live.json"), "utf8"), '{"live":true}\n');
   });
 });
+
+test("对抗: mv 前一刻目标被创建为普通文件时恢复非 0 且保留文件并清理暂存目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "mv-file-race-parent");
+    const dest = join(parent, "dest");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
+    const fakeMv = join(fakeBin, "mv");
+    writeFileSync(
+      fakeMv,
+      `#!/usr/bin/env bash
+printf "keep-me\\n" > "${dest}"
+exec "${realMv}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeMv, 0o755);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(readdirSync(parent), ["dest"]);
+    assert.equal(readFileSync(dest, "utf8"), "keep-me\n");
+  });
+});
+
+test("对抗: mv 前一刻目标被创建为指向目录的符号链接时恢复非 0 且不写入目标并清理暂存目录", () => {
+  withTempDir((tmp) => {
+    const src = join(tmp, "tickets");
+    const backups = join(tmp, "backups");
+    const parent = join(tmp, "mv-symlink-race-parent");
+    const liveDir = join(tmp, "real-live");
+    const dest = join(parent, "dest");
+    const fakeBin = join(tmp, "bin");
+    seedTickets(src);
+    const archivePath = createValidArchive(tmp, src, backups);
+
+    mkdirSync(parent, { recursive: true });
+    mkdirSync(liveDir, { recursive: true });
+    writeFileSync(join(liveDir, "live.json"), '{"real":true}\n', "utf8");
+    mkdirSync(fakeBin, { recursive: true });
+    const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
+    const fakeMv = join(fakeBin, "mv");
+    writeFileSync(
+      fakeMv,
+      `#!/usr/bin/env bash
+ln -s "${liveDir}" "${dest}"
+exec "${realMv}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(fakeMv, 0o755);
+
+    const r = runBash(restoreScript, ["--source", archivePath, "--dest", dest], {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.notEqual(r.status, 0);
+    assert.deepEqual(readdirSync(parent), ["dest"]);
+    assert.deepEqual(readdirSync(liveDir), ["live.json"]);
+    assert.equal(readFileSync(join(liveDir, "live.json"), "utf8"), '{"real":true}\n');
+  });
+});
