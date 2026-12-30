@@ -1,5 +1,5 @@
-import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from "@nestjs/common";
-import type { Request } from "express";
+import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, Res, UseGuards } from "@nestjs/common";
+import type { Response } from "express";
 import { WorkerAuthGuard } from "./worker-auth.guard";
 import { TicketCommandsService } from "./ticket-commands.service";
 import { TicketProjectionService } from "./ticket-projection.service";
@@ -21,14 +21,21 @@ export class WorkerController {
 
   @Post("claim")
   @HttpCode(200)
-  async claim(@Body() dto: ClaimCommandDto, @Req() request: Request) {
+  async claim(
+    @Body() dto: ClaimCommandDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
     const controller = new AbortController();
-    const onClose = () => controller.abort();
-    request.once("close", onClose);
+    const onClose = () => {
+      if (!response.writableEnded) {
+        controller.abort();
+      }
+    };
+    response.once("close", onClose);
     try {
       return await this.commands.claim(dto, controller.signal);
     } finally {
-      request.off("close", onClose);
+      response.off("close", onClose);
     }
   }
 

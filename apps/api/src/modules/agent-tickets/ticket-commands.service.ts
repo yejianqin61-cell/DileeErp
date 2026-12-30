@@ -84,6 +84,10 @@ export class TicketCommandsService {
       }
       const command = await this.claimOnce(dto.worker_id);
       if (command) {
+        if (signal?.aborted) {
+          await this.releaseClaim(command, dto.worker_id);
+          return { command: null };
+        }
         return { command };
       }
       const remaining = deadline - Date.now();
@@ -185,6 +189,27 @@ export class TicketCommandsService {
     }
   }
 
+  private async releaseClaim(command: ClaimedCommand, workerId: string): Promise<void> {
+    const released = await this.prisma.agentTicketCommand.updateMany({
+      where: {
+        id: command.command_id,
+        state: "leased",
+        leasedBy: workerId,
+        attempt: command.attempt,
+        leaseUntil: new Date(command.lease_until),
+      },
+      data: {
+        state: "pending",
+        leaseUntil: null,
+        leasedBy: null,
+        updatedAt: this.now(),
+      },
+    });
+    if (released.count === 1) {
+      this.notifyCommandAvailable();
+    }
+  }
+
   async ack(commandId: string, dto: AckCommandDto): Promise<{ ok: true; command_id: string; status: string }> {
     const now = this.now();
     const normalized = normalizeAckResult(dto);
@@ -217,6 +242,8 @@ export class TicketCommandsService {
           });
         }
       }
+
+      await this.projection.lockTickets(tx, [cmd.ticketId]);
 
       const updated = await tx.agentTicketCommand.updateMany({
         where: { id: cmd.id, state: "leased" },
