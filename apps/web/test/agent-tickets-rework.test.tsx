@@ -144,12 +144,14 @@ function makeDetail(id: string, overrides: Record<string, unknown> = {}) {
 }
 
 describe("T10 返工回归测试", () => {
-  it("1. 补充说明内容变更后换新 client_request_id，收到 IDEMPOTENCY_CONFLICT 后换新并提示再点一次", async () => {
+  it("1. 补充说明内容变更后换新 client_request_id，收到 IDEMPOTENCY_CONFLICT 且详情刷新成功后才换新并提示核对记录", async () => {
     const requestIds: string[] = [];
+    let detailCalls = 0;
     server.use(
-      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () =>
-        HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} }),
-      ),
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        detailCalls += 1;
+        return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+      }),
       http.post(`/api/v1/business-query/tickets/${TICKET_A}/messages`, async ({ request }) => {
         const payload = (await request.json()) as { client_request_id: string };
         requestIds.push(payload.client_request_id);
@@ -176,6 +178,7 @@ describe("T10 返工回归测试", () => {
     );
 
     const textarea = await screen.findByLabelText("补充说明");
+    const initialDetailCalls = detailCalls;
     await userEvent.type(textarea, "第一版内容");
     await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
     await screen.findByTestId("ticket-append-error");
@@ -184,12 +187,56 @@ describe("T10 返工回归测试", () => {
     await userEvent.type(textarea, "第二版内容");
     await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
 
-    expect(await screen.findByTestId("ticket-append-error")).toHaveTextContent("再点一次");
+    expect(await screen.findByTestId("ticket-append-error")).toHaveTextContent(
+      "上一次提交可能已经生效，请核对下方记录后再决定是否重发",
+    );
+    expect(detailCalls).toBe(initialDetailCalls + 1);
     expect(requestIds[1]).not.toBe(requestIds[0]);
 
     await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
     await waitFor(() => expect(requestIds).toHaveLength(3));
     expect(requestIds[2]).not.toBe(requestIds[1]);
+  });
+
+  it("1. 收到 IDEMPOTENCY_CONFLICT 但重新读取详情失败时不换 client_request_id", async () => {
+    const requestIds: string[] = [];
+    let detailCalls = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_A}`, () => {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return HttpResponse.json({ data: makeDetail(TICKET_A), meta: {} });
+        }
+        return HttpResponse.json(
+          { error: { code: "INTERNAL_ERROR", message: "boom", details: [] } },
+          { status: 500 },
+        );
+      }),
+      http.post(`/api/v1/business-query/tickets/${TICKET_A}/messages`, async ({ request }) => {
+        const payload = (await request.json()) as { client_request_id: string };
+        requestIds.push(payload.client_request_id);
+        return HttpResponse.json(
+          { error: { code: "IDEMPOTENCY_CONFLICT", message: "conflict", details: [] } },
+          { status: 409 },
+        );
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketDetail ticketId={TICKET_A} />
+      </SessionContext.Provider>,
+    );
+
+    const textarea = await screen.findByLabelText("补充说明");
+    await userEvent.type(textarea, "重试内容");
+    await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
+    await screen.findByTestId("ticket-append-error");
+    expect(detailCalls).toBe(2);
+
+    await userEvent.click(screen.getByRole("button", { name: "发送补充" }));
+    await waitFor(() => expect(requestIds).toHaveLength(2));
+    expect(requestIds[1]).toBe(requestIds[0]);
   });
 
   it("1. 验收意见变更后换新 client_request_id", async () => {
@@ -301,42 +348,44 @@ describe("T10 返工回归测试", () => {
     expect(screen.queryByTestId("ticket-acceptance-error")).toBeNull();
   });
 
-  it("3. 列表收到 SSE 时保留已加载的多页，移除不再符合筛选的行，并按更新时间重排", async () => {
+  it("3. 列表静默刷新从第一页按游标连续读取：新工单把旧行挤到第二页时不丢行", async () => {
     vi.useFakeTimers();
-    let page1Calls = 0;
+    let refreshed = false;
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const cursor = new URL(request.url).searchParams.get("cursor");
-        if (cursor === "c-2") {
+        if (!refreshed) {
+          if (cursor === "c-2") {
+            return HttpResponse.json({
+              data: {
+                items: [makeItem("t-2", "原第二页工单", { updated_at: "2026-12-30T08:00:00.000Z" })],
+                next_cursor: null,
+              },
+              meta: {},
+            });
+          }
           return HttpResponse.json({
             data: {
-              items: [
-                makeItem("t-2", "第二页工单", { updated_at: "2026-12-30T08:00:00.000Z" }),
-              ],
-              next_cursor: null,
+              items: [makeItem("t-1", "原第一页工单", { updated_at: "2026-12-30T09:00:00.000Z" })],
+              next_cursor: "c-2",
             },
             meta: {},
           });
         }
-        page1Calls += 1;
-        if (page1Calls === 1) {
+        if (cursor === "r-2") {
           return HttpResponse.json({
             data: {
-              items: [
-                makeItem("t-1", "第一页工单", { updated_at: "2026-12-30T09:00:00.000Z" }),
-              ],
-              next_cursor: "c-2",
+              items: [makeItem("t-1", "原第一页工单", { updated_at: "2026-12-30T09:00:00.000Z" })],
+              next_cursor: "r-3",
             },
             meta: {},
           });
         }
         return HttpResponse.json({
           data: {
-            items: [
-              makeItem("t-3", "新置顶工单", { updated_at: "2026-12-30T11:00:00.000Z" }),
-            ],
-            next_cursor: "c-2",
+            items: [makeItem("t-3", "新置顶工单", { updated_at: "2026-12-30T11:00:00.000Z" })],
+            next_cursor: "r-2",
           },
           meta: {},
         });
@@ -352,14 +401,14 @@ describe("T10 返工回归测试", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(screen.getByText("第一页工单")).toBeVisible();
-
     await act(async () => {
       screen.getByTestId("ticket-load-more").click();
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(screen.getByText("第二页工单")).toBeVisible();
+    expect(screen.getByText("原第一页工单")).toBeVisible();
+    expect(screen.getByText("原第二页工单")).toBeVisible();
 
+    refreshed = true;
     await act(async () => {
       streamMock.handlers?.onEvent({
         ticket_id: "t-3",
@@ -373,32 +422,368 @@ describe("T10 返工回归测试", () => {
     const rows = screen.getAllByTestId("ticket-row");
     expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual([
       "新置顶工单",
-      "第二页工单",
+      "原第一页工单",
     ]);
-    expect(screen.queryByText("第一页工单")).toBeNull();
+    expect(screen.getByTestId("ticket-load-more")).toBeVisible();
   });
 
-  it("3. 进行中的加载更多不会被静默刷新丢弃", async () => {
+  it("3. 列表静默刷新时第二页的行不再符合筛选后消失", async () => {
+    vi.useFakeTimers();
+    let refreshed = false;
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        if (!refreshed) {
+          if (cursor === "c-2") {
+            return HttpResponse.json({
+              data: {
+                items: [makeItem("t-2", "第二页旧工单", { updated_at: "2026-12-30T08:00:00.000Z" })],
+                next_cursor: null,
+              },
+              meta: {},
+            });
+          }
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-1", "第一页工单", { updated_at: "2026-12-30T09:00:00.000Z" })],
+              next_cursor: "c-2",
+            },
+            meta: {},
+          });
+        }
+        if (cursor === "r-2") {
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-4", "第二页新符合行", { updated_at: "2026-12-30T07:00:00.000Z" })],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
+        return HttpResponse.json({
+          data: {
+            items: [makeItem("t-1", "第一页工单", { updated_at: "2026-12-30T09:00:00.000Z" })],
+            next_cursor: "r-2",
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () => {
+      screen.getByTestId("ticket-load-more").click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText("第二页旧工单")).toBeVisible();
+
+    refreshed = true;
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-2",
+        ticket_no: "T-0082",
+        display_status: "completed",
+        updated_at: "2026-12-30T11:00:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    const rows = screen.getAllByTestId("ticket-row");
+    expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual([
+      "第一页工单",
+      "第二页新符合行",
+    ]);
+    expect(screen.queryByText("第二页旧工单")).toBeNull();
+  });
+
+  it("3. 120 行已加载时静默刷新按 limit<=50 连续读取且刷新后仍有 120 行", async () => {
+    vi.useFakeTimers();
+    const allRows = Array.from({ length: 140 }, (_, i) =>
+      makeItem(`t-${i + 1}`, `工单-${i + 1}`, {
+        updated_at: new Date(Date.parse("2026-12-30T12:00:00.000Z") - i * 1000).toISOString(),
+      }),
+    );
+    const refreshLimits: number[] = [];
+    let isRefreshPhase = false;
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const url = new URL(request.url);
+        const offset = Number(url.searchParams.get("cursor") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "20");
+        if (isRefreshPhase) {
+          refreshLimits.push(limit);
+        }
+        const slice = allRows.slice(offset, offset + limit);
+        const nextOffset = offset + slice.length;
+        return HttpResponse.json({
+          data: {
+            items: slice,
+            next_cursor: nextOffset < allRows.length ? String(nextOffset) : null,
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    for (let i = 0; i < 5; i += 1) {
+      await act(async () => {
+        screen.getByTestId("ticket-load-more").click();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    }
+    expect(screen.getAllByTestId("ticket-row")).toHaveLength(120);
+
+    isRefreshPhase = true;
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-1",
+        ticket_no: "T-0001",
+        display_status: "building",
+        updated_at: "2026-12-30T12:05:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(refreshLimits.length).toBeGreaterThanOrEqual(3);
+    expect(refreshLimits.every((l) => l <= 50)).toBe(true);
+    expect(screen.getAllByTestId("ticket-row")).toHaveLength(120);
+  });
+
+  it("3. 静默刷新任一页失败则保留旧内容和旧游标", async () => {
+    vi.useFakeTimers();
+    let refreshed = false;
+    let loadMoreCursor: string | null = null;
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        if (!refreshed) {
+          if (cursor === "c-2") {
+            loadMoreCursor = cursor;
+            return HttpResponse.json({
+              data: {
+                items: [makeItem("t-2", "第二页旧行")],
+                next_cursor: "c-3",
+              },
+              meta: {},
+            });
+          }
+          if (cursor === "c-3") {
+            loadMoreCursor = cursor;
+            return HttpResponse.json({
+              data: {
+                items: [makeItem("t-3", "第三页行")],
+                next_cursor: null,
+              },
+              meta: {},
+            });
+          }
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-1", "第一页旧行")],
+              next_cursor: "c-2",
+            },
+            meta: {},
+          });
+        }
+        if (cursor === "r-2") {
+          return HttpResponse.json(
+            { error: { code: "INTERNAL_ERROR", message: "boom", details: [] } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({
+          data: {
+            items: [makeItem("t-new", "新第一页行")],
+            next_cursor: "r-2",
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () => {
+      screen.getByTestId("ticket-load-more").click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(screen.getByText("第一页旧行")).toBeVisible();
+    expect(screen.getByText("第二页旧行")).toBeVisible();
+
+    refreshed = true;
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-new",
+        ticket_no: "T-0099",
+        display_status: "building",
+        updated_at: "2026-12-30T11:00:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(screen.getByText("第一页旧行")).toBeVisible();
+    expect(screen.getByText("第二页旧行")).toBeVisible();
+    expect(screen.queryByText("新第一页行")).toBeNull();
+
+    refreshed = false;
+    await act(async () => {
+      screen.getByTestId("ticket-load-more").click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(loadMoreCursor).toBe("c-3");
+    expect(screen.getByText("第三页行")).toBeVisible();
+  });
+
+  it("3. 静默刷新进行中点加载更多，等刷新完成后用新游标继续", async () => {
+    vi.useFakeTimers();
+    let resolveRefresh!: (res: Response) => void;
+    let refreshed = false;
+    const requestedCursors: Array<string | null> = [];
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        requestedCursors.push(cursor);
+        if (!refreshed) {
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-1", "旧第一页")],
+              next_cursor: "old-cursor",
+            },
+            meta: {},
+          });
+        }
+        if (cursor === null) {
+          return new Promise<Response>((resolve) => {
+            resolveRefresh = resolve;
+          });
+        }
+        return HttpResponse.json({
+          data: {
+            items: [makeItem("t-2", "新游标第二页")],
+            next_cursor: null,
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    render(
+      <SessionContext.Provider value={profile}>
+        <AgentTicketsList />
+      </SessionContext.Provider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    refreshed = true;
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "t-1",
+        ticket_no: "T-0080",
+        display_status: "building",
+        updated_at: "2026-12-30T10:05:00.000Z",
+      });
+      await vi.advanceTimersByTimeAsync(550);
+    });
+    expect(resolveRefresh).toBeTypeOf("function");
+
+    await act(async () => {
+      screen.getByTestId("ticket-load-more").click();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(requestedCursors).not.toContain("old-cursor");
+
+    await act(async () => {
+      resolveRefresh(
+        HttpResponse.json({
+          data: {
+            items: [makeItem("t-1-new", "新第一页")],
+            next_cursor: "new-cursor",
+          },
+          meta: {},
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    expect(requestedCursors).toContain("new-cursor");
+    expect(screen.getByText("新第一页")).toBeVisible();
+    expect(screen.getByText("新游标第二页")).toBeVisible();
+  });
+
+  it("3. 进行中的加载更多不会被静默刷新丢弃，且刷新在加载更多完成后才发起", async () => {
     vi.useFakeTimers();
     let resolveLoadMore!: (res: Response) => void;
     let page1Calls = 0;
+    const events: string[] = [];
 
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary())),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const cursor = new URL(request.url).searchParams.get("cursor");
         if (cursor === "c-2") {
+          events.push("load-more-start");
           return new Promise<Response>((resolve) => {
             resolveLoadMore = resolve;
           });
         }
+        if (cursor === "r-2") {
+          events.push("refresh-page2");
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-2", "晚到的第二页", { updated_at: "2026-12-30T08:00:00.000Z" })],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
         page1Calls += 1;
+        events.push(`page1-${page1Calls}`);
+        if (page1Calls === 1) {
+          return HttpResponse.json({
+            data: {
+              items: [makeItem("t-1", "第一页-1", { updated_at: "2026-12-30T10:00:00.000Z" })],
+              next_cursor: "c-2",
+            },
+            meta: {},
+          });
+        }
         return HttpResponse.json({
           data: {
-            items: [
-              makeItem("t-1", `第一页-${page1Calls}`, { updated_at: "2026-12-30T10:00:00.000Z" }),
-            ],
-            next_cursor: "c-2",
+            items: [makeItem("t-1", "第一页-2", { updated_at: "2026-12-30T10:05:00.000Z" })],
+            next_cursor: "r-2",
           },
           meta: {},
         });
@@ -429,6 +814,7 @@ describe("T10 返工回归测试", () => {
       });
       await vi.advanceTimersByTimeAsync(600);
     });
+    expect(page1Calls).toBe(1);
 
     await act(async () => {
       resolveLoadMore(
@@ -443,6 +829,8 @@ describe("T10 返工回归测试", () => {
       await vi.advanceTimersByTimeAsync(50);
     });
 
+    expect(page1Calls).toBe(2);
+    expect(screen.getByText("第一页-2")).toBeVisible();
     expect(screen.getByText("晚到的第二页")).toBeVisible();
   });
 

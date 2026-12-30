@@ -112,7 +112,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
 
   ticketIdRef.current = ticketId;
 
-  const loadDetail = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadDetail = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
     const targetTicketId = ticketId;
     if (!opts?.silent) {
       loadAbortRef.current?.abort();
@@ -128,20 +128,42 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
         { method: "GET", signal: controller.signal },
       );
-      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
+        return false;
+      }
       setDetail(normalizeTicketDetail(response.data));
       setError("");
+      return true;
     } catch (err) {
-      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
+      if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
+        return false;
+      }
       if (!opts?.silent) {
         setError(getTicketErrorMessage(err, "工单详情加载失败"));
       }
+      return false;
     } finally {
       if (mountedRef.current && !opts?.silent && !controller.signal.aborted && ticketIdRef.current === targetTicketId) {
         setLoading(false);
       }
     }
   }, [ticketId]);
+
+  async function handleIdempotencyConflict(
+    action: string,
+    payload: unknown,
+    setErrorFn: (message: string) => void,
+    targetTicketId: string,
+  ) {
+    const refreshed = await loadDetail({ silent: true });
+    if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+    if (refreshed) {
+      requestIdTrackerRef.current.rotate(action, payload);
+      setErrorFn("上一次提交可能已经生效，请核对下方记录后再决定是否重发");
+    } else {
+      setErrorFn("上一次提交可能已经生效，刷新工单失败，请稍后重试");
+    }
+  }
 
   const scheduleSilentRefresh = useCallback(() => {
     if (typeof document !== "undefined" && document.hidden) {
@@ -268,9 +290,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
-        requestIdTrackerRef.current.rotate("append", payload);
+        await handleIdempotencyConflict("append", payload, setAppendError, targetTicketId);
+      } else {
+        setAppendError(getTicketErrorMessage(err, "补充说明提交失败，请重试"));
       }
-      setAppendError(getTicketErrorMessage(err, "补充说明提交失败，请重试"));
     } finally {
       appendLockRef.current = false;
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
@@ -307,9 +330,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
-        requestIdTrackerRef.current.rotate("accept", payload);
+        await handleIdempotencyConflict("accept", payload, setAcceptError, targetTicketId);
+      } else {
+        setAcceptError(getTicketErrorMessage(err, "验收提交失败，请重试"));
       }
-      setAcceptError(getTicketErrorMessage(err, "验收提交失败，请重试"));
     } finally {
       acceptLockRef.current = false;
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {
@@ -343,9 +367,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
-        requestIdTrackerRef.current.rotate(action, payload);
+        await handleIdempotencyConflict(action, payload, setActionError, targetTicketId);
+      } else {
+        setActionError(getTicketErrorMessage(err, "操作提交失败，请重试"));
       }
-      setActionError(getTicketErrorMessage(err, "操作提交失败，请重试"));
       setConfirmKind(null);
     } finally {
       actionLockRef.current = false;
@@ -417,9 +442,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
-        requestIdTrackerRef.current.rotate("revert_preview", payload);
+        await handleIdempotencyConflict("revert_preview", payload, setActionError, targetTicketId);
+      } else {
+        setActionError(getTicketErrorMessage(err, "获取撤销预览失败，请重试"));
       }
-      setActionError(getTicketErrorMessage(err, "获取撤销预览失败，请重试"));
     } finally {
       actionLockRef.current = false;
       if (mountedRef.current && !controller.signal.aborted && ticketIdRef.current === targetTicketId) {
@@ -461,9 +487,10 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     } catch (err) {
       if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
       if (isIdempotencyConflict(err)) {
-        requestIdTrackerRef.current.rotate("revert_confirm", payload);
+        await handleIdempotencyConflict("revert_confirm", payload, setRevertError, targetTicketId);
+      } else {
+        setRevertError(getTicketErrorMessage(err, "确认撤销失败，请重试"));
       }
-      setRevertError(getTicketErrorMessage(err, "确认撤销失败，请重试"));
     } finally {
       actionLockRef.current = false;
       if (mountedRef.current && ticketIdRef.current === targetTicketId) {

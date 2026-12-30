@@ -324,7 +324,7 @@ export const TICKET_ERROR_MESSAGES: Record<string, string> = {
   PREVIEW_STALE: "主干内容已更新，请重新预览后再确认撤销",
   PREVIEW_INVALID: "撤销预览无效，请重新预览",
   PREVIEW_REQUIRED: "请先生成撤销预览后再确认撤销",
-  IDEMPOTENCY_CONFLICT: "提交内容与上一次请求不一致，已刷新请求编号，请再点一次",
+  IDEMPOTENCY_CONFLICT: "上一次提交可能已经生效，请核对下方记录后再决定是否重发",
   INVALID_STATE: "当前工单状态不允许此操作，请刷新后查看最新状态",
   AGENT_TICKETS_DISABLED: "工单功能当前已关闭，暂时无法提交新操作",
   AGENT_TICKETS_FORBIDDEN: "当前账号没有可用角色，无法访问工单",

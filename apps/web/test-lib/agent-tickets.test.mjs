@@ -101,7 +101,10 @@ describe("agent-tickets 纯函数", () => {
     );
     assert.equal(isIdempotencyConflict({ code: "IDEMPOTENCY_CONFLICT" }), true);
     assert.equal(isIdempotencyConflict({ code: "OTHER" }), false);
-    assert.match(getTicketErrorMessage({ code: "IDEMPOTENCY_CONFLICT" }), /再点一次/);
+    assert.match(
+      getTicketErrorMessage({ code: "IDEMPOTENCY_CONFLICT" }),
+      /上一次提交可能已经生效，请核对下方记录后再决定是否重发/,
+    );
   });
 
   it("RequestIdTracker 按操作类型与全部提交内容绑定幂等键", () => {

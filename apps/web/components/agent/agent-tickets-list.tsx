@@ -30,62 +30,18 @@ import { TicketStatusBadge } from "./ticket-status-badge";
 import styles from "./agent-tickets.module.css";
 
 const PAGE_LIMIT = 20;
+const REFRESH_MAX_LIMIT = 50;
 const SSE_COALESCE_MS = 500;
 
-function compareByUpdatedDesc(a: TicketListItem, b: TicketListItem): number {
-  const ta = Date.parse(a.updated_at);
-  const tb = Date.parse(b.updated_at);
-  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
-    return tb - ta;
+function dedupeById(rows: TicketListItem[]): TicketListItem[] {
+  const seen = new Set<string>();
+  const result: TicketListItem[] = [];
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    result.push(row);
   }
-  return b.updated_at.localeCompare(a.updated_at);
-}
-
-function mergePageItems(
-  prev: TicketListItem[],
-  incoming: TicketListItem[],
-  options: {
-    mode: "replace" | "append" | "refresh_first_page";
-    prevPage1Ids?: Set<string>;
-    nextCursor?: string | null;
-    statusFilter?: string;
-    moduleFilter?: string;
-  },
-): TicketListItem[] {
-  if (options.mode === "replace") {
-    return incoming;
-  }
-
-  const byId = new Map<string, TicketListItem>();
-  if (options.mode === "refresh_first_page") {
-    const incomingIds = new Set(incoming.map((item) => item.id));
-    if (options.nextCursor !== null) {
-      for (const row of prev) {
-        if (incomingIds.has(row.id)) continue;
-        if (options.prevPage1Ids && options.prevPage1Ids.has(row.id)) continue;
-        if (options.statusFilter && row.display_status !== options.statusFilter) continue;
-        if (options.moduleFilter && row.module !== options.moduleFilter) continue;
-        byId.set(row.id, row);
-      }
-    }
-    for (const row of incoming) {
-      byId.set(row.id, row);
-    }
-    return Array.from(byId.values()).sort(compareByUpdatedDesc);
-  }
-
-  for (const row of prev) {
-    byId.set(row.id, row);
-  }
-  for (const row of incoming) {
-    const existing = byId.get(row.id);
-    if (!existing) {
-      byId.set(row.id, row);
-    } else if (compareByUpdatedDesc(row, existing) < 0) {
-      byId.set(row.id, row);
-    }
-  }
-  return Array.from(byId.values()).sort(compareByUpdatedDesc);
+  return result;
 }
 
 export function AgentTicketsList() {
@@ -104,8 +60,12 @@ export function AgentTicketsList() {
   const [reconnecting, setReconnecting] = useState(false);
   const mountedRef = useRef(true);
   const filterEpochRef = useRef(0);
-  const page1IdsRef = useRef<Set<string>>(new Set());
-  const hasLoadedMoreRef = useRef(false);
+  const itemsRef = useRef<TicketListItem[]>([]);
+  const nextCursorRef = useRef<string | null>(null);
+  const refreshInFlightRef = useRef(false);
+  const loadMoreInFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const pendingLoadMoreRef = useRef(false);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -120,19 +80,15 @@ export function AgentTicketsList() {
     }
   }, []);
 
-  const loadList = useCallback(async (opts?: { silent?: boolean; cursor?: string | null; append?: boolean }) => {
-    const isAppend = Boolean(opts?.append);
-    const isSilentRefresh = Boolean(opts?.silent) && !isAppend;
-    const epoch = isAppend || isSilentRefresh ? filterEpochRef.current : ++filterEpochRef.current;
-
-    if (isAppend) {
-      setLoadingMore(true);
-    } else if (!isSilentRefresh) {
-      hasLoadedMoreRef.current = false;
-      page1IdsRef.current = new Set();
-      setLoading(true);
-      setError("");
-    }
+  const loadInitial = useCallback(async () => {
+    const epoch = ++filterEpochRef.current;
+    pendingRefreshRef.current = false;
+    pendingLoadMoreRef.current = false;
+    refreshInFlightRef.current = false;
+    loadMoreInFlightRef.current = false;
+    setLoading(true);
+    setLoadingMore(false);
+    setError("");
 
     try {
       const qs = buildTicketsListQuery({
@@ -140,53 +96,150 @@ export function AgentTicketsList() {
         status: statusFilter || undefined,
         module: moduleFilter || undefined,
         q: searchQuery || undefined,
-        cursor: opts?.cursor ?? null,
+        cursor: null,
         limit: PAGE_LIMIT,
       });
       const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
       if (!mountedRef.current || epoch !== filterEpochRef.current) return;
       const normalized = normalizeTicketListResponse(response.data);
-
-      if (isAppend) {
-        hasLoadedMoreRef.current = true;
-        setItems((prev) => mergePageItems(prev, normalized.items, { mode: "append" }));
-        setNextCursor(normalized.next_cursor);
-      } else if (isSilentRefresh) {
-        const prevPage1Ids = page1IdsRef.current;
-        page1IdsRef.current = new Set(normalized.items.map((row) => row.id));
-        setItems((prev) =>
-          mergePageItems(prev, normalized.items, {
-            mode: "refresh_first_page",
-            prevPage1Ids,
-            nextCursor: normalized.next_cursor,
-            statusFilter: statusFilter || undefined,
-            moduleFilter: moduleFilter || undefined,
-          }),
-        );
-        if (!hasLoadedMoreRef.current || normalized.next_cursor === null) {
-          setNextCursor(normalized.next_cursor);
-        }
-      } else {
-        page1IdsRef.current = new Set(normalized.items.map((row) => row.id));
-        setItems(normalized.items);
-        setNextCursor(normalized.next_cursor);
-      }
+      const deduped = dedupeById(normalized.items);
+      itemsRef.current = deduped;
+      nextCursorRef.current = normalized.next_cursor;
+      setItems(deduped);
+      setNextCursor(normalized.next_cursor);
       setError("");
     } catch (err) {
       if (!mountedRef.current || epoch !== filterEpochRef.current) return;
-      if (!isSilentRefresh) {
-        setError(getTicketErrorMessage(err, "工单列表加载失败"));
-      }
+      setError(getTicketErrorMessage(err, "工单列表加载失败"));
     } finally {
-      if (mountedRef.current) {
-        if (isAppend) {
+      if (mountedRef.current && epoch === filterEpochRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [scope, statusFilter, moduleFilter, searchQuery]);
+
+  const runSilentRefreshRef = useRef<() => Promise<void>>(async () => {});
+
+  const runLoadMore = useCallback(async () => {
+    if (loadMoreInFlightRef.current) return;
+    if (refreshInFlightRef.current) {
+      pendingLoadMoreRef.current = true;
+      setLoadingMore(true);
+      return;
+    }
+    const cursor = nextCursorRef.current;
+    if (!cursor) {
+      setLoadingMore(false);
+      return;
+    }
+    const epoch = filterEpochRef.current;
+    loadMoreInFlightRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const qs = buildTicketsListQuery({
+        scope,
+        status: statusFilter || undefined,
+        module: moduleFilter || undefined,
+        q: searchQuery || undefined,
+        cursor,
+        limit: PAGE_LIMIT,
+      });
+      const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
+      if (!mountedRef.current || epoch !== filterEpochRef.current) return;
+      const normalized = normalizeTicketListResponse(response.data);
+      const merged = dedupeById([...itemsRef.current, ...normalized.items]);
+      itemsRef.current = merged;
+      nextCursorRef.current = normalized.next_cursor;
+      setItems(merged);
+      setNextCursor(normalized.next_cursor);
+      setError("");
+    } catch (err) {
+      if (!mountedRef.current || epoch !== filterEpochRef.current) return;
+      setError(getTicketErrorMessage(err, "工单列表加载失败"));
+    } finally {
+      if (epoch === filterEpochRef.current) {
+        loadMoreInFlightRef.current = false;
+        if (mountedRef.current) {
           setLoadingMore(false);
-        } else if (!isSilentRefresh && epoch === filterEpochRef.current) {
-          setLoading(false);
+          if (pendingRefreshRef.current) {
+            pendingRefreshRef.current = false;
+            void runSilentRefreshRef.current();
+          }
         }
       }
     }
   }, [scope, statusFilter, moduleFilter, searchQuery]);
+
+  const runSilentRefresh = useCallback(async () => {
+    if (loadMoreInFlightRef.current || refreshInFlightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    const epoch = filterEpochRef.current;
+    refreshInFlightRef.current = true;
+    const targetCount = itemsRef.current.length;
+    const collected: TicketListItem[] = [];
+    const seenIds = new Set<string>();
+    const visitedCursors = new Set<string>();
+    let cursor: string | null = null;
+    let finalCursor: string | null = null;
+
+    try {
+      while (true) {
+        const remaining = targetCount - collected.length;
+        const limit = Math.min(REFRESH_MAX_LIMIT, Math.max(PAGE_LIMIT, remaining));
+        const qs = buildTicketsListQuery({
+          scope,
+          status: statusFilter || undefined,
+          module: moduleFilter || undefined,
+          q: searchQuery || undefined,
+          cursor,
+          limit,
+        });
+        const response = await apiGet<TicketListResponse>(`/business-query/tickets?${qs}`);
+        if (!mountedRef.current || epoch !== filterEpochRef.current) return;
+        const normalized = normalizeTicketListResponse(response.data);
+        for (const row of normalized.items) {
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+          collected.push(row);
+        }
+        finalCursor = normalized.next_cursor;
+        if (!finalCursor || collected.length >= targetCount || visitedCursors.has(finalCursor)) {
+          break;
+        }
+        visitedCursors.add(finalCursor);
+        cursor = finalCursor;
+      }
+      itemsRef.current = collected;
+      nextCursorRef.current = finalCursor;
+      setItems(collected);
+      setNextCursor(finalCursor);
+      setError("");
+    } catch {
+      return;
+    } finally {
+      if (epoch === filterEpochRef.current) {
+        refreshInFlightRef.current = false;
+        if (mountedRef.current) {
+          if (pendingLoadMoreRef.current) {
+            pendingLoadMoreRef.current = false;
+            if (nextCursorRef.current) {
+              void runLoadMore();
+            } else {
+              setLoadingMore(false);
+            }
+          } else if (pendingRefreshRef.current) {
+            pendingRefreshRef.current = false;
+            void runSilentRefreshRef.current();
+          }
+        }
+      }
+    }
+  }, [scope, statusFilter, moduleFilter, searchQuery, runLoadMore]);
+
+  runSilentRefreshRef.current = runSilentRefresh;
 
   const scheduleSilentRefresh = useCallback(() => {
     if (typeof document !== "undefined" && document.hidden) {
@@ -197,10 +250,10 @@ export function AgentTicketsList() {
       refreshTimerRef.current = null;
       if (!mountedRef.current) return;
       if (typeof document !== "undefined" && document.hidden) return;
-      void loadList({ silent: true });
+      void runSilentRefresh();
       void loadSummary();
     }, SSE_COALESCE_MS);
-  }, [loadList, loadSummary]);
+  }, [runSilentRefresh, loadSummary]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -218,8 +271,8 @@ export function AgentTicketsList() {
   }, [loadSummary]);
 
   useEffect(() => {
-    void loadList();
-  }, [loadList]);
+    void loadInitial();
+  }, [loadInitial]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -248,14 +301,14 @@ export function AgentTicketsList() {
         clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
       }
-      void loadList({ silent: true });
+      void runSilentRefresh();
       void loadSummary();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [loadList, loadSummary]);
+  }, [runSilentRefresh, loadSummary]);
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault();
@@ -392,7 +445,7 @@ export function AgentTicketsList() {
       </div>
 
       {loading && <LoadingState label="正在加载工单" />}
-      {!loading && error && <ErrorState message={error} onRetry={() => void loadList()} />}
+      {!loading && error && <ErrorState message={error} onRetry={() => void loadInitial()} />}
       {!loading && !error && items.length === 0 && (
         <EmptyState title="暂无工单" description="当前筛选条件下没有工单记录" />
       )}
@@ -444,7 +497,7 @@ export function AgentTicketsList() {
               <Button
                 variant="secondary"
                 disabled={loadingMore}
-                onClick={() => void loadList({ cursor: nextCursor, append: true })}
+                onClick={() => void runLoadMore()}
                 data-testid="ticket-load-more"
               >
                 {loadingMore ? "加载中..." : "加载更多"}
