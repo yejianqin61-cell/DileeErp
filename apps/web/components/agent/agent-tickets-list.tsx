@@ -29,11 +29,14 @@ import {
   type TicketScope,
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { apiGet } from "../../lib/api-client";
 import { formatBeijing } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
 import { canVisitPath } from "../../lib/surface-permission";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
+import { cn } from "../../lib/utils";
 import { EmptyState, ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
@@ -61,6 +64,7 @@ function dedupeById(rows: TicketListItem[]): TicketListItem[] {
 
 export function AgentTicketsList() {
   const session = useContext(SessionContext);
+  const { theme } = useContext(AgentSettingsContext);
   const ticketSummaryCtx = useTicketSummary();
   const summary = ticketSummaryCtx?.summary ?? null;
   const canVisitAgent = session ? canVisitPath(session.surface_sections, "/agent") : false;
@@ -845,7 +849,10 @@ export function AgentTicketsList() {
                 >
                   <SelectValue placeholder="状态" />
                 </SelectTrigger>
-                <SelectContent className={styles.selectContent}>
+                <SelectContent
+                  className={cn(themeStyles.root, styles.selectContent)}
+                  data-agent-theme={theme}
+                >
                   <SelectItem value={FILTER_ALL}>全部状态</SelectItem>
                   {STATUS_FILTER_OPTIONS.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
@@ -866,7 +873,10 @@ export function AgentTicketsList() {
                 >
                   <SelectValue placeholder="模块" />
                 </SelectTrigger>
-                <SelectContent className={styles.selectContent}>
+                <SelectContent
+                  className={cn(themeStyles.root, styles.selectContent)}
+                  data-agent-theme={theme}
+                >
                   <SelectItem value={FILTER_ALL}>全部模块</SelectItem>
                   {MODULE_FILTER_OPTIONS.map((option) => (
                     <SelectItem key={option.value} value={option.value}>

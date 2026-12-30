@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Paperclip } from "lucide-react";
 import {
   formatModuleLabel,
@@ -36,58 +37,89 @@ function readSidebarNoticeText(data: Record<string, unknown> | null): string {
   return typeof data.text === "string" ? data.text : "";
 }
 
+const AUTO_COMPLETE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const NEEDS_INFO_MATCH_WINDOW_MS = 5 * 60 * 1000;
+const ORDINARY_NOTICE_RE =
+  /已收到.{0,6}(?:补充|回复)|正在排队|已重连|已恢复|已上线|重新上线|开始处理|正在处理|自动完成|已取消|已撤销|执行服务离线|执行服务恢复/;
+
 function findLatestUnansweredQuestion(
   messages: TicketDetail["messages"],
   notices: TicketDetail["notices"],
+  snapshotUpdatedAt: string | null | undefined,
 ): string | null {
-  type Event = {
-    role: "question" | "answer";
-    text: string;
-    time: number | null;
-    order: number;
-  };
-  const events: Event[] = [];
-  let seq = 0;
+  let lastAppendTime: number | null = null;
+  let lastAppendOrder = -1;
+  const questionMessages: Array<{ text: string; time: number | null; order: number }> = [];
 
-  for (const msg of messages) {
-    if (msg.kind === "question" && msg.body.trim().length > 0) {
-      events.push({
-        role: "question",
-        text: msg.body,
-        time: parseSidebarTime(msg.created_at),
-        order: seq++,
-      });
-    } else if (msg.kind === "append" && msg.body.trim().length > 0) {
-      events.push({
-        role: "answer",
-        text: msg.body,
-        time: parseSidebarTime(msg.created_at),
-        order: seq++,
-      });
-    }
-  }
-  for (const notice of notices) {
-    const text = readSidebarNoticeText(notice.data);
-    if (text.trim().length > 0) {
-      events.push({
-        role: "question",
-        text,
-        time: parseSidebarTime(notice.at),
-        order: seq++,
-      });
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    const body = msg.body.trim();
+    if (!body) continue;
+    const t = parseSidebarTime(msg.created_at);
+    if (msg.kind === "append") {
+      if (
+        lastAppendOrder === -1 ||
+        (t !== null && (lastAppendTime === null || t >= lastAppendTime)) ||
+        (t === null && lastAppendTime === null)
+      ) {
+        lastAppendTime = t;
+        lastAppendOrder = i;
+      }
+    } else if (msg.kind === "question") {
+      questionMessages.push({ text: msg.body, time: t, order: i });
     }
   }
 
-  if (events.length === 0) return null;
-  events.sort((a, b) => {
-    if (a.time !== null && b.time !== null && a.time !== b.time) return a.time - b.time;
-    if (a.time === null && b.time !== null) return -1;
-    if (a.time !== null && b.time === null) return 1;
-    return a.order - b.order;
+  const unansweredQuestions = questionMessages.filter((q) => {
+    if (lastAppendOrder === -1) return true;
+    if (q.time !== null && lastAppendTime !== null) return q.time > lastAppendTime;
+    return q.order > lastAppendOrder;
   });
 
-  const last = events[events.length - 1];
-  return last.role === "question" ? last.text : null;
+  if (unansweredQuestions.length > 0) {
+    unansweredQuestions.sort((a, b) => {
+      if (a.time !== null && b.time !== null && a.time !== b.time) return a.time - b.time;
+      if (a.time === null && b.time !== null) return -1;
+      if (a.time !== null && b.time === null) return 1;
+      return a.order - b.order;
+    });
+    return unansweredQuestions[unansweredQuestions.length - 1].text;
+  }
+
+  const candidateNotices = notices
+    .map((notice, index) => ({
+      text: readSidebarNoticeText(notice.data),
+      time: parseSidebarTime(notice.at),
+      order: index,
+      seq: notice.seq,
+    }))
+    .filter((n) => {
+      const trimmed = n.text.trim();
+      if (!trimmed) return false;
+      if (ORDINARY_NOTICE_RE.test(trimmed)) return false;
+      if (lastAppendOrder !== -1) {
+        if (n.time === null || lastAppendTime === null) return false;
+        if (n.time <= lastAppendTime) return false;
+      }
+      return true;
+    });
+
+  if (candidateNotices.length === 0) return null;
+
+  const updatedAtMs = parseSidebarTime(snapshotUpdatedAt);
+  if (updatedAtMs !== null) {
+    const matched = candidateNotices
+      .filter((n) => n.time !== null && Math.abs(n.time - updatedAtMs) <= NEEDS_INFO_MATCH_WINDOW_MS)
+      .sort((a, b) => {
+        const diffA = Math.abs((a.time as number) - updatedAtMs);
+        const diffB = Math.abs((b.time as number) - updatedAtMs);
+        if (diffA !== diffB) return diffA - diffB;
+        return b.seq - a.seq;
+      });
+    return matched.length > 0 ? matched[0].text : null;
+  }
+
+  return candidateNotices.length === 1 ? candidateNotices[0].text : null;
 }
 
 function getStatusHeadline(displayStatus: string, revertedByTicketNo: string | null | undefined): string {
@@ -171,6 +203,26 @@ export function TicketDetailSidebar({
   onConfirmKind,
   onStartRevertPreview,
 }: TicketDetailSidebarProps) {
+  const sideScrollRef = useRef<HTMLDivElement | null>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
+
+  const updateScrollHint = useCallback(() => {
+    const el = sideScrollRef.current;
+    if (!el) {
+      setHasMoreBelow(false);
+      return;
+    }
+    setHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 6);
+  }, []);
+
+  useEffect(() => {
+    updateScrollHint();
+    window.addEventListener("resize", updateScrollHint);
+    return () => {
+      window.removeEventListener("resize", updateScrollHint);
+    };
+  }, [updateScrollHint, detail, actions, appendUploads.length, appendError, acceptError, actionError]);
+
   const snapshot = detail.exec_snapshot;
   const primaryKind: "accept" | "append" | "redeploy" | "info" = actions.includes("accept")
     ? "accept"
@@ -191,14 +243,20 @@ export function TicketDetailSidebar({
     actions.includes("revert_preview") ||
     actions.includes("kill") ||
     actions.includes("cancel");
+  const liveAtMs = parseSidebarTime(detail.live_at);
   const showAutoCompleteHint =
     detail.display_status === "awaiting_acceptance" &&
     !detail.reverted_by_ticket_no &&
     actions.includes("accept") &&
-    !feedbackPending;
+    !feedbackPending &&
+    liveAtMs !== null;
+  const autoCompleteHintText =
+    liveAtMs !== null && Date.now() - liveAtMs >= AUTO_COMPLETE_AFTER_MS
+      ? "超过 7 天没有回复，即将自动完成。"
+      : "7 天内没有回复，会自动完成。";
   const unansweredQuestion =
     detail.display_status === "needs_info" && !detail.redacted
-      ? findLatestUnansweredQuestion(detail.messages, detail.notices)
+      ? findLatestUnansweredQuestion(detail.messages, detail.notices, snapshot?.updated_at)
       : null;
   const showRetryRedeployHints =
     actions.includes("retry") && actions.includes("redeploy");
@@ -229,6 +287,7 @@ export function TicketDetailSidebar({
           onChange={onAppendUploadsChange}
           disabled={appendSubmitting}
           inputTestId="ticket-append-attachment-input"
+          compact
         />
       </div>
       {appendError && (
@@ -251,6 +310,11 @@ export function TicketDetailSidebar({
 
   return (
     <aside className={styles.sideCol} aria-label="状态与操作">
+      <div
+        ref={sideScrollRef}
+        className={styles.sideColScroll}
+        onScroll={updateScrollHint}
+      >
       <div data-testid="ticket-actions" aria-label="工单操作">
         <div className={styles.actionBox} data-testid="ticket-primary-action">
           <div>
@@ -265,7 +329,7 @@ export function TicketDetailSidebar({
             </div>
           )}
           {showAutoCompleteHint && (
-            <p className={styles.actionBoxDesc}>7 天内没有回复，会自动完成。</p>
+            <p className={styles.actionBoxDesc}>{autoCompleteHintText}</p>
           )}
           {primaryKind !== "accept" && !unansweredQuestion && (
             <p className={styles.actionBoxDesc}>{nextStepText}</p>
@@ -495,6 +559,8 @@ export function TicketDetailSidebar({
           <p className={styles.techVal}>{snapshot?.base_sha ?? "—"}</p>
         </div>
       </details>
+      </div>
+      {hasMoreBelow && <div className={styles.sideColFade} aria-hidden="true" />}
     </aside>
   );
 }

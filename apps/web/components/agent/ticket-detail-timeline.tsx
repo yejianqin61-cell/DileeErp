@@ -170,7 +170,7 @@ export function TicketDetailTimeline({
 
       {originalText.trim().length > 0 && (
         <section className={styles.section}>
-          <h2 className={styles.sectionTitle}>你的原话</h2>
+          <h2 className={styles.sectionTitle}>{isOwnTicket ? "你的原话" : "需求原话"}</h2>
           <p className={styles.say}>{originalText}</p>
         </section>
       )}
@@ -200,13 +200,75 @@ export function TicketDetailTimeline({
             <ul className={styles.timeline}>
               {timelineEntries.map((entry) => {
                 if (entry.kind === "message") {
+                  if (entry.message.kind === "question") {
+                    const { headline, rest } = splitFirstLine(entry.message.body);
+                    return (
+                      <li key={entry.key} className={styles.timelineItem}>
+                        <div className={styles.timelineBody}>
+                          <span className={styles.timelineHeadline}>
+                            <span className={styles.srOnly}>系统提问：</span>
+                            {headline}
+                          </span>
+                          {rest && <p className={styles.timelineText}>{rest}</p>}
+                          {entry.message.attachments.length > 0 && (
+                            <ul className={styles.attachmentList}>
+                              {entry.message.attachments.map((att) => (
+                                <li key={att.id}>
+                                  <a
+                                    href={`/api/v1/business-query/tickets/${encodeURIComponent(detail.id)}/attachments/${encodeURIComponent(att.id)}`}
+                                    className={styles.attachmentLink}
+                                  >
+                                    <Paperclip size={13} aria-hidden="true" />
+                                    <span>{att.file_name}</span>
+                                  </a>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                        {entry.message.created_at && (
+                          <time
+                            className={styles.timelineTime}
+                            dateTime={entry.message.created_at}
+                            title={formatBeijing(entry.message.created_at)}
+                          >
+                            {formatTicketRelativeTime(entry.message.created_at)}
+                          </time>
+                        )}
+                      </li>
+                    );
+                  }
                   const author = formatMessageAuthor(
                     detail.source,
                     entry.message.author_id,
                     entry.message.author_name,
                     currentUserId,
                   );
-                  const kindLabel = MESSAGE_KIND_LABELS[entry.message.kind] ?? "消息";
+                  const knownKindLabel = MESSAGE_KIND_LABELS[entry.message.kind];
+                  if (!knownKindLabel && !entry.message.author_id) {
+                    const { headline, rest } = splitFirstLine(entry.message.body);
+                    return (
+                      <li key={entry.key} className={styles.timelineItem}>
+                        <div className={styles.timelineBody}>
+                          <span className={styles.timelineHeadline}>
+                            <span className={styles.srOnly}>系统提示：</span>
+                            {headline}
+                          </span>
+                          {rest && <p className={styles.timelineText}>{rest}</p>}
+                        </div>
+                        {entry.message.created_at && (
+                          <time
+                            className={styles.timelineTime}
+                            dateTime={entry.message.created_at}
+                            title={formatBeijing(entry.message.created_at)}
+                          >
+                            {formatTicketRelativeTime(entry.message.created_at)}
+                          </time>
+                        )}
+                      </li>
+                    );
+                  }
+                  const kindLabel = knownKindLabel ?? "消息";
                   return (
                     <li key={entry.key} className={styles.timelineItem}>
                       <div className={styles.timelineBody}>

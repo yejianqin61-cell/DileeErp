@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import {
@@ -78,6 +78,20 @@ export function TicketEditDialog({
   onSave,
 }: TicketEditDialogProps) {
   const { theme } = useContext(AgentSettingsContext);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const conflictRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!editError && !editLatest) return;
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    if (conflictRef.current && typeof conflictRef.current.scrollIntoView === "function") {
+      conflictRef.current.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, editError, editLatest, editNeedsReload]);
+
   return (
     <Dialog
       open={open}
@@ -95,7 +109,51 @@ export function TicketEditDialog({
           <DialogDescription>只保存有改动的字段。</DialogDescription>
         </DialogHeader>
         {editInitial && (
-          <div className={styles.editDialogBody} data-testid="ticket-edit-body">
+          <div ref={bodyRef} className={styles.editDialogBody} data-testid="ticket-edit-body">
+            {(editError || editLatest) && (
+              <div ref={conflictRef} className={styles.editAlertStack}>
+                {editError && (
+                  <div
+                    className={`${styles.banner} ${styles.bannerDanger} ${styles.editErrorBanner}`}
+                  >
+                    <p
+                      className={styles.editErrorText}
+                      role="alert"
+                      aria-live="assertive"
+                      data-testid="ticket-edit-error"
+                    >
+                      {editError}
+                    </p>
+                    {editNeedsReload && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={editReloading}
+                        onClick={onReload}
+                        data-testid="ticket-edit-reload"
+                      >
+                        {editReloading ? "获取中..." : "重新获取"}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {editLatest && (
+                  <div
+                    className={`${styles.banner} ${styles.bannerWarning} ${styles.editConflictBanner}`}
+                    data-testid="ticket-edit-conflict"
+                  >
+                    <div className={styles.editConflictBox}>
+                      <strong>最新内容：</strong>
+                      {!editInitial.redacted && <p>标题：{editLatest.title}</p>}
+                      <p>模块：{formatModuleLabel(editLatest.module)}</p>
+                      {!editInitial.redacted && <p>整理稿：{editLatest.brief ?? "—"}</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {!editInitial.redacted && (
               <div className={styles.editField}>
                 <label htmlFor="ticket-edit-title" className={styles.editLabel}>
@@ -188,37 +246,6 @@ export function TicketEditDialog({
                   </p>
                 </div>
               </>
-            )}
-
-            {editLatest && (
-              <div className={`${styles.banner} ${styles.bannerWarning}`} data-testid="ticket-edit-conflict">
-                <div className={styles.editConflictBox}>
-                  <strong>最新内容：</strong>
-                  {!editInitial.redacted && <p>标题：{editLatest.title}</p>}
-                  <p>模块：{formatModuleLabel(editLatest.module)}</p>
-                  {!editInitial.redacted && <p>整理稿：{editLatest.brief ?? "—"}</p>}
-                </div>
-              </div>
-            )}
-
-            {editError && (
-              <div className={styles.buttonRow}>
-                <p className={styles.errorText} role="alert" data-testid="ticket-edit-error">
-                  {editError}
-                </p>
-                {editNeedsReload && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={editReloading}
-                    onClick={onReload}
-                    data-testid="ticket-edit-reload"
-                  >
-                    {editReloading ? "获取中..." : "重新获取"}
-                  </Button>
-                )}
-              </div>
             )}
           </div>
         )}

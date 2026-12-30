@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle, Paperclip, RotateCcw, X } from "lucide-react";
 import {
   MAX_TICKET_ATTACHMENTS,
@@ -50,12 +50,15 @@ export function TicketAttachmentsUploader({
   onChange,
   disabled = false,
   inputTestId = "ticket-attachment-input",
+  compact = false,
 }: {
   items: TicketUploadItem[];
   onChange: (updater: (prev: TicketUploadItem[]) => TicketUploadItem[]) => void;
   disabled?: boolean;
   inputTestId?: string;
+  compact?: boolean;
 }) {
+  const hintId = useId();
   const [validationError, setValidationError] = useState("");
   const seqRef = useRef(0);
   const controllersRef = useRef(new Map<string, AbortController>());
@@ -164,11 +167,13 @@ export function TicketAttachmentsUploader({
     onChange((prev) => prev.filter((item) => item.localId !== localId));
   }
 
+  const fullHint = `PDF、JPG、PNG、Excel，最多 ${MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB。${TICKET_ATTACHMENT_HINT}`;
   return (
     <div className={styles.uploader}>
       <div className={listStyles.attachRow}>
         <label
           className={`${listStyles.attachButton} ${disabled ? listStyles.attachButtonDisabled : ""}`}
+          title={compact ? fullHint : undefined}
         >
           <Paperclip size={15} aria-hidden="true" />
           <span>添加附件</span>
@@ -179,6 +184,7 @@ export function TicketAttachmentsUploader({
             accept={TICKET_ATTACHMENT_ACCEPT}
             disabled={disabled}
             aria-label="上传附件"
+            aria-describedby={compact ? hintId : undefined}
             data-testid={inputTestId}
             onChange={(event) => {
               handleSelectFiles(event.target.files);
@@ -186,11 +192,17 @@ export function TicketAttachmentsUploader({
             }}
           />
         </label>
-        <span className={styles.mutedText}>
-          PDF、JPG、PNG、Excel，最多 {MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB
-        </span>
+        {compact ? (
+          <span id={hintId} className={listStyles.srOnlyInput}>
+            {fullHint}
+          </span>
+        ) : (
+          <span className={styles.mutedText}>
+            PDF、JPG、PNG、Excel，最多 {MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB
+          </span>
+        )}
       </div>
-      <p className={styles.uploaderHint}>{TICKET_ATTACHMENT_HINT}</p>
+      {!compact && <p className={styles.uploaderHint}>{TICKET_ATTACHMENT_HINT}</p>}
       {validationError && (
         <p className={styles.errorText} role="alert">
           {validationError}
