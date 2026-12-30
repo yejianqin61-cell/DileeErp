@@ -20,12 +20,15 @@ export const AGENT_TOOL_LABELS: Record<string, string> = {
   finance_query: "财务",
   catalog_query: "工具目录",
   report_gap: "缺口声明",
+  ticket_intake: "需求整理",
 };
 
 /** 35 个内部 operation → 业务对象（用户看得懂的词）。 */
 export const AGENT_OPERATION_LABELS: Record<string, string> = {
   describe_module: "查看工具说明",
   declare_gap: "登记缺口",
+  ask: "补充信息",
+  draft: "整理工单草稿",
   // order_query
   search_documents: "单号检索",
   search_orders: "销售订单",
@@ -86,6 +89,18 @@ export function normalizeToolStatus(status: string): AgentToolStepStatus {
 
 /** 步骤摘要（默认只展示这一行）：例「正在查询销售订单」「已查询销售订单」。 */
 export function toolStepSummary(tool: string, operation: string, status: string): string {
+  if (tool === "ticket_intake") {
+    switch (normalizeToolStatus(status)) {
+      case "running":
+        return "正在整理需求";
+      case "success":
+        return operation === "ask" ? "需要你补充信息" : "已整理工单草稿";
+      case "error":
+        return "整理需求时出错";
+      default:
+        return "等待整理需求";
+    }
+  }
   const label = toolOperationLabel(tool, operation);
   switch (normalizeToolStatus(status)) {
     case "running":

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,45 @@ function assertTestDatabase(url) {
 }
 
 assertTestDatabase(dbUrl);
+
+function latestMtimeMs(targetPath, ignoredNames = new Set(["node_modules", ".next", "dist", "test", "test-lib"])) {
+  if (!existsSync(targetPath)) return 0;
+  const stat = statSync(targetPath);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  let latest = 0;
+  for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
+    if (ignoredNames.has(entry.name)) continue;
+    const full = path.join(targetPath, entry.name);
+    const mtime = entry.isDirectory() ? latestMtimeMs(full, ignoredNames) : statSync(full).mtimeMs;
+    if (mtime > latest) latest = mtime;
+  }
+  return latest;
+}
+
+function assertBuildFreshness() {
+  const apiDistDir = path.join(repoRoot, "apps/api/dist");
+  const apiDistEntry = path.join(apiDistDir, "app.module.js");
+  const apiSrcDir = path.join(repoRoot, "apps/api/src");
+  if (!existsSync(apiDistEntry)) {
+    throw new Error("apps/api/dist/app.module.js is missing. Rebuild with: npm run build --workspace @dilee/api");
+  }
+  const apiBuildMtime = latestMtimeMs(apiDistDir, new Set());
+  const apiSrcMtime = latestMtimeMs(apiSrcDir);
+  if (apiBuildMtime < apiSrcMtime) {
+    throw new Error("apps/api/dist is older than apps/api/src. Rebuild with: npm run build --workspace @dilee/api");
+  }
+
+  const webBuildId = path.join(repoRoot, "apps/web/.next/BUILD_ID");
+  if (!existsSync(webBuildId)) {
+    throw new Error("apps/web/.next/BUILD_ID is missing. Rebuild with: npm run build --workspace @dilee/web");
+  }
+  const webBuildMtime = statSync(webBuildId).mtimeMs;
+  const webSrcDirs = ["apps/web/app", "apps/web/components", "apps/web/features", "apps/web/lib"].map((rel) => path.join(repoRoot, rel));
+  const webSrcMtime = Math.max(...webSrcDirs.map((dir) => latestMtimeMs(dir)));
+  if (webBuildMtime < webSrcMtime) {
+    throw new Error("apps/web/.next is older than apps/web source files. Rebuild with: npm run build --workspace @dilee/web");
+  }
+}
 
 if (process.env.PLAYWRIGHT_CHANNEL) {
   test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
@@ -364,6 +403,7 @@ async function cleanupAll() {
 
 test.describe("agent-chat-ticket e2e", () => {
   test.beforeAll(async () => {
+    assertBuildFreshness();
     prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
     const apiPort = Number(new URL(apiBaseURL).port || 3001);
     apiChild = await startScriptedApi(apiPort);
@@ -397,6 +437,7 @@ test.describe("agent-chat-ticket e2e", () => {
 
       await sendChatMessage(page, "筛选栏有点难用");
       await expect(page.getByText(/请补充.*哪个页面/)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("agent-tool-step-toggle").last()).toHaveText("需要你补充信息");
       await expect(page.getByTestId("ticket-draft-card")).toHaveCount(0);
       await saveShot(page, "chat-ask.png");
 

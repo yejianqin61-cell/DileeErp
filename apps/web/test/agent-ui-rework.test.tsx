@@ -1,0 +1,177 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { AgentToolSteps } from "../components/agent/agent-tool-steps";
+import { AgentToolbar } from "../components/agent/agent-toolbar";
+import { AgentTicketDraftCard } from "../components/agent/agent-ticket-draft-card";
+import { AgentSettingsContext, DEFAULT_SETTINGS } from "../features/agent-chat/settings/settings";
+import { TicketSummaryContext } from "../lib/ticket-summary-context";
+import type { TicketDraftView } from "../lib/business-query-state";
+import type { TicketSummary } from "../lib/agent-tickets";
+
+function settingsValue(locale: "zh-CN" | "en-US") {
+  return {
+    settings: { ...DEFAULT_SETTINGS, locale },
+    theme: "light" as const,
+    update: () => {},
+  };
+}
+
+function renderWithLocale(locale: "zh-CN" | "en-US", ui: React.ReactElement) {
+  return render(
+    <AgentSettingsContext.Provider value={settingsValue(locale)}>
+      {ui}
+    </AgentSettingsContext.Provider>,
+  );
+}
+
+const enabledSummary: TicketSummary = {
+  action_required: 0,
+  unread: 0,
+  worker: { online: true, last_seen_at: "2026-12-30T10:00:00.000Z", current_ticket_no: null, queue_length: 0 },
+  enabled: true,
+  can_create: true,
+};
+
+const submittedDraft: TicketDraftView = {
+  title: "调整筛选栏间距",
+  goal: "改为 12px",
+  acceptance: ["间距为 12px"],
+  module: "sales",
+  page_path: "/sales/orders",
+  finance_related: false,
+  open_questions: [],
+  original_text: "筛选栏太挤",
+  similar: [],
+  status: "submitted",
+  ticket: {
+    id: "11111111-1111-4111-8111-111111111111",
+    ticket_no: "T-0100",
+    title: "调整筛选栏间距",
+    display_status: "queued",
+  },
+};
+
+describe("agent-tool-steps ticket_intake", () => {
+  it("shows zh intake summaries for running, ask completed, draft completed, and failed", async () => {
+    const { rerender } = renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "ask", status: "running" }]} />,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("正在整理需求");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "ask", status: "completed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("需要你补充信息");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "draft", status: "completed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("已整理工单草稿");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "draft", status: "failed", code: "AGENT_TOOL_FAILED" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("整理需求时出错");
+
+    await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
+    const detail = screen.getByTestId("agent-tool-step-detail");
+    expect(detail).toHaveTextContent("需求整理");
+    expect(detail).toHaveTextContent("整理工单草稿");
+    expect(detail.textContent ?? "").not.toContain("ticket_intake");
+  });
+
+  it("shows mixed summary when business query and ticket_intake are both used", async () => {
+    renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps
+        steps={[
+          { tool: "order_query", operation: "search_orders", status: "completed" },
+          { tool: "ticket_intake", operation: "draft", status: "completed" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("已查询业务数据");
+    await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
+    const detail = screen.getByTestId("agent-tool-step-detail");
+    expect(detail).toHaveTextContent("销售订单");
+    expect(detail).toHaveTextContent("需求整理");
+    expect(detail).toHaveTextContent("整理工单草稿");
+    expect(detail.textContent ?? "").not.toContain("ticket_intake");
+  });
+
+  it("shows en-US intake and mixed summaries", async () => {
+    const { rerender } = renderWithLocale(
+      "en-US",
+      <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "ask", status: "running" }]} />,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Organizing your request");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "ask", status: "completed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("More details needed");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "draft", status: "completed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Ticket draft ready");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps steps={[{ tool: "ticket_intake", operation: "draft", status: "failed" }]} />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Could not organize request");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps
+          steps={[
+            { tool: "order_query", operation: "search_orders", status: "completed" },
+            { tool: "ticket_intake", operation: "ask", status: "completed" },
+          ]}
+        />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Queried business data");
+    await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
+    expect(screen.getByTestId("agent-tool-step-detail")).toHaveTextContent("Ticket intake");
+    expect(screen.getByTestId("agent-tool-step-detail").textContent ?? "").not.toContain("ticket_intake");
+  });
+});
+
+describe("button link underline removal", () => {
+  it("removes underline on toolbar ticket links and draft view link", () => {
+    render(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <TicketSummaryContext.Provider value={{ summary: enabledSummary, loaded: true, error: "", refresh: async () => {} }}>
+          <>
+            <AgentToolbar busy={false} onNewConversation={() => {}} onOpenHistory={() => {}} />
+            <AgentTicketDraftCard
+              runId="run-1"
+              draft={submittedDraft}
+              contextRunIds={["run-1"]}
+              superseded={false}
+              turnStreaming={false}
+            />
+          </>
+        </TicketSummaryContext.Provider>
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tickets-new-link")).toHaveStyle({ textDecoration: "none" });
+    expect(screen.getByTestId("agent-tickets-link")).toHaveStyle({ textDecoration: "none" });
+    expect(screen.getByTestId("ticket-draft-view-link")).toHaveStyle({ textDecoration: "none" });
+  });
+});

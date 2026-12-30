@@ -508,6 +508,23 @@
   overflow-y: auto;
 }
 
+.editDialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(85vh, calc(100dvh - 48px));
+  overflow: hidden;
+}
+
+.editDialogBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
 .formCard {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -755,6 +772,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .headerMain button,
   .buttonRow button,
   .submitBar button,
   .uploadItemActions button {

@@ -232,7 +232,7 @@ export function AgentTicketDraftCard({
         </div>
         <div className={styles.footer}>
           <Button asChild size="sm" variant="secondary" data-testid="ticket-draft-view-link">
-            <Link href={`/agent/tickets/${encodeURIComponent(activeTicket.id)}`}>
+            <Link href={`/agent/tickets/${encodeURIComponent(activeTicket.id)}`} style={{ textDecoration: "none" }}>
               {t("draftViewTicket")}
             </Link>
           </Button>

@@ -42,6 +42,7 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory, onTicketI
         <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link">
           <Link
             href="/agent?intent=ticket"
+            style={{ textDecoration: "none" }}
             onClick={(event) => {
               if (!onTicketIntent) return;
               event.preventDefault();
@@ -52,7 +53,7 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory, onTicketI
           </Link>
         </Button>
       ))}
-      <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets"><ClipboardList size={14} />{ticketsLabel}</Link></Button>
+      <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets" style={{ textDecoration: "none" }}><ClipboardList size={14} />{ticketsLabel}</Link></Button>
       <Button variant="ghost" size="sm" onClick={onOpenHistory} disabled={busy} title={blockedHint ?? t("historyHint")} data-testid="agent-history-open"><History size={14} />{t("history")}</Button>
       <Button variant="secondary" size="sm" onClick={onNewConversation} disabled={busy} title={blockedHint ?? t("newConversationHint")} data-testid="agent-new-conversation"><Plus size={14} />{t("newConversation")}</Button>
       <AgentSettingsMenu />

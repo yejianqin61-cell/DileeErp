@@ -1285,7 +1285,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
           if (!open && !editSaving) setEditOpen(false);
         }}
       >
-        <DialogContent data-testid="ticket-edit-dialog">
+        <DialogContent className={styles.editDialog} data-testid="ticket-edit-dialog">
           <DialogHeader>
             <DialogTitle>编辑工单</DialogTitle>
             <DialogDescription>
@@ -1293,7 +1293,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
             </DialogDescription>
           </DialogHeader>
           {editInitial && (
-            <div className={styles.actionBlock}>
+            <div className={styles.editDialogBody} data-testid="ticket-edit-body">
               {!editInitial.redacted && (
                 <div className={styles.actionBlock}>
                   <label htmlFor="ticket-edit-title" className="ui-label">
@@ -1360,7 +1360,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                       <>
                         <Textarea
                           id="ticket-edit-brief"
-                          rows={4}
+                          rows={8}
                           value={editBrief}
                           maxLength={MAX_TICKET_BRIEF_LENGTH}
                           readOnly={editBriefLocked}

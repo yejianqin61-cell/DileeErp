@@ -4,21 +4,110 @@ import { useTranslate } from "../../features/agent-chat/i18n";
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ToolStepView } from "../../lib/business-query-state";
-import { AGENT_TOOL_LABELS, normalizeToolStatus, toolErrorReason, toolOperationLabel, toolStepStatusLabel, toolStepSummary } from "../../lib/agent-tool-labels";
+import { AGENT_TOOL_LABELS, normalizeToolStatus, toolErrorReason, toolOperationLabel, toolStepStatusLabel, toolStepSummary, type AgentToolStepStatus } from "../../lib/agent-tool-labels";
 
-/**
- * 工具调用（执行步骤）折叠卡。
- *
- * 默认只显示一行摘要（「正在查询销售订单」「已查询销售订单」），展开后才显示
- * **安全的执行详情**：数据域、查询项、状态、失败原因。
- * 后端 tool_status 事件本身只发 tool/operation/status/code，不发参数、SQL 或结果行，
- * 所以这里也不存在「要不要脱敏」的问题 —— 展开面板里根本没有原始参数可展示。
- */
+const TICKET_INTAKE_TOOL = "ticket_intake";
+
+function intakeStepSummary(operation: string, status: AgentToolStepStatus, t: ReturnType<typeof useTranslate>): string {
+  if (status === "running") return t("toolIntakeRunning");
+  if (status === "error") return t("toolIntakeFailed");
+  if (status === "success") return operation === "ask" ? t("toolIntakeAskDone") : t("toolIntakeDraftDone");
+  return t("toolIntakePending");
+}
+
+function localizedStatusLabel(status: string, t: ReturnType<typeof useTranslate>): string {
+  const normalized = normalizeToolStatus(status);
+  if (normalized === "running") return t("toolStatusRunning");
+  if (normalized === "success") return t("toolStatusCompleted");
+  if (normalized === "error") return t("toolStatusFailed");
+  return t("toolStatusPending");
+}
+
+function localizedDomain(tool: string, t: ReturnType<typeof useTranslate>): string {
+  if (tool === TICKET_INTAKE_TOOL) return t("toolIntakeDomain");
+  return AGENT_TOOL_LABELS[tool] ?? "业务数据";
+}
+
+function localizedOperation(tool: string, operation: string, t: ReturnType<typeof useTranslate>): string {
+  if (tool === TICKET_INTAKE_TOOL) {
+    if (operation === "ask") return t("toolIntakeOpAsk");
+    if (operation === "draft") return t("toolIntakeOpDraft");
+    return t("toolIntakeDomain");
+  }
+  return toolOperationLabel(tool, operation);
+}
+
+function aggregateStatus(steps: ToolStepView[]): AgentToolStepStatus {
+  const statuses = steps.map((step) => normalizeToolStatus(step.status));
+  if (statuses.some((status) => status === "running")) return "running";
+  if (statuses.length > 0 && statuses.every((status) => status === "error")) return "error";
+  if (statuses.some((status) => status === "success")) return "success";
+  return "pending";
+}
+
+function intakeOnlyPresentation(steps: ToolStepView[], t: ReturnType<typeof useTranslate>): { status: AgentToolStepStatus; label: string } {
+  const runningStep = [...steps].reverse().find((step) => normalizeToolStatus(step.status) === "running");
+  if (runningStep) return { status: "running", label: t("toolIntakeRunning") };
+  const lastStep = steps[steps.length - 1];
+  const lastStatus = normalizeToolStatus(lastStep.status);
+  if (lastStatus === "error") return { status: "error", label: t("toolIntakeFailed") };
+  const draftDone = steps.some((step) => step.operation === "draft" && normalizeToolStatus(step.status) === "success");
+  if (draftDone) return { status: "success", label: t("toolIntakeDraftDone") };
+  const askDone = steps.some((step) => step.operation === "ask" && normalizeToolStatus(step.status) === "success");
+  if (askDone) return { status: "success", label: t("toolIntakeAskDone") };
+  return { status: lastStatus, label: intakeStepSummary(lastStep.operation, lastStatus, t) };
+}
+
 export function AgentToolSteps({ steps }: { steps: ToolStepView[] }) {
   const t = useTranslate();
   if (steps.length === 0) return null;
+  const hasIntake = steps.some((step) => step.tool === TICKET_INTAKE_TOOL);
+  if (hasIntake) {
+    return <div className="agent-tools" data-testid="agent-tool-steps" aria-label={t("toolSteps")}>
+      <AgentGroupedToolSteps steps={steps} />
+    </div>;
+  }
   return <div className="agent-tools" data-testid="agent-tool-steps" aria-label={t("toolSteps")}>
     {steps.map((step, index) => <AgentToolStep key={`${step.tool}:${step.operation}:${index}`} step={step} />)}
+  </div>;
+}
+
+function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
+  const t = useTranslate();
+  const [expanded, setExpanded] = useState(false);
+  const onlyIntake = steps.every((step) => step.tool === TICKET_INTAKE_TOOL);
+  let status: AgentToolStepStatus;
+  let label: string;
+  if (onlyIntake) {
+    const view = intakeOnlyPresentation(steps, t);
+    status = view.status;
+    label = view.label;
+  } else {
+    status = aggregateStatus(steps);
+    label = status === "running"
+      ? t("toolMixedRunning")
+      : status === "error"
+        ? t("toolMixedFailed")
+        : t("toolMixedSummary");
+  }
+  return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
+    <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">
+      <span className="agent-tool-dot" data-status={status} aria-hidden="true" />
+      <span className="agent-tool-label">{label}</span>
+      <ChevronDown size={13} className="agent-tool-chevron" aria-hidden="true" />
+    </button>
+    {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
+      {steps.map((step, index) => {
+        const stepStatus = normalizeToolStatus(step.status);
+        return <div key={`${step.tool}:${step.operation}:${index}`}>
+          <p>{t("toolDomain")}<strong>{localizedDomain(step.tool, t)}</strong></p>
+          <p>{t("toolOperation")}<strong>{localizedOperation(step.tool, step.operation, t)}</strong></p>
+          <p>{t("toolStatus")}<strong>{localizedStatusLabel(step.status, t)}</strong></p>
+          {stepStatus === "error" && <p>{t("toolReason")}<strong>{toolErrorReason(step.code)}</strong></p>}
+        </div>;
+      })}
+      <p className="agent-tool-safe">{t("toolSafe")}</p>
+    </div>}
   </div>;
 }
 
