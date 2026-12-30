@@ -466,3 +466,108 @@ test('工单子进程资源围栏：默认降权 nice >= 10 且默认注入 VITE
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('用例 1：子进程不包含敏感父环境变量', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-env-deny-'))
+  const outFile = join(dir, 'env-keys.json')
+  const saved = {
+    FEISHU_APP_SECRET: process.env.FEISHU_APP_SECRET,
+    DATABASE_URL: process.env.DATABASE_URL,
+    TICKET_WORKER_KEY: process.env.TICKET_WORKER_KEY,
+  }
+  process.env.FEISHU_APP_SECRET = 'fake-secret'
+  process.env.DATABASE_URL = 'postgres://fake'
+  process.env.TICKET_WORKER_KEY = 'fake-worker-key'
+  try {
+    const bin = fakeDsh(dir, `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(outFile)}, JSON.stringify(Object.keys(process.env)), 'utf8');
+      process.stdout.write(JSON.stringify({ type: 'session', sessionId: 's-env-1' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'final', text: 'ok' }) + '\\n');
+      process.exit(0);
+    `)
+    const result = await runHarness({
+      dshBin: bin,
+      nodePath: process.execPath,
+      cwd: dir,
+      prompt: 'check env deny',
+      timeoutMs: 10_000,
+    })
+    assert.equal(result.outcome, 'completed')
+    const keys = JSON.parse(readFileSync(outFile, 'utf8')) as string[]
+    assert.equal(keys.includes('FEISHU_APP_SECRET'), false)
+    assert.equal(keys.includes('DATABASE_URL'), false)
+    assert.equal(keys.includes('TICKET_WORKER_KEY'), false)
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('用例 2：允许名单中的父环境变量原值传入子进程', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-env-allow-'))
+  const outFile = join(dir, 'env-vals.json')
+  const savedProxy = process.env.HTTPS_PROXY
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:7890'
+  try {
+    const bin = fakeDsh(dir, `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        HTTPS_PROXY: process.env.HTTPS_PROXY,
+      }), 'utf8');
+      process.stdout.write(JSON.stringify({ type: 'session', sessionId: 's-env-2' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'final', text: 'ok' }) + '\\n');
+      process.exit(0);
+    `)
+    const result = await runHarness({
+      dshBin: bin,
+      nodePath: process.execPath,
+      cwd: dir,
+      prompt: 'check env allow',
+      timeoutMs: 10_000,
+    })
+    assert.equal(result.outcome, 'completed')
+    const vals = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, string | undefined>
+    assert.equal(vals.PATH, process.env.PATH)
+    assert.equal(vals.HOME, process.env.HOME)
+    assert.equal(vals.HTTPS_PROXY, 'http://127.0.0.1:7890')
+  } finally {
+    if (savedProxy === undefined) delete process.env.HTTPS_PROXY
+    else process.env.HTTPS_PROXY = savedProxy
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('用例 3：options.env 显式传入的值不过滤并传给子进程', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-env-extra-'))
+  const outFile = join(dir, 'env-extra.json')
+  try {
+    const bin = fakeDsh(dir, `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({
+        DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+      }), 'utf8');
+      process.stdout.write(JSON.stringify({ type: 'session', sessionId: 's-env-3' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'final', text: 'ok' }) + '\\n');
+      process.exit(0);
+    `)
+    const result = await runHarness({
+      dshBin: bin,
+      nodePath: process.execPath,
+      cwd: dir,
+      prompt: 'check env extra',
+      timeoutMs: 10_000,
+      env: { DEEPSEEK_API_KEY: 'k' },
+    })
+    assert.equal(result.outcome, 'completed')
+    const vals = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, string | undefined>
+    assert.equal(vals.DEEPSEEK_API_KEY, 'k')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

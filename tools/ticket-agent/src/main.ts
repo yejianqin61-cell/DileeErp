@@ -14,6 +14,7 @@
 import { existsSync } from 'node:fs'
 
 import { FeishuRestTransport } from './feishu-rest.ts'
+import { buildChildEnv } from './child-env.ts'
 import { startLongConnection, type LongConnectionHandle } from './feishu-ws.ts'
 import { parseIncoming, type RawFeishuEvent } from './feishu-event.ts'
 import { Coordinator } from './coordinator.ts'
@@ -179,6 +180,8 @@ async function main(): Promise<void> {
   log(`[main] Node：${config.nodePath}`)
   log(`[main] DSH：${config.dshBin}`)
   log(`[main] 工单目录：${config.ticketsDir}`)
+  const childEnvNames = Object.keys(buildChildEnv(process.env, { DEEPSEEK_API_KEY: config.deepseekKey })).sort()
+  log(`[main] 子进程环境变量名：${childEnvNames.join(', ')}`)
   if (!existsSync(config.nodePath)) {
     log(`[main] 严重告警：Node 可执行文件不存在（${config.nodePath}），请检查 DSH_NODE`)
   }
