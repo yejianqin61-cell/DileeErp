@@ -1,0 +1,157 @@
+import { Type } from "class-transformer";
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from "class-validator";
+
+export const TICKET_MODULES = [
+  "sales",
+  "procurement",
+  "production",
+  "warehouse",
+  "finance",
+  "hr",
+  "qc",
+  "home",
+  "reports",
+  "other",
+] as const;
+
+export const TICKET_SCOPES = ["mine", "all", "action_required"] as const;
+
+export const TICKET_ACTIONS = [
+  "cancel",
+  "kill",
+  "continue",
+  "retry",
+  "redeploy",
+  "revert_preview",
+  "revert_confirm",
+] as const;
+
+export const TICKET_ACCEPTANCE_VERDICTS = ["ok", "not_ok"] as const;
+
+export class CreateTicketDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  client_request_id!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(5000)
+  text!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  title?: string;
+
+  @IsOptional()
+  @IsIn(TICKET_MODULES)
+  module?: (typeof TICKET_MODULES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  page_path?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  finance_related?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsUUID("all", { each: true })
+  attachment_ids?: string[];
+}
+
+export class ListTicketsQueryDto {
+  @IsOptional()
+  @IsIn(TICKET_SCOPES)
+  scope?: (typeof TICKET_SCOPES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  status?: string;
+
+  @IsOptional()
+  @IsIn(TICKET_MODULES)
+  module?: (typeof TICKET_MODULES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  q?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  cursor?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit?: number;
+}
+
+export class AppendMessageDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  client_request_id!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(5000)
+  body!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @IsUUID("all", { each: true })
+  attachment_ids?: string[];
+}
+
+export class TicketActionDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  client_request_id!: string;
+
+  @IsIn(TICKET_ACTIONS)
+  action!: (typeof TICKET_ACTIONS)[number];
+
+  @IsOptional()
+  @IsUUID()
+  preview_command_id?: string;
+}
+
+export class AcceptTicketDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  client_request_id!: string;
+
+  @IsIn(TICKET_ACCEPTANCE_VERDICTS)
+  verdict!: (typeof TICKET_ACCEPTANCE_VERDICTS)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  body?: string;
+}

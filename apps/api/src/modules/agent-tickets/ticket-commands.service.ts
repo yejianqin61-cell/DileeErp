@@ -269,8 +269,9 @@ export class TicketCommandsService {
         } else if (cmd.type === "cancel") {
           await this.projection.markCancelled(tx, cmd.ticketId, now);
         }
-      } else if (cmd.type === "submit") {
-        const summary = dto.message ?? dto.code ?? "提交被拒绝";
+      } else if (cmd.type === "submit" || cmd.type === "revert_confirm") {
+        const fallback = cmd.type === "revert_confirm" ? "撤销被拒绝" : "提交被拒绝";
+        const summary = dto.message ?? dto.code ?? fallback;
         await this.projection.markSubmitRejected(tx, cmd.ticketId, summary, now);
       }
 

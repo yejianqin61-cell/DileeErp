@@ -1,0 +1,1333 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { Prisma } from "@prisma/client";
+import { AttachmentsService } from "../../platform/attachments/attachments.service";
+import { AuditService } from "../../platform/audit/audit.service";
+import type { CurrentUser } from "../../platform/auth/auth.service";
+import { PrismaService } from "../../platform/database/prisma.service";
+import { resolveDisplayStatus } from "./display-status";
+import { TicketCommandsService } from "./ticket-commands.service";
+import {
+  resolveAvailableActions,
+  resolveTicketPermissions,
+  resolveTicketReadLevel,
+  resolveTicketVisibility,
+  type TicketReadLevel,
+} from "./ticket-policy";
+import { TICKET_CLOCK, TicketProjectionService } from "./ticket-projection.service";
+import type {
+  AcceptTicketDto,
+  AppendMessageDto,
+  CreateTicketDto,
+  ListTicketsQueryDto,
+  TicketActionDto,
+} from "./tickets.dto";
+
+const PREVIEW_MAX_AGE_MS = 15 * 60_000;
+const FINISHED_REVERT_STATES = ["done", "failed", "rolled_back"];
+
+type CursorPayload = {
+  updated_at: string;
+  id: string;
+};
+
+type AttachmentItem = {
+  id: string;
+  file_name: string;
+  mime_type: string;
+  file_size: string;
+};
+
+type TicketRow = {
+  id: string;
+  botTicketId: string | null;
+  ticketNo: string | null;
+  source: string;
+  requesterId: string | null;
+  title: string;
+  originalText: string;
+  brief: string | null;
+  module: string | null;
+  pagePath: string | null;
+  visibility: string;
+  clientRequestId: string | null;
+  execState: string | null;
+  execSnapshot: Prisma.JsonValue | null;
+  lastSeq: number;
+  liveRelease: string | null;
+  liveAt: Date | null;
+  acceptedAt: Date | null;
+  acceptedBy: string | null;
+  acceptanceKind: string | null;
+  cancelledAt: Date | null;
+  revertOfTicketId: string | null;
+  revertedByTicketNo: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+}
+
+function defaultTitle(text: string, fallback?: string): string {
+  const firstLine = text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine.length > 0) return firstLine.slice(0, 40);
+  return (fallback ?? "工单").slice(0, 40);
+}
+
+function dedupIds(ids?: string[]): string[] {
+  if (!ids || ids.length === 0) return [];
+  return [...new Set(ids)].sort();
+}
+
+function sameIdSet(a: string[], b: string[]): boolean {
+  const sa = dedupIds(a);
+  const sb = dedupIds(b);
+  if (sa.length !== sb.length) return false;
+  return sa.every((id, index) => id === sb[index]);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
+}
+
+function hasPendingWatch(snapshot: unknown): boolean {
+  const root = asRecord(snapshot);
+  const watch = root ? asRecord(root.watch) : null;
+  return watch !== null && watch.decided == null;
+}
+
+function encodeCursor(updatedAt: Date, id: string): string {
+  const payload: CursorPayload = { updated_at: updatedAt.toISOString(), id };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw?: string): { updatedAt: Date; id: string } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Partial<CursorPayload>;
+    if (typeof parsed.updated_at !== "string" || typeof parsed.id !== "string") {
+      throw new Error("invalid");
+    }
+    const updatedAt = new Date(parsed.updated_at);
+    if (Number.isNaN(updatedAt.getTime())) {
+      throw new Error("invalid");
+    }
+    return { updatedAt, id: parsed.id };
+  } catch {
+    throw new BadRequestException({ code: "INVALID_CURSOR", message: "分页游标无效" });
+  }
+}
+
+function redactSnapshot(snapshot: unknown): Record<string, unknown> | null {
+  const root = asRecord(snapshot);
+  if (!root) return null;
+  const result: Record<string, unknown> = {};
+  if (typeof root.state === "string") result.state = root.state;
+  if (typeof root.turns_count === "number") result.turns_count = root.turns_count;
+  if (typeof root.created_at === "string") result.created_at = root.created_at;
+  if (typeof root.updated_at === "string") result.updated_at = root.updated_at;
+  const deploy = asRecord(root.deploy);
+  if (deploy) {
+    result.deploy = {
+      ok: typeof deploy.ok === "boolean" ? deploy.ok : null,
+      rolled_back: typeof deploy.rolled_back === "boolean" ? deploy.rolled_back : null,
+      release: typeof deploy.release === "string" ? deploy.release : null,
+      at: typeof deploy.at === "string" ? deploy.at : null,
+    };
+  }
+  const watch = asRecord(root.watch);
+  if (watch) {
+    result.watch = {
+      asked_at: typeof watch.asked_at === "string" ? watch.asked_at : null,
+      decided: watch.decided ?? null,
+    };
+  }
+  return result;
+}
+
+function redactCommandData(type: string, raw: unknown): Record<string, unknown> | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+  if (type === "revert_preview") {
+    return {
+      main_sha: typeof obj.main_sha === "string" ? obj.main_sha : null,
+      touches_database: typeof obj.touches_database === "boolean" ? obj.touches_database : null,
+      already_reverted_by: obj.already_reverted_by ?? null,
+    };
+  }
+  return null;
+}
+
+function readCommandResult(cmd: { type: string; state: string; result: Prisma.JsonValue | null }, redacted: boolean) {
+  const result = asRecord(cmd.result);
+  const code = typeof result?.code === "string" ? result.code : null;
+  const message = redacted ? null : (typeof result?.message === "string" ? result.message : null);
+  const ticketNo = typeof result?.ticket_no === "string" ? result.ticket_no : null;
+  const data = redacted
+    ? redactCommandData(cmd.type, result?.data)
+    : (asRecord(result?.data) ?? null);
+  return {
+    status: cmd.state,
+    ticket_no: ticketNo,
+    code,
+    message,
+    data,
+  };
+}
+
+function extractPayloadAttachmentIds(payload: unknown): string[] {
+  const obj = asRecord(payload);
+  const items = obj && Array.isArray(obj.attachments) ? obj.attachments : [];
+  const ids: string[] = [];
+  for (const item of items) {
+    const rec = asRecord(item);
+    if (rec && typeof rec.id === "string") ids.push(rec.id);
+  }
+  return dedupIds(ids);
+}
+
+@Injectable()
+export class TicketsService {
+  private readonly clock: () => Date;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly projection: TicketProjectionService,
+    private readonly commands: TicketCommandsService,
+    private readonly audit: AuditService,
+    private readonly attachments: AttachmentsService,
+    @Optional() private readonly config?: ConfigService,
+    @Optional() @Inject(TICKET_CLOCK) clock?: () => Date,
+  ) {
+    this.clock = clock ?? (() => new Date());
+  }
+
+  now(): Date {
+    return this.clock();
+  }
+
+  isEnabled(): boolean {
+    const raw =
+      process.env.AGENT_TICKETS_ENABLED !== undefined
+        ? process.env.AGENT_TICKETS_ENABLED
+        : this.config?.get<string>("AGENT_TICKETS_ENABLED");
+    return raw === "true";
+  }
+
+  private assertEnabled(): void {
+    if (!this.isEnabled()) {
+      throw new ServiceUnavailableException({
+        code: "AGENT_TICKETS_DISABLED",
+        message: "工单功能当前已关闭",
+      });
+    }
+  }
+
+  async readActiveRoleKeys(userId: string): Promise<string[]> {
+    const rows = await this.prisma.userRole.findMany({
+      where: {
+        userId,
+        user: { isActive: true, deletedAt: null },
+        role: { deletedAt: null },
+      },
+      select: { role: { select: { key: true } } },
+    });
+    const keys = rows.map((row) => row.role.key);
+    if (keys.length === 0) {
+      throw new ForbiddenException({
+        code: "AGENT_TICKETS_FORBIDDEN",
+        message: "当前账号没有可用角色",
+      });
+    }
+    return keys;
+  }
+
+  private async touchAndLockTicket(tx: Prisma.TransactionClient, ticketId: string, now: Date): Promise<void> {
+    await tx.$queryRaw`
+      UPDATE "agent_tickets"
+      SET "updated_at" = ${now}
+      WHERE "id" = ${ticketId}::uuid
+      RETURNING "id"
+    `;
+  }
+
+  private async validateOwnedAttachments(
+    db: Prisma.TransactionClient | PrismaService,
+    userId: string,
+    attachmentIds?: string[],
+  ): Promise<Array<{ id: string; fileName: string }>> {
+    const ids = dedupIds(attachmentIds);
+    if (ids.length === 0) return [];
+    const rows = await db.attachment.findMany({
+      where: {
+        id: { in: ids },
+        deletedAt: null,
+        createdBy: userId,
+      },
+      select: { id: true, fileName: true },
+    });
+    if (rows.length !== ids.length) {
+      throw new BadRequestException({
+        code: "INVALID_ATTACHMENT",
+        message: "附件不存在、已删除或不属于当前用户",
+      });
+    }
+    return ids.map((id) => {
+      const row = rows.find((item) => item.id === id)!;
+      return { id: row.id, fileName: row.fileName };
+    });
+  }
+
+  private formatListItem(ticket: TicketRow, roleKeys: string[], userId: string) {
+    const isRequester = ticket.requesterId === userId;
+    const readLevel = resolveTicketReadLevel(roleKeys, isRequester, ticket.visibility);
+    const display = resolveDisplayStatus({
+      execState: ticket.execState,
+      execSnapshot: ticket.execSnapshot,
+      cancelledAt: ticket.cancelledAt,
+      acceptedAt: ticket.acceptedAt,
+      revertedByTicketNo: ticket.revertedByTicketNo,
+    });
+    const redacted = readLevel === "redacted";
+    return {
+      id: ticket.id,
+      ticket_no: ticket.ticketNo,
+      source: ticket.source,
+      requester_id: ticket.requesterId,
+      title: redacted ? "财务工单" : ticket.title,
+      module: ticket.module,
+      page_path: redacted ? null : ticket.pagePath,
+      visibility: ticket.visibility,
+      redacted,
+      exec_state: ticket.execState,
+      display_status: display.display_status,
+      display_label: display.label,
+      reverted_by_ticket_no: ticket.revertedByTicketNo,
+      revert_of_ticket_id: ticket.revertOfTicketId,
+      created_at: ticket.createdAt.toISOString(),
+      updated_at: ticket.updatedAt.toISOString(),
+    };
+  }
+
+  private async matchExistingCreate(
+    userId: string,
+    dto: CreateTicketDto,
+    title: string,
+    visibility: string,
+    attachmentIds: string[],
+  ) {
+    const existing = await this.prisma.agentTicket.findFirst({
+      where: { requesterId: userId, clientRequestId: dto.client_request_id },
+    });
+    if (!existing) return null;
+    const cmd = await this.prisma.agentTicketCommand.findFirst({
+      where: { ticketId: existing.id, type: "submit" },
+      orderBy: { orderNo: "asc" },
+      select: { id: true, payload: true },
+    });
+    const existingAttachmentIds = extractPayloadAttachmentIds(cmd?.payload);
+    const sameContent =
+      existing.originalText === dto.text &&
+      existing.title === title &&
+      (existing.module ?? null) === (dto.module ?? null) &&
+      (existing.pagePath ?? null) === (dto.page_path ?? null) &&
+      existing.visibility === visibility &&
+      sameIdSet(existingAttachmentIds, attachmentIds);
+    if (!sameContent) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键的请求内容不一致",
+      });
+    }
+    return {
+      id: existing.id,
+      ticket_no: existing.ticketNo,
+      command_id: cmd?.id ?? null,
+      visibility: existing.visibility,
+      title: existing.title,
+      display_status: resolveDisplayStatus({
+        execState: existing.execState,
+        execSnapshot: existing.execSnapshot,
+        cancelledAt: existing.cancelledAt,
+        acceptedAt: existing.acceptedAt,
+        revertedByTicketNo: existing.revertedByTicketNo,
+      }).display_status,
+    };
+  }
+
+  async createTicket(user: CurrentUser, dto: CreateTicketDto) {
+    this.assertEnabled();
+    await this.readActiveRoleKeys(user.id);
+    const title = dto.title?.trim() ? dto.title.trim().slice(0, 120) : defaultTitle(dto.text);
+    const visibility = resolveTicketVisibility({
+      financeRelated: dto.finance_related,
+      module: dto.module,
+      pagePath: dto.page_path,
+    });
+    const attachmentIds = dedupIds(dto.attachment_ids);
+
+    const existing = await this.matchExistingCreate(user.id, dto, title, visibility, attachmentIds);
+    if (existing) return existing;
+
+    const now = this.now();
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, attachmentIds);
+        const ticket = await tx.agentTicket.create({
+          data: {
+            source: "web",
+            requesterId: user.id,
+            title,
+            originalText: dto.text,
+            module: dto.module ?? null,
+            pagePath: dto.page_path ?? null,
+            visibility,
+            clientRequestId: dto.client_request_id,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        if (ownedAttachments.length > 0) {
+          await tx.attachmentLink.createMany({
+            data: ownedAttachments.map((att) => ({
+              attachmentId: att.id,
+              entityType: "agent_ticket",
+              entityId: ticket.id,
+              createdBy: user.id,
+              updatedBy: user.id,
+            })),
+          });
+        }
+        const cmd = await tx.agentTicketCommand.create({
+          data: {
+            ticketId: ticket.id,
+            type: "submit",
+            actorId: user.id,
+            clientRequestId: dto.client_request_id,
+            payload: {
+              text: dto.text,
+              title,
+              page_path: dto.page_path ?? null,
+              attachments: ownedAttachments.map((att) => ({ id: att.id, file_name: att.fileName })),
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.audit.record(
+          "agent_ticket.create",
+          "agent_ticket",
+          user.id,
+          ticket.id,
+          {
+            client_request_id: dto.client_request_id,
+            command_id: cmd.id,
+            visibility,
+            module: dto.module ?? null,
+            attachment_count: ownedAttachments.length,
+          },
+          tx,
+        );
+        return {
+          id: ticket.id,
+          ticket_no: ticket.ticketNo,
+          command_id: cmd.id,
+          visibility: ticket.visibility,
+          title: ticket.title,
+          display_status: "queued",
+        };
+      });
+      this.commands.notifyCommandAvailable();
+      return created;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const retried = await this.matchExistingCreate(user.id, dto, title, visibility, attachmentIds);
+        if (retried) return retried;
+      }
+      throw error;
+    }
+  }
+
+  private buildListWhere(
+    userId: string,
+    roleKeys: string[],
+    query: ListTicketsQueryDto,
+    cursor: { updatedAt: Date; id: string } | null,
+  ): Prisma.AgentTicketWhereInput {
+    const andClauses: Prisma.AgentTicketWhereInput[] = [];
+    const hasFullFinance = roleKeys.includes("laoban") || roleKeys.includes("caiwu");
+    const hasAdmin = roleKeys.includes("administrator");
+
+    if (!hasFullFinance && !hasAdmin) {
+      andClauses.push({
+        OR: [{ visibility: "normal" }, { requesterId: userId }],
+      });
+    }
+
+    if (query.scope === "mine") {
+      andClauses.push({ requesterId: userId });
+    }
+    if (query.module) {
+      andClauses.push({ module: query.module });
+    }
+    if (query.q && query.q.trim().length > 0) {
+      const q = query.q.trim();
+      if (hasFullFinance) {
+        andClauses.push({
+          OR: [
+            { ticketNo: { contains: q, mode: "insensitive" } },
+            { title: { contains: q, mode: "insensitive" } },
+            { originalText: { contains: q, mode: "insensitive" } },
+          ],
+        });
+      } else if (hasAdmin) {
+        andClauses.push({
+          OR: [
+            {
+              visibility: "normal",
+              OR: [
+                { ticketNo: { contains: q, mode: "insensitive" } },
+                { title: { contains: q, mode: "insensitive" } },
+                { originalText: { contains: q, mode: "insensitive" } },
+              ],
+            },
+            {
+              requesterId: userId,
+              OR: [
+                { ticketNo: { contains: q, mode: "insensitive" } },
+                { title: { contains: q, mode: "insensitive" } },
+                { originalText: { contains: q, mode: "insensitive" } },
+              ],
+            },
+            {
+              visibility: "finance",
+              ticketNo: { contains: q, mode: "insensitive" },
+            },
+          ],
+        });
+      } else {
+        andClauses.push({
+          OR: [
+            { ticketNo: { contains: q, mode: "insensitive" } },
+            { title: { contains: q, mode: "insensitive" } },
+            { originalText: { contains: q, mode: "insensitive" } },
+          ],
+        });
+      }
+    }
+
+    if (cursor) {
+      andClauses.push({
+        OR: [
+          { updatedAt: { lt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, id: { lt: cursor.id } },
+        ],
+      });
+    }
+
+    return andClauses.length > 0 ? { AND: andClauses } : {};
+  }
+
+  private isActionRequired(ticket: TicketRow, roleKeys: string[]): boolean {
+    const display = resolveDisplayStatus({
+      execState: ticket.execState,
+      execSnapshot: ticket.execSnapshot,
+      cancelledAt: ticket.cancelledAt,
+      acceptedAt: ticket.acceptedAt,
+      revertedByTicketNo: ticket.revertedByTicketNo,
+    }).display_status;
+    if (display === "needs_info" || display === "awaiting_acceptance") return true;
+    if (hasPendingWatch(ticket.execSnapshot)) return true;
+    if (display === "not_live" && (roleKeys.includes("laoban") || roleKeys.includes("administrator"))) {
+      return true;
+    }
+    return false;
+  }
+
+  async listTickets(user: CurrentUser, query: ListTicketsQueryDto) {
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const limit = Math.min(Math.max(query.limit ?? 20, 1), 50);
+    let cursor = decodeCursor(query.cursor);
+    const needPostFilter = Boolean(query.status) || query.scope === "action_required";
+    const batchSize = needPostFilter ? 50 : limit + 1;
+    const collected: TicketRow[] = [];
+    let hasMore = false;
+
+    while (collected.length <= limit) {
+      const where = this.buildListWhere(user.id, roleKeys, query, cursor);
+      const rows = await this.prisma.agentTicket.findMany({
+        where,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: batchSize,
+      });
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        if (query.status) {
+          const status = resolveDisplayStatus({
+            execState: row.execState,
+            execSnapshot: row.execSnapshot,
+            cancelledAt: row.cancelledAt,
+            acceptedAt: row.acceptedAt,
+            revertedByTicketNo: row.revertedByTicketNo,
+          }).display_status;
+          if (status !== query.status) continue;
+        }
+        if (query.scope === "action_required" && !this.isActionRequired(row, roleKeys)) {
+          continue;
+        }
+        collected.push(row);
+        if (collected.length > limit) {
+          hasMore = true;
+          break;
+        }
+      }
+
+      if (hasMore || rows.length < batchSize) break;
+      const last = rows[rows.length - 1];
+      cursor = { updatedAt: last.updatedAt, id: last.id };
+    }
+
+    const pageRows = collected.slice(0, limit);
+    const lastRow = pageRows[pageRows.length - 1];
+    return {
+      items: pageRows.map((row) => this.formatListItem(row, roleKeys, user.id)),
+      next_cursor: hasMore && lastRow ? encodeCursor(lastRow.updatedAt, lastRow.id) : null,
+    };
+  }
+
+  async getSummary(user: CurrentUser) {
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const where = this.buildListWhere(user.id, roleKeys, { scope: "all" }, null);
+    const rows = await this.prisma.agentTicket.findMany({
+      where: {
+        ...where,
+        cancelledAt: null,
+      },
+    });
+    let actionRequired = 0;
+    for (const row of rows) {
+      if (this.isActionRequired(row, roleKeys)) actionRequired += 1;
+    }
+    const worker = await this.projection.getWorkerStatus();
+    const enabled = this.isEnabled();
+    return {
+      action_required: actionRequired,
+      worker,
+      enabled,
+      can_create: enabled && roleKeys.length > 0,
+    };
+  }
+
+  private async loadTicketForRead(ticketId: string, userId: string, roleKeys: string[]): Promise<{
+    ticket: TicketRow;
+    readLevel: TicketReadLevel;
+    isRequester: boolean;
+  }> {
+    const ticket = await this.prisma.agentTicket.findUnique({ where: { id: ticketId } });
+    if (!ticket) {
+      throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+    }
+    const isRequester = ticket.requesterId === userId;
+    const readLevel = resolveTicketReadLevel(roleKeys, isRequester, ticket.visibility);
+    if (readLevel === "none") {
+      throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+    }
+    return { ticket, readLevel, isRequester };
+  }
+
+  private async loadAttachmentsForEntities(
+    entityType: string,
+    entityIds: string[],
+  ): Promise<Map<string, AttachmentItem[]>> {
+    const map = new Map<string, AttachmentItem[]>();
+    if (entityIds.length === 0) return map;
+    const links = await this.prisma.attachmentLink.findMany({
+      where: { entityType, entityId: { in: entityIds } },
+      select: { entityId: true, attachmentId: true },
+    });
+    if (links.length === 0) return map;
+    const attIds = [...new Set(links.map((l) => l.attachmentId))];
+    const rows = await this.prisma.attachment.findMany({
+      where: { id: { in: attIds }, deletedAt: null },
+      select: { id: true, fileName: true, mimeType: true, fileSize: true },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const link of links) {
+      const att = byId.get(link.attachmentId);
+      if (!att) continue;
+      const list = map.get(link.entityId) ?? [];
+      list.push({
+        id: att.id,
+        file_name: att.fileName,
+        mime_type: att.mimeType,
+        file_size: att.fileSize.toString(),
+      });
+      map.set(link.entityId, list);
+    }
+    return map;
+  }
+
+  async getTicket(user: CurrentUser, ticketId: string) {
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, readLevel, isRequester } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    const redacted = readLevel === "redacted";
+    const display = resolveDisplayStatus({
+      execState: ticket.execState,
+      execSnapshot: ticket.execSnapshot,
+      cancelledAt: ticket.cancelledAt,
+      acceptedAt: ticket.acceptedAt,
+      revertedByTicketNo: ticket.revertedByTicketNo,
+    });
+    const actions = resolveAvailableActions(roleKeys, isRequester, ticket.visibility, ticket);
+
+    const lastPreviewCmd = await this.prisma.agentTicketCommand.findFirst({
+      where: { ticketId: ticket.id, type: "revert_preview" },
+      orderBy: { orderNo: "desc" },
+    });
+    const lastRevertPreview = lastPreviewCmd
+      ? {
+          command_id: lastPreviewCmd.id,
+          created_at: lastPreviewCmd.createdAt.toISOString(),
+          settled_at: lastPreviewCmd.settledAt?.toISOString() ?? null,
+          ...readCommandResult(lastPreviewCmd, redacted),
+        }
+      : null;
+
+    if (redacted) {
+      return {
+        id: ticket.id,
+        ticket_no: ticket.ticketNo,
+        source: ticket.source,
+        requester_id: ticket.requesterId,
+        title: "财务工单",
+        module: ticket.module,
+        visibility: ticket.visibility,
+        redacted: true,
+        exec_state: ticket.execState,
+        display_status: display.display_status,
+        display_label: display.label,
+        exec_snapshot: redactSnapshot(ticket.execSnapshot),
+        live_release: ticket.liveRelease,
+        live_at: ticket.liveAt?.toISOString() ?? null,
+        accepted_at: ticket.acceptedAt?.toISOString() ?? null,
+        accepted_by: ticket.acceptedBy,
+        acceptance_kind: ticket.acceptanceKind,
+        cancelled_at: ticket.cancelledAt?.toISOString() ?? null,
+        revert_of_ticket_id: ticket.revertOfTicketId,
+        reverted_by_ticket_no: ticket.revertedByTicketNo,
+        messages: [],
+        attachments: [],
+        notices: [],
+        actions,
+        last_revert_preview: lastRevertPreview,
+        created_at: ticket.createdAt.toISOString(),
+        updated_at: ticket.updatedAt.toISOString(),
+      };
+    }
+
+    const messages = await this.prisma.agentTicketMessage.findMany({
+      where: { ticketId: ticket.id },
+      orderBy: { createdAt: "asc" },
+    });
+    const ticketAttachmentsMap = await this.loadAttachmentsForEntities("agent_ticket", [ticket.id]);
+    const msgAttachmentsMap = await this.loadAttachmentsForEntities(
+      "agent_ticket_message",
+      messages.map((m) => m.id),
+    );
+    const noticeEvents = await this.prisma.agentTicketEvent.findMany({
+      where: { ticketId: ticket.id, type: "notice" },
+      orderBy: { seq: "asc" },
+    });
+
+    return {
+      id: ticket.id,
+      ticket_no: ticket.ticketNo,
+      source: ticket.source,
+      requester_id: ticket.requesterId,
+      title: ticket.title,
+      original_text: ticket.originalText,
+      brief: ticket.brief,
+      module: ticket.module,
+      page_path: ticket.pagePath,
+      visibility: ticket.visibility,
+      redacted: false,
+      exec_state: ticket.execState,
+      display_status: display.display_status,
+      display_label: display.label,
+      exec_snapshot: ticket.execSnapshot,
+      live_release: ticket.liveRelease,
+      live_at: ticket.liveAt?.toISOString() ?? null,
+      accepted_at: ticket.acceptedAt?.toISOString() ?? null,
+      accepted_by: ticket.acceptedBy,
+      acceptance_kind: ticket.acceptanceKind,
+      cancelled_at: ticket.cancelledAt?.toISOString() ?? null,
+      revert_of_ticket_id: ticket.revertOfTicketId,
+      reverted_by_ticket_no: ticket.revertedByTicketNo,
+      messages: messages.map((m) => ({
+        id: m.id,
+        author_id: m.authorId,
+        kind: m.kind,
+        body: m.body,
+        attachments: msgAttachmentsMap.get(m.id) ?? [],
+        created_at: m.createdAt.toISOString(),
+      })),
+      attachments: ticketAttachmentsMap.get(ticket.id) ?? [],
+      notices: noticeEvents.map((ev) => ({
+        seq: ev.seq,
+        at: ev.at.toISOString(),
+        data: ev.data,
+      })),
+      actions,
+      last_revert_preview: lastRevertPreview,
+      created_at: ticket.createdAt.toISOString(),
+      updated_at: ticket.updatedAt.toISOString(),
+    };
+  }
+
+  private async matchExistingMessage(ticketId: string, clientRequestId: string, body: string, attachmentIds: string[]) {
+    const existing = await this.prisma.agentTicketMessage.findUnique({
+      where: { ticketId_clientRequestId: { ticketId, clientRequestId } },
+    });
+    if (!existing) return null;
+    const cmd = await this.prisma.agentTicketCommand.findUnique({
+      where: { ticketId_clientRequestId: { ticketId, clientRequestId } },
+      select: { id: true, payload: true },
+    });
+    const existingAttachmentIds = extractPayloadAttachmentIds(cmd?.payload);
+    if (existing.kind !== "append" || existing.body !== body || !sameIdSet(existingAttachmentIds, attachmentIds)) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键的请求内容不一致",
+      });
+    }
+    return { message_id: existing.id, command_id: cmd?.id ?? null };
+  }
+
+  async appendMessage(user: CurrentUser, ticketId: string, dto: AppendMessageDto) {
+    this.assertEnabled();
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, isRequester } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    const perms = resolveTicketPermissions(roleKeys, isRequester, ticket.visibility);
+    if (!perms.canAppend) {
+      throw new ForbiddenException({ code: "FORBIDDEN", message: "无权向该工单补充说明" });
+    }
+    const attachmentIds = dedupIds(dto.attachment_ids);
+    const existing = await this.matchExistingMessage(ticket.id, dto.client_request_id, dto.body, attachmentIds);
+    if (existing) return existing;
+
+    if (ticket.cancelledAt != null) {
+      throw new ConflictException({ code: "INVALID_STATE", message: "已取消的工单不能补充说明" });
+    }
+    if (ticket.revertOfTicketId != null) {
+      throw new ConflictException({ code: "INVALID_STATE", message: "撤销单不能补充说明" });
+    }
+
+    const now = this.now();
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        await this.touchAndLockTicket(tx, ticket.id, now);
+        const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
+        if (!latest || latest.cancelledAt != null || latest.revertOfTicketId != null) {
+          throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能补充说明" });
+        }
+        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, attachmentIds);
+        const message = await tx.agentTicketMessage.create({
+          data: {
+            ticketId: ticket.id,
+            authorId: user.id,
+            kind: "append",
+            body: dto.body,
+            clientRequestId: dto.client_request_id,
+            createdAt: now,
+          },
+        });
+        if (ownedAttachments.length > 0) {
+          await tx.attachmentLink.createMany({
+            data: ownedAttachments.map((att) => ({
+              attachmentId: att.id,
+              entityType: "agent_ticket_message",
+              entityId: message.id,
+              createdBy: user.id,
+              updatedBy: user.id,
+            })),
+          });
+        }
+        const cmd = await tx.agentTicketCommand.create({
+          data: {
+            ticketId: ticket.id,
+            type: "append",
+            actorId: user.id,
+            clientRequestId: dto.client_request_id,
+            payload: {
+              text: dto.body,
+              message_id: message.id,
+              attachments: ownedAttachments.map((att) => ({ id: att.id, file_name: att.fileName })),
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.audit.record(
+          "agent_ticket.append",
+          "agent_ticket",
+          user.id,
+          ticket.id,
+          {
+            client_request_id: dto.client_request_id,
+            message_id: message.id,
+            command_id: cmd.id,
+            attachment_count: ownedAttachments.length,
+          },
+          tx,
+        );
+        return { message_id: message.id, command_id: cmd.id };
+      });
+      this.commands.notifyCommandAvailable();
+      return result;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const retried = await this.matchExistingMessage(ticket.id, dto.client_request_id, dto.body, attachmentIds);
+        if (retried) return retried;
+      }
+      throw error;
+    }
+  }
+
+  private async matchExistingRevertConfirm(userId: string, targetTicketId: string, dto: TicketActionDto) {
+    const existing = await this.prisma.agentTicket.findFirst({
+      where: { requesterId: userId, clientRequestId: dto.client_request_id },
+    });
+    if (!existing) return null;
+    const cmd = await this.prisma.agentTicketCommand.findFirst({
+      where: { ticketId: existing.id, type: "revert_confirm" },
+      select: { id: true, payload: true },
+    });
+    const payload = asRecord(cmd?.payload);
+    if (
+      existing.revertOfTicketId !== targetTicketId ||
+      payload?.preview_command_id !== (dto.preview_command_id ?? null)
+    ) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键的请求内容不一致",
+      });
+    }
+    return { command_id: cmd!.id, ticket_id: existing.id };
+  }
+
+  private async matchExistingAction(ticketId: string, dto: TicketActionDto) {
+    const existing = await this.prisma.agentTicketCommand.findUnique({
+      where: { ticketId_clientRequestId: { ticketId, clientRequestId: dto.client_request_id } },
+      select: { id: true, type: true },
+    });
+    if (!existing) return null;
+    if (existing.type !== dto.action) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键的请求内容不一致",
+      });
+    }
+    return { command_id: existing.id };
+  }
+
+  async performAction(user: CurrentUser, ticketId: string, dto: TicketActionDto) {
+    this.assertEnabled();
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, isRequester } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    const perms = resolveTicketPermissions(roleKeys, isRequester, ticket.visibility);
+    if (!perms.canOperate) {
+      throw new ForbiddenException({ code: "FORBIDDEN", message: "无权执行此操作" });
+    }
+
+    if (dto.action === "revert_confirm") {
+      const existing = await this.matchExistingRevertConfirm(user.id, ticket.id, dto);
+      if (existing) return existing;
+      if (!dto.preview_command_id) {
+        throw new BadRequestException({ code: "PREVIEW_REQUIRED", message: "确认撤销必须提供预览命令 ID" });
+      }
+      const now = this.now();
+      try {
+        const result = await this.prisma.$transaction(async (tx) => {
+          await this.touchAndLockTicket(tx, ticket.id, now);
+          const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
+          if (!latest) {
+            throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+          }
+          const allowed = resolveAvailableActions(roleKeys, latest.requesterId === user.id, latest.visibility, latest);
+          if (!allowed.includes("revert_confirm")) {
+            throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能确认撤销" });
+          }
+          const preview = await tx.agentTicketCommand.findUnique({
+            where: { id: dto.preview_command_id },
+          });
+          if (!preview || preview.ticketId !== latest.id || preview.type !== "revert_preview") {
+            throw new BadRequestException({ code: "PREVIEW_INVALID", message: "撤销预览不存在或不属于该工单" });
+          }
+          if (preview.state !== "accepted") {
+            throw new ConflictException({ code: "PREVIEW_INVALID", message: "撤销预览未被接受" });
+          }
+          const previewTime = preview.settledAt ?? preview.createdAt;
+          if (now.getTime() - previewTime.getTime() > PREVIEW_MAX_AGE_MS) {
+            throw new ConflictException({ code: "PREVIEW_EXPIRED", message: "撤销预览已过期，请重新预览" });
+          }
+          const previewResult = asRecord(preview.result);
+          const previewData = asRecord(previewResult?.data);
+          const mainSha = typeof previewData?.main_sha === "string" ? previewData.main_sha : "";
+          if (!mainSha) {
+            throw new ConflictException({ code: "PREVIEW_INVALID", message: "撤销预览缺少主干提交信息" });
+          }
+          const activeRevert = await tx.agentTicket.findFirst({
+            where: {
+              revertOfTicketId: latest.id,
+              cancelledAt: null,
+              OR: [
+                { execState: null },
+                { execState: { notIn: FINISHED_REVERT_STATES } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (activeRevert) {
+            throw new ConflictException({
+              code: "REVERT_ALREADY_IN_PROGRESS",
+              message: "该工单已有未结束的撤销单",
+            });
+          }
+          const revertTicket = await tx.agentTicket.create({
+            data: {
+              source: "web",
+              requesterId: user.id,
+              title: `撤销 ${latest.ticketNo}`,
+              originalText: `撤销 ${latest.ticketNo}`,
+              module: latest.module,
+              visibility: latest.visibility,
+              revertOfTicketId: latest.id,
+              clientRequestId: dto.client_request_id,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+          const cmd = await tx.agentTicketCommand.create({
+            data: {
+              ticketId: revertTicket.id,
+              type: "revert_confirm",
+              actorId: user.id,
+              clientRequestId: dto.client_request_id,
+              payload: {
+                target_ticket_no: latest.ticketNo,
+                preview_main_sha: mainSha,
+                preview_command_id: preview.id,
+              },
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+          await this.audit.record(
+            "agent_ticket.revert_confirm",
+            "agent_ticket",
+            user.id,
+            latest.id,
+            {
+              client_request_id: dto.client_request_id,
+              revert_ticket_id: revertTicket.id,
+              command_id: cmd.id,
+              preview_command_id: preview.id,
+            },
+            tx,
+          );
+          return { command_id: cmd.id, ticket_id: revertTicket.id };
+        });
+        this.commands.notifyCommandAvailable();
+        return result;
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          const retried = await this.matchExistingRevertConfirm(user.id, ticket.id, dto);
+          if (retried) return retried;
+        }
+        throw error;
+      }
+    }
+
+    const existing = await this.matchExistingAction(ticket.id, dto);
+    if (existing) return existing;
+
+    const now = this.now();
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        await this.touchAndLockTicket(tx, ticket.id, now);
+        const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
+        if (!latest) {
+          throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+        }
+        const allowed = resolveAvailableActions(roleKeys, latest.requesterId === user.id, latest.visibility, latest);
+        if (!allowed.includes(dto.action)) {
+          throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不允许执行此操作" });
+        }
+        const cmd = await tx.agentTicketCommand.create({
+          data: {
+            ticketId: latest.id,
+            type: dto.action,
+            actorId: user.id,
+            clientRequestId: dto.client_request_id,
+            payload: {},
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.audit.record(
+          `agent_ticket.${dto.action}`,
+          "agent_ticket",
+          user.id,
+          latest.id,
+          { client_request_id: dto.client_request_id, command_id: cmd.id },
+          tx,
+        );
+        return { command_id: cmd.id };
+      });
+      this.commands.notifyCommandAvailable();
+      return result;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const retried = await this.matchExistingAction(ticket.id, dto);
+        if (retried) return retried;
+      }
+      throw error;
+    }
+  }
+
+  async getCommand(user: CurrentUser, ticketId: string, commandId: string) {
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, readLevel } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    const cmd = await this.prisma.agentTicketCommand.findFirst({
+      where: { id: commandId, ticketId: ticket.id },
+    });
+    if (!cmd) {
+      throw new NotFoundException({ code: "COMMAND_NOT_FOUND", message: "命令不存在" });
+    }
+    const redacted = readLevel === "redacted";
+    return {
+      command_id: cmd.id,
+      ticket_id: cmd.ticketId,
+      type: cmd.type,
+      created_at: cmd.createdAt.toISOString(),
+      settled_at: cmd.settledAt?.toISOString() ?? null,
+      ...readCommandResult(cmd, redacted),
+    };
+  }
+
+  private async matchExistingAcceptance(ticket: TicketRow, dto: AcceptTicketDto) {
+    const existing = await this.prisma.agentTicketMessage.findUnique({
+      where: { ticketId_clientRequestId: { ticketId: ticket.id, clientRequestId: dto.client_request_id } },
+    });
+    if (!existing) return null;
+    const expectedBody = dto.verdict === "ok" ? (dto.body?.trim() || "验收通过") : (dto.body?.trim() ?? "");
+    const linkedCmd = await this.prisma.agentTicketCommand.findUnique({
+      where: { ticketId_clientRequestId: { ticketId: ticket.id, clientRequestId: dto.client_request_id } },
+      select: { id: true, type: true },
+    });
+    const existingVerdict = linkedCmd?.type === "append" ? "not_ok" : "ok";
+    if (existing.kind !== "acceptance" || existingVerdict !== dto.verdict || existing.body !== expectedBody) {
+      throw new ConflictException({
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "相同幂等键的请求内容不一致",
+      });
+    }
+    return {
+      ticket_id: ticket.id,
+      verdict: existingVerdict,
+      command_id: linkedCmd?.id ?? null,
+      acceptance_kind: ticket.acceptanceKind,
+      display_status: resolveDisplayStatus({
+        execState: ticket.execState,
+        execSnapshot: ticket.execSnapshot,
+        cancelledAt: ticket.cancelledAt,
+        acceptedAt: ticket.acceptedAt,
+        revertedByTicketNo: ticket.revertedByTicketNo,
+      }).display_status,
+    };
+  }
+
+  async acceptTicket(user: CurrentUser, ticketId: string, dto: AcceptTicketDto) {
+    this.assertEnabled();
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, isRequester } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    const perms = resolveTicketPermissions(roleKeys, isRequester, ticket.visibility);
+    if (!perms.acceptanceKind) {
+      throw new ForbiddenException({ code: "FORBIDDEN", message: "无权验收该工单" });
+    }
+    if (dto.verdict === "not_ok" && !dto.body?.trim()) {
+      throw new BadRequestException({ code: "VALIDATION_ERROR", message: "验收不通过时必须填写说明" });
+    }
+
+    const existing = await this.matchExistingAcceptance(ticket, dto);
+    if (existing) return existing;
+
+    const currentStatus = resolveDisplayStatus({
+      execState: ticket.execState,
+      execSnapshot: ticket.execSnapshot,
+      cancelledAt: ticket.cancelledAt,
+      acceptedAt: ticket.acceptedAt,
+      revertedByTicketNo: ticket.revertedByTicketNo,
+    }).display_status;
+    if (currentStatus !== "awaiting_acceptance") {
+      throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能验收" });
+    }
+
+    const now = this.now();
+    const body = dto.verdict === "ok" ? (dto.body?.trim() || "验收通过") : dto.body!.trim();
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        await this.touchAndLockTicket(tx, ticket.id, now);
+        const latest = await tx.agentTicket.findUnique({ where: { id: ticket.id } });
+        if (!latest) {
+          throw new NotFoundException({ code: "TICKET_NOT_FOUND", message: "工单不存在" });
+        }
+        const status = resolveDisplayStatus({
+          execState: latest.execState,
+          execSnapshot: latest.execSnapshot,
+          cancelledAt: latest.cancelledAt,
+          acceptedAt: latest.acceptedAt,
+          revertedByTicketNo: latest.revertedByTicketNo,
+        }).display_status;
+        if (status !== "awaiting_acceptance") {
+          throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能验收" });
+        }
+        const message = await tx.agentTicketMessage.create({
+          data: {
+            ticketId: latest.id,
+            authorId: user.id,
+            kind: "acceptance",
+            body,
+            clientRequestId: dto.client_request_id,
+            createdAt: now,
+          },
+        });
+
+        if (dto.verdict === "ok") {
+          const updated = await tx.agentTicket.update({
+            where: { id: latest.id },
+            data: {
+              acceptedAt: now,
+              acceptedBy: user.id,
+              acceptanceKind: perms.acceptanceKind,
+              updatedAt: now,
+            },
+          });
+          await this.audit.record(
+            "agent_ticket.accept_ok",
+            "agent_ticket",
+            user.id,
+            latest.id,
+            {
+              client_request_id: dto.client_request_id,
+              acceptance_kind: perms.acceptanceKind,
+            },
+            tx,
+          );
+          return {
+            ticket_id: updated.id,
+            verdict: "ok",
+            command_id: null,
+            acceptance_kind: updated.acceptanceKind,
+            display_status: resolveDisplayStatus({
+              execState: updated.execState,
+              execSnapshot: updated.execSnapshot,
+              cancelledAt: updated.cancelledAt,
+              acceptedAt: updated.acceptedAt,
+              revertedByTicketNo: updated.revertedByTicketNo,
+            }).display_status,
+          };
+        }
+
+        const cmd = await tx.agentTicketCommand.create({
+          data: {
+            ticketId: latest.id,
+            type: "append",
+            actorId: user.id,
+            clientRequestId: dto.client_request_id,
+            payload: {
+              text: body,
+              message_id: message.id,
+              attachments: [],
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.audit.record(
+          "agent_ticket.accept_not_ok",
+          "agent_ticket",
+          user.id,
+          latest.id,
+          {
+            client_request_id: dto.client_request_id,
+            message_id: message.id,
+            command_id: cmd.id,
+          },
+          tx,
+        );
+        return {
+          ticket_id: latest.id,
+          verdict: "not_ok",
+          command_id: cmd.id,
+          acceptance_kind: null,
+          display_status: status,
+        };
+      });
+      if (dto.verdict === "not_ok") {
+        this.commands.notifyCommandAvailable();
+      }
+      return result;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const retried = await this.matchExistingAcceptance(ticket, dto);
+        if (retried) return retried;
+      }
+      throw error;
+    }
+  }
+
+  async downloadAttachment(user: CurrentUser, ticketId: string, attachmentId: string) {
+    const roleKeys = await this.readActiveRoleKeys(user.id);
+    const { ticket, readLevel } = await this.loadTicketForRead(ticketId, user.id, roleKeys);
+    if (readLevel !== "full") {
+      throw new NotFoundException({ code: "ATTACHMENT_NOT_FOUND", message: "附件不存在" });
+    }
+    const direct = await this.prisma.attachmentLink.findFirst({
+      where: { entityType: "agent_ticket", entityId: ticket.id, attachmentId },
+      select: { id: true },
+    });
+    if (!direct) {
+      const messages = await this.prisma.agentTicketMessage.findMany({
+        where: { ticketId: ticket.id },
+        select: { id: true },
+      });
+      const msgIds = messages.map((m) => m.id);
+      const viaMessage = msgIds.length > 0
+        ? await this.prisma.attachmentLink.findFirst({
+            where: { entityType: "agent_ticket_message", entityId: { in: msgIds }, attachmentId },
+            select: { id: true },
+          })
+        : null;
+      if (!viaMessage) {
+        throw new NotFoundException({ code: "ATTACHMENT_NOT_FOUND", message: "附件不存在" });
+      }
+    }
+    return this.attachments.download(attachmentId);
+  }
+}

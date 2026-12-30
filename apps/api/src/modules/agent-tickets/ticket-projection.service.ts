@@ -152,10 +152,17 @@ export class TicketProjectionService {
     if (ticket.botTicketId === botTicketId && ticket.ticketNo === ticketNo) {
       return;
     }
-    await tx.agentTicket.update({
-      where: { id: ticketId },
-      data: { botTicketId, ticketNo },
-    });
+    try {
+      await tx.agentTicket.update({
+        where: { id: ticketId },
+        data: { botTicketId, ticketNo },
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException({ code: "TICKET_IDENTITY_CONFLICT", message: "工单身份标识或编号已被占用" });
+      }
+      throw error;
+    }
   }
 
   async markSubmitRejected(tx: DbClient, ticketId: string, summary: string, at: Date): Promise<void> {
@@ -163,7 +170,7 @@ export class TicketProjectionService {
       where: { id: ticketId },
       select: { execSnapshot: true, lastSeq: true },
     });
-    if (!ticket || ticket.lastSeq > 0) {
+    if (!ticket || ticket.lastSeq > 0 || ticket.execSnapshot !== null) {
       return;
     }
     const prev = asObject(ticket.execSnapshot);
