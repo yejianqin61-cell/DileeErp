@@ -8,6 +8,7 @@ import {
   AcceptTicketDto,
   AppendMessageDto,
   CreateTicketDto,
+  CreateTicketFromDraftDto,
   ListTicketsQueryDto,
   TicketActionDto,
 } from "./tickets.dto";
@@ -43,6 +44,11 @@ export class TicketsController {
     @Res() response: Response,
   ) {
     await this.events.subscribe(response, user.id, request.headers["last-event-id"]);
+  }
+
+  @Post("from-draft")
+  async createFromDraft(@CurrentUser() user: CurrentUserType, @Body() dto: CreateTicketFromDraftDto) {
+    return this.tickets.createTicketFromDraft(user, dto);
   }
 
   @Get(":id")

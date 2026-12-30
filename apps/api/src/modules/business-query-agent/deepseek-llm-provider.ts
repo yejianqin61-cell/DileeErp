@@ -3,8 +3,9 @@ import { generateText, jsonSchema, stepCountIs, streamText, tool as defineTool, 
 import { createDeepSeek } from "@ai-sdk/deepseek";
 import type { AgentLlmMessage, AgentLlmPlan, AgentLlmProvider, AgentLlmStreamChunk } from "./llm-provider";
 import { mapModelError } from "./model-errors";
+import { isTicketIntakeEnabled, TICKET_MODULES } from "../agent-tickets/ticket-intake-utils";
 import { GAP_MISSING, GAP_MISSING_PARAMS } from "./tools/report-gap";
-import { AGENT_TOOLS, CATALOG_TOOL, DECLARE_GAP_OPERATION, DESCRIBE_MODULE_OPERATION, GAP_TOOL, TOOL_CAPABILITIES, type AgentCallableToolName, type AgentToolName } from "./tools/tool-registry";
+import { AGENT_TOOLS, CATALOG_TOOL, DECLARE_GAP_OPERATION, DESCRIBE_MODULE_OPERATION, GAP_TOOL, TICKET_ASK_OPERATION, TICKET_DRAFT_OPERATION, TICKET_INTAKE_TOOL, TOOL_CAPABILITIES, type AgentCallableToolName, type AgentToolName } from "./tools/tool-registry";
 
 /**
  * DeepSeek provider（R-4）：模型协议、参数解析与消息组装交给 AI SDK，
@@ -81,17 +82,45 @@ function gapInputSchema(tools: readonly AgentToolName[]) {
   });
 }
 
+const TICKET_INTAKE_DESCRIPTION = "需求与问题提单工具。信息不清时用 operation=ask 追问用户（最多 2 轮，每轮 1–3 个业务语言问题）；信息清楚后用 operation=draft 生成工单草稿供用户核对并点击「确认建单」。本工具不会直接建单。";
+
+function ticketIntakeInputSchema() {
+  return jsonSchema<Record<string, unknown>>({
+    type: "object",
+    properties: {
+      operation: { type: "string", enum: [TICKET_ASK_OPERATION, TICKET_DRAFT_OPERATION], description: "ask 追问，draft 起草工单草稿" },
+      questions: { type: "array", items: { type: "string" }, description: "仅 ask：1–3 个问题，每条 ≤100 字" },
+      title: { type: "string", description: "仅 draft：标题，≤60 字" },
+      goal: { type: "string", description: "仅 draft：目标描述，≤1000 字" },
+      acceptance: { type: "array", items: { type: "string" }, description: "仅 draft：验收标准 1–5 条，每条 ≤200 字" },
+      module: { type: "string", enum: [...TICKET_MODULES], description: "仅 draft：所属模块" },
+      page_path: { type: "string", description: "仅 draft：页面路径，如 /sales/orders" },
+      finance_related: { type: "boolean", description: "仅 draft：是否涉及财务数据" },
+      open_questions: { type: "array", items: { type: "string" }, description: "仅 draft：待确认事项，≤5 条，每条 ≤200 字" },
+      quotes: { type: "array", items: { type: "string" }, description: "仅 draft：逐字引用的用户原话片段，≤10 条" },
+    },
+    required: ["operation"],
+    additionalProperties: false,
+  });
+}
+
 export class DeepSeekLlmProvider implements AgentLlmProvider {
   readonly name: string;
   private readonly timeoutMs: number;
   private readonly modelName: string;
   private readonly model: LanguageModel;
+  private readonly intakeEnabled?: boolean;
 
-  constructor(config: DeepSeekProviderConfig & { modelOverride?: LanguageModel }) {
+  constructor(config: DeepSeekProviderConfig & { modelOverride?: LanguageModel; intakeEnabled?: boolean }) {
     this.modelName = config.model ?? "deepseek-chat";
     this.name = this.modelName;
     this.model = config.modelOverride ?? createDeepSeek({ apiKey: config.apiKey, ...(config.baseURL ? { baseURL: config.baseURL } : {}) })(this.modelName);
     this.timeoutMs = config.timeoutMs ?? 60_000;
+    this.intakeEnabled = config.intakeEnabled;
+  }
+
+  private isIntakeEnabled(): boolean {
+    return this.intakeEnabled ?? isTicketIntakeEnabled();
   }
 
   private composeSignal(signal: AbortSignal): AbortSignal {
@@ -145,6 +174,9 @@ export class DeepSeekLlmProvider implements AgentLlmProvider {
     if (tools.length > 0) {
       set[GAP_TOOL] = defineTool({ description: GAP_TOOL_DESCRIPTION, inputSchema: gapInputSchema(tools) });
       set[CATALOG_TOOL] = defineTool({ description: CATALOG_TOOL_DESCRIPTION, inputSchema: catalogInputSchema(tools) });
+      if (this.isIntakeEnabled()) {
+        set[TICKET_INTAKE_TOOL] = defineTool({ description: TICKET_INTAKE_DESCRIPTION, inputSchema: ticketIntakeInputSchema() });
+      }
     }
     return set;
   }
@@ -161,7 +193,8 @@ export class DeepSeekLlmProvider implements AgentLlmProvider {
       });
       const toolCalls = [];
       for (const call of result.toolCalls) {
-        const local = call.toolName === CATALOG_TOOL || call.toolName === GAP_TOOL;
+        const intakeAllowed = this.isIntakeEnabled() && call.toolName === TICKET_INTAKE_TOOL;
+        const local = call.toolName === CATALOG_TOOL || call.toolName === GAP_TOOL || intakeAllowed;
         if (!local && !tools.includes(call.toolName as AgentToolName)) continue; // 未授权工具名直接丢弃
         const parsed = (typeof call.input === "string" ? safeParse(call.input) : call.input) as { operation?: unknown } | null;
         const declared = typeof parsed?.operation === "string" ? parsed.operation : "";

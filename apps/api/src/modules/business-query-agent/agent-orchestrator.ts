@@ -5,9 +5,12 @@ import type { AgentLlmMessage, AgentLlmPlan, AgentLlmProvider, AgentLlmToolCall,
 import type { QueryFact } from "./tools/query-fact";
 import { resolveAccessLevel, lowerAccessLevel, type AgentAccessLevel } from "./access-level";
 import type { AgentRoleReader } from "./query-permission.guard";
-import { CATALOG_TOOL, GAP_TOOL, toolRegistry } from "./tools/tool-registry";
-import { checkGap, type ExecutedOperation, type GapCheckResult } from "./tools/gap-check";
+import { isTicketIntakeEnabled } from "../agent-tickets/ticket-intake-utils";
+import { CATALOG_TOOL, GAP_TOOL, TICKET_ASK_OPERATION, TICKET_DRAFT_OPERATION, TICKET_INTAKE_TOOL, toolRegistry } from "./tools/tool-registry";
+import { checkGap, MONEY_TERMS, type ExecutedOperation, type GapCheckResult } from "./tools/gap-check";
 import { parseGapDeclaration } from "./tools/report-gap";
+import { assembleOriginalText, parseTicketAsk, parseTicketDraft, TICKET_ASK_LIMIT_RUNS } from "./tools/ticket-intake";
+import type { SimilarTicketFinder } from "./similar-tickets";
 import { describeModule } from "./tools/tool-catalog";
 import { buildSystemPrompt } from "./tools/system-prompt";
 import type { ToolCall, ToolExecutor } from "./tools/tool-executor";
@@ -107,12 +110,20 @@ function rowCount(data: unknown): number {
   return data === null || data === undefined ? 0 : 1;
 }
 
-export type AgentOrchestratorOptions = { runTimeoutMs?: number; observability?: AgentObservability; gapCandidates?: { record(input: GapReportInput): Promise<unknown> } };
+export type AgentOrchestratorOptions = {
+  runTimeoutMs?: number;
+  observability?: AgentObservability;
+  gapCandidates?: { record(input: GapReportInput): Promise<unknown> };
+  intakeEnabled?: boolean;
+  similarTickets?: SimilarTicketFinder;
+};
 
 export class AgentOrchestrator {
   private readonly runTimeoutMs: number;
   private readonly observability?: AgentObservability;
   private readonly gapCandidates?: AgentOrchestratorOptions["gapCandidates"];
+  private readonly intakeEnabledOverride?: boolean;
+  private readonly similarTickets?: SimilarTicketFinder;
   /** 内部错误的服务端堆栈日志（R-11）：只进服务端日志，不进 SSE 事件与对外信封。 */
   private readonly logger = new Logger("business-query-agent");
 
@@ -127,6 +138,12 @@ export class AgentOrchestrator {
     this.runTimeoutMs = options?.runTimeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
     this.observability = options?.observability;
     this.gapCandidates = options?.gapCandidates;
+    this.intakeEnabledOverride = options?.intakeEnabled;
+    this.similarTickets = options?.similarTickets;
+  }
+
+  private isIntakeEnabled(): boolean {
+    return this.intakeEnabledOverride ?? isTicketIntakeEnabled();
   }
 
   async run(run: AgentRunRow, principal: AgentPrincipal, signal: AbortSignal, contextRunIds?: readonly string[]): Promise<void> {
@@ -152,8 +169,9 @@ export class AgentOrchestrator {
     const history = this.context
       ? await this.context.history(principal.user.id, run.sessionId, run.accessLevel as AgentAccessLevel, contextRunIds)
       : [];
+    const intakeEnabled = this.isIntakeEnabled();
     const messages: AgentLlmMessage[] = [
-      { role: "system", content: buildSystemPrompt(run.accessLevel as AgentAccessLevel) },
+      { role: "system", content: buildSystemPrompt(run.accessLevel as AgentAccessLevel, intakeEnabled) },
       ...history,
       { role: "user", content: run.question },
     ];
@@ -173,6 +191,7 @@ export class AgentOrchestrator {
     const refCounter = { value: maxRefIndex(searchRefs) };
     const executed: ExecutedOperation[] = [];
     const declaredGaps = new Set<string>();
+    const intakeState = { asked: false, drafted: false };
     let attempted = 0;
     let modelSteps = 0;
     let recoverableFailures = 0;
@@ -212,6 +231,18 @@ export class AgentOrchestrator {
           if (call.tool === GAP_TOOL) {
             const checked = await this.declareGap(run, principal, call, executed, declaredGaps);
             messages.push({ role: "tool", id: call.id, tool: call.tool, operation: call.operation, args: call.args, content: JSON.stringify(checked.accepted ? { result: "已记录" } : { error: { code: checked.code, message: checked.message } }) });
+            continue;
+          }
+          if (call.tool === TICKET_INTAKE_TOOL && intakeEnabled) {
+            const intakeResult = await this.handleTicketIntake(run, principal, call, intakeState, contextRunIds);
+            messages.push({
+              role: "tool",
+              id: call.id,
+              tool: call.tool,
+              operation: call.operation,
+              args: call.args,
+              content: JSON.stringify(intakeResult.ok ? { result: intakeResult.message } : { error: { code: intakeResult.code, message: intakeResult.message } }),
+            });
             continue;
           }
           await this.appendToolArgs(runId, call);
@@ -480,6 +511,116 @@ export class AgentOrchestrator {
     await this.state.transitionAndAppend(runId, { from: "querying", events: [{ type: "tool_status", payload: { tool: call.tool, operation: call.operation, status, ...(errorCode ? { code: errorCode } : {}) } }] });
     this.observability?.record(runId, { kind: "tool_executed", user_id: principal.user.id, access_level: principal.accessLevel, operation: call.operation, status, result_rows: 0, duration_ms: Date.now() - startedAt, ...(errorCode ? { error_code: errorCode } : {}) });
     return result;
+  }
+
+  private async handleTicketIntake(
+    run: AgentRunRow,
+    principal: AgentPrincipal,
+    call: AgentLlmToolCall,
+    intakeState: { asked: boolean; drafted: boolean },
+    contextRunIds?: readonly string[],
+  ): Promise<{ ok: true; message: string } | { ok: false; code: string; message: string }> {
+    const runId = run.id;
+    const accessLevel = run.accessLevel as AgentAccessLevel;
+    await this.state.transitionAndAppend(runId, { from: "querying", events: [{ type: "tool_status", payload: { tool: call.tool, operation: call.operation, status: "running" } }] });
+    const startedAt = Date.now();
+    const finish = async (result: { ok: true; message: string } | { ok: false; code: string; message: string }) => {
+      const status = result.ok ? "completed" : "failed";
+      await this.state.transitionAndAppend(runId, {
+        from: "querying",
+        events: [{ type: "tool_status", payload: { tool: call.tool, operation: call.operation, status, ...(result.ok ? {} : { code: result.code }) } }],
+      });
+      this.observability?.record(runId, {
+        kind: "tool_executed",
+        user_id: principal.user.id,
+        access_level: principal.accessLevel,
+        operation: call.operation,
+        status,
+        result_rows: 0,
+        duration_ms: Date.now() - startedAt,
+        ...(result.ok ? {} : { error_code: result.code }),
+      });
+      return result;
+    };
+
+    const allRuns = await this.state.listRuns(run.sessionId, principal.user.id).catch(() => [] as AgentRunRow[]);
+    const priorReadable = allRuns.filter(
+      (item) => item.id !== runId && (accessLevel === "full" || item.accessLevel !== "full"),
+    );
+
+    if (call.operation === TICKET_ASK_OPERATION) {
+      if (intakeState.drafted) {
+        return finish({ ok: false, code: "TICKET_INTAKE_CONFLICT", message: "本轮已生成草稿，不能再追问" });
+      }
+      if (intakeState.asked) {
+        return finish({ ok: false, code: "TICKET_ASK_LIMIT", message: "同一轮只允许追问一次，请把问题合并或结束本轮" });
+      }
+      let askRunCount = 0;
+      for (let i = priorReadable.length - 1; i >= 0; i -= 1) {
+        const events = await this.state.eventsAfter(priorReadable[i].id, 0).catch(() => []);
+        if (events.some((event) => event.type === "ticket_draft")) break;
+        if (events.some((event) => event.type === "ticket_ask")) askRunCount += 1;
+      }
+      if (askRunCount >= TICKET_ASK_LIMIT_RUNS) {
+        return finish({
+          ok: false,
+          code: "TICKET_ASK_LIMIT",
+          message: "本会话已追问 2 轮，请直接调用 draft 起草工单，把不清楚处写进 open_questions",
+        });
+      }
+      const parsed = parseTicketAsk(call.args);
+      if (!parsed.ok) return finish(parsed);
+      await this.state.transitionAndAppend(runId, {
+        from: "querying",
+        events: [{ type: "ticket_ask", payload: { questions: parsed.value.questions } }],
+      });
+      intakeState.asked = true;
+      return finish({ ok: true, message: "把这些问题用自然语言问用户，然后结束本轮。" });
+    }
+
+    if (call.operation === TICKET_DRAFT_OPERATION) {
+      if (intakeState.asked) {
+        return finish({ ok: false, code: "TICKET_INTAKE_CONFLICT", message: "本轮已经追问过，请先结束本轮等待用户回答" });
+      }
+      if (intakeState.drafted) {
+        return finish({ ok: false, code: "TICKET_INTAKE_CONFLICT", message: "本轮已经生成过草稿" });
+      }
+      const parsed = parseTicketDraft(call.args);
+      if (!parsed.ok) return finish(parsed);
+      const contextQuestions = priorReadable
+        .filter((item) => !contextRunIds || contextRunIds.includes(item.id))
+        .map((item) => item.question);
+      const assembled = assembleOriginalText(parsed.value.quotes, contextQuestions, run.question);
+      if (!assembled.ok) return finish(assembled);
+      const originalText = assembled.value;
+      const financeRelated = parsed.value.finance_related || MONEY_TERMS.test(originalText) || MONEY_TERMS.test(parsed.value.goal);
+      const similar = this.similarTickets
+        ? await this.similarTickets(principal.user.id, parsed.value.title, originalText).catch(() => [])
+        : [];
+      await this.state.transitionAndAppend(runId, {
+        from: "querying",
+        events: [
+          {
+            type: "ticket_draft",
+            payload: {
+              title: parsed.value.title,
+              goal: parsed.value.goal,
+              acceptance: parsed.value.acceptance,
+              module: parsed.value.module,
+              page_path: parsed.value.page_path,
+              finance_related: financeRelated,
+              open_questions: parsed.value.open_questions,
+              original_text: originalText,
+              similar,
+            },
+          },
+        ],
+      });
+      intakeState.drafted = true;
+      return finish({ ok: true, message: "草稿已生成，请用户核对草稿并点「确认建单」。绝不声称已经建单。" });
+    }
+
+    return finish({ ok: false, code: "TICKET_INTAKE_ARGUMENT_INVALID", message: `未知 operation：${call.operation}` });
   }
 
   private async executeTool(runId: string, principal: AgentPrincipal, call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {

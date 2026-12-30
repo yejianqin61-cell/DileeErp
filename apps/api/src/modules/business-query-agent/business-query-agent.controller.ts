@@ -1,6 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
 import { AuthenticationGuard } from "../../platform/authorization/authentication.guard";
+import { resolveDisplayStatus } from "../agent-tickets/display-status";
 import { AgentStateManager, AgentStateTransitionError } from "./state-manager";
 import { CreateRunDto, UpdateSessionDto } from "./business-query-agent.dto";
 import { AgentOrchestrator } from "./agent-orchestrator";
@@ -70,17 +71,58 @@ export class BusinessQueryAgentController {
     await this.requireSession(sessionId, principal.user.id);
     const runs = await this.state.listRuns(sessionId, principal.user.id);
     const visible = runs.filter((run) => isReadableAt(principal, run));
+    const draftEvents = await this.state.listTicketDraftEvents(runs.map((run) => run.id));
+    const draftByRunId = new Map<string, (typeof draftEvents)[number]>();
+    let latestDraftRunCreatedAt: number | null = null;
+    const runCreatedAtById = new Map(runs.map((run) => [run.id, run.createdAt.getTime()]));
+    for (const event of draftEvents) {
+      draftByRunId.set(event.runId, event);
+      const createdAt = runCreatedAtById.get(event.runId) ?? 0;
+      if (latestDraftRunCreatedAt === null || createdAt > latestDraftRunCreatedAt) {
+        latestDraftRunCreatedAt = createdAt;
+      }
+    }
+    const draftRunIds = [...draftByRunId.keys()];
+    const tickets = await this.state.listTicketsByClientRequestIds(
+      principal.user.id,
+      draftRunIds.map((id) => `run:${id}`),
+    );
+    const ticketByKey = new Map(tickets.map((ticket) => [ticket.clientRequestId, ticket]));
     const data = [];
     for (const run of visible) {
       const events = await this.state.eventsAfter(run.id, 0);
       const deltas = events.filter((event) => event.type === "answer_delta").map((event) => String((event.payload as { text?: unknown }).text ?? ""));
       const sources = events.filter((event) => event.type === "source").flatMap((event) => (event.payload as { sources?: unknown[] }).sources ?? []);
+      const draftEvent = draftByRunId.get(run.id);
+      let ticketDraft: Record<string, unknown> | null = null;
+      if (draftEvent) {
+        const matched = ticketByKey.get(`run:${run.id}`);
+        const isSuperseded = !matched && latestDraftRunCreatedAt !== null && run.createdAt.getTime() < latestDraftRunCreatedAt;
+        ticketDraft = {
+          ...(draftEvent.payload as Record<string, unknown>),
+          status: matched ? "submitted" : isSuperseded ? "superseded" : "open",
+          ticket: matched
+            ? {
+                id: matched.id,
+                ticket_no: matched.ticketNo,
+                display_status: resolveDisplayStatus({
+                  execState: matched.execState,
+                  execSnapshot: matched.execSnapshot,
+                  cancelledAt: matched.cancelledAt,
+                  acceptedAt: matched.acceptedAt,
+                  revertedByTicketNo: matched.revertedByTicketNo,
+                }).display_status,
+              }
+            : null,
+        };
+      }
       data.push({
         run_id: run.id,
         state: run.state,
         question: run.question,
         answer: run.answer ?? deltas.join(""),
         sources,
+        ticket_draft: ticketDraft,
         latest_seq: events.length ? events[events.length - 1].seq : 1,
         error_code: run.errorCode,
         access_level: run.accessLevel,

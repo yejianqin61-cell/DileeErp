@@ -15,6 +15,7 @@ import { AuditService } from "../../platform/audit/audit.service";
 import type { CurrentUser } from "../../platform/auth/auth.service";
 import { PrismaService } from "../../platform/database/prisma.service";
 import { resolveDisplayStatus } from "./display-status";
+import { formatTicketBrief, normalizePagePath } from "./ticket-intake-utils";
 import { TicketCommandsService } from "./ticket-commands.service";
 import { TicketEventsService } from "./ticket-events.service";
 import { TicketNotificationsService } from "./ticket-notifications.service";
@@ -33,6 +34,7 @@ import type {
   AcceptTicketDto,
   AppendMessageDto,
   CreateTicketDto,
+  CreateTicketFromDraftDto,
   ListTicketsQueryDto,
   TicketActionDto,
 } from "./tickets.dto";
@@ -503,6 +505,186 @@ export class TicketsService {
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         const retried = await this.matchExistingCreate(user.id, dto, title, visibility, attachmentIds);
+        if (retried) return retried;
+      }
+      throw error;
+    }
+  }
+
+  private async findExistingFromDraft(userId: string, clientRequestId: string) {
+    const existing = await this.prisma.agentTicket.findFirst({
+      where: { requesterId: userId, clientRequestId },
+    });
+    if (!existing) return null;
+    const cmd = await this.prisma.agentTicketCommand.findFirst({
+      where: { ticketId: existing.id, type: "submit" },
+      orderBy: { queueNo: "asc" },
+      select: { id: true },
+    });
+    return {
+      id: existing.id,
+      ticket_no: existing.ticketNo,
+      command_id: cmd?.id ?? null,
+      visibility: existing.visibility,
+      title: existing.title,
+      display_status: resolveDisplayStatus({
+        execState: existing.execState,
+        execSnapshot: existing.execSnapshot,
+        cancelledAt: existing.cancelledAt,
+        acceptedAt: existing.acceptedAt,
+        revertedByTicketNo: existing.revertedByTicketNo,
+      }).display_status,
+      already_submitted: true,
+    };
+  }
+
+  async createTicketFromDraft(user: CurrentUser, dto: CreateTicketFromDraftDto) {
+    this.assertEnabled();
+    await this.readActiveRoleKeys(user.id);
+
+    const run = await this.prisma.agentRun.findFirst({
+      where: { id: dto.run_id, userId: user.id },
+      select: { id: true, sessionId: true, createdAt: true },
+    });
+    if (!run) {
+      throw new NotFoundException({ code: "DRAFT_NOT_FOUND", message: "草稿不存在" });
+    }
+    const draftEvent = await this.prisma.agentRunEvent.findFirst({
+      where: { runId: run.id, type: "ticket_draft" },
+      orderBy: { seq: "desc" },
+      select: { id: true, payload: true, createdAt: true },
+    });
+    if (!draftEvent) {
+      throw new NotFoundException({ code: "DRAFT_NOT_FOUND", message: "草稿不存在" });
+    }
+
+    const clientRequestId = `run:${run.id}`;
+    const existing = await this.findExistingFromDraft(user.id, clientRequestId);
+    if (existing) return existing;
+
+    const newerRuns = await this.prisma.agentRun.findMany({
+      where: {
+        sessionId: run.sessionId,
+        userId: user.id,
+        id: { not: run.id },
+        createdAt: { gt: run.createdAt },
+      },
+      select: { id: true },
+    });
+    if (newerRuns.length > 0) {
+      const newerDraft = await this.prisma.agentRunEvent.findFirst({
+        where: {
+          type: "ticket_draft",
+          runId: { in: newerRuns.map((item) => item.id) },
+        },
+        select: { id: true },
+      });
+      if (newerDraft) {
+        throw new ConflictException({
+          code: "DRAFT_SUPERSEDED",
+          message: "该草稿已被更新的草稿替代，请使用最新草稿提交",
+        });
+      }
+    }
+
+    const payload = asRecord(draftEvent.payload);
+    const originalText = typeof payload?.original_text === "string" ? payload.original_text : "";
+    const title = dto.title.trim();
+    const pagePath = normalizePagePath(dto.page_path);
+    const brief = formatTicketBrief({
+      goal: dto.goal,
+      acceptance: dto.acceptance,
+      open_questions: dto.open_questions,
+    });
+    const visibility = resolveTicketVisibility({
+      financeRelated: dto.finance_related,
+      module: dto.module,
+      pagePath,
+    });
+    const orderedAttachmentIds = dedupIdsPreserveOrder(dto.attachment_ids);
+    const now = this.now();
+
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, orderedAttachmentIds);
+        const ticket = await tx.agentTicket.create({
+          data: {
+            source: "web",
+            requesterId: user.id,
+            title,
+            originalText,
+            brief,
+            module: dto.module ?? null,
+            pagePath,
+            visibility,
+            clientRequestId,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        if (ownedAttachments.length > 0) {
+          await tx.attachmentLink.createMany({
+            data: ownedAttachments.map((att, index) => ({
+              attachmentId: att.id,
+              entityType: "agent_ticket",
+              entityId: ticket.id,
+              createdBy: user.id,
+              updatedBy: user.id,
+              createdAt: new Date(now.getTime() + index),
+              updatedAt: new Date(now.getTime() + index),
+            })),
+          });
+        }
+        const cmd = await tx.agentTicketCommand.create({
+          data: {
+            ticketId: ticket.id,
+            type: "submit",
+            actorId: user.id,
+            clientRequestId,
+            payload: {
+              text: originalText,
+              brief,
+              title,
+              page_path: pagePath,
+              attachments: ownedAttachments.map((att) => ({ id: att.id, file_name: att.fileName })),
+            },
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await this.audit.record(
+          "agent_ticket.create",
+          "agent_ticket",
+          user.id,
+          ticket.id,
+          {
+            source: "chat",
+            session_id: run.sessionId,
+            run_id: run.id,
+            client_request_id: clientRequestId,
+            command_id: cmd.id,
+            visibility,
+            module: dto.module ?? null,
+            attachment_count: ownedAttachments.length,
+          },
+          tx,
+        );
+        return {
+          id: ticket.id,
+          ticket_no: ticket.ticketNo,
+          command_id: cmd.id,
+          visibility: ticket.visibility,
+          title: ticket.title,
+          display_status: "queued",
+          already_submitted: false,
+        };
+      });
+      this.commands.notifyCommandAvailable();
+      this.events.emitChanged();
+      return created;
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        const retried = await this.findExistingFromDraft(user.id, clientRequestId);
         if (retried) return retried;
       }
       throw error;

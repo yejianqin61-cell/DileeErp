@@ -18,7 +18,7 @@ export const AGENT_TERMINAL_STATES = ["completed", "failed", "cancelled"] as con
  * 事件类型。前 8 种是 SSE 契约（工程布局「JSON 与 SSE 协议」）；`tool_args` 是**内部事件**：
  * 只落库供取证，传输层不重放、不推送（见 stream-transport 的 INTERNAL_EVENT_TYPES）。
  */
-export const AGENT_EVENT_TYPES = ["state", "tool_status", "tool_args", "order_ref", "gap_declared", "answer_delta", "source", "usage", "completed", "cancelled", "error"] as const;
+export const AGENT_EVENT_TYPES = ["state", "tool_status", "tool_args", "order_ref", "gap_declared", "ticket_ask", "ticket_draft", "answer_delta", "source", "usage", "completed", "cancelled", "error"] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 export type AgentRunEventInput = { type: AgentEventType; payload: Record<string, unknown> };
 
@@ -140,6 +140,37 @@ export class AgentStateManager {
   /** 断线重放与轮询的读取口；调用方必须先经 findRun 验归属。 */
   async eventsAfter(runId: string, afterSeq: number) {
     return this.prisma.agentRunEvent.findMany({ where: { runId, seq: { gt: afterSeq } }, orderBy: { seq: "asc" } });
+  }
+
+  async listTicketDraftEvents(runIds: readonly string[]) {
+    if (runIds.length === 0) return [];
+    return this.prisma.agentRunEvent.findMany({
+      where: { runId: { in: [...runIds] }, type: "ticket_draft" },
+      orderBy: { seq: "asc" },
+    });
+  }
+
+  async listTicketsByClientRequestIds(userId: string, clientRequestIds: readonly string[]) {
+    if (clientRequestIds.length === 0) return [];
+    const client = this.prisma as unknown as {
+      agentTicket?: {
+        findMany: PrismaClient["agentTicket"]["findMany"];
+      };
+    };
+    if (!client.agentTicket) return [];
+    return client.agentTicket.findMany({
+      where: { requesterId: userId, clientRequestId: { in: [...clientRequestIds] } },
+      select: {
+        id: true,
+        ticketNo: true,
+        clientRequestId: true,
+        execState: true,
+        execSnapshot: true,
+        cancelledAt: true,
+        acceptedAt: true,
+        revertedByTicketNo: true,
+      },
+    });
   }
 
   /**
