@@ -18,6 +18,7 @@ export const en: Record<keyof typeof zh, string> = {
   historyHint: "Browse your past conversations",
   newConversationHint: "Start a new conversation",
   busyHint: "A query is running. Wait for it or stop it first",
+  busyDeleteCurrentHint: "This conversation is running and cannot be deleted yet",
   settings: "Settings",
   theme: "Theme",
   themeSystem: "System",

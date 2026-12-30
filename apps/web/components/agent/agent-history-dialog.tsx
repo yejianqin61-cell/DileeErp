@@ -11,7 +11,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
 import styles from "./agent-history-dialog.module.css";
 
-export type AgentHistoryEntry = Omit<AgentSessionSummary, "title"> & { title: string; runCount: number };
+export type AgentHistoryEntry = Omit<AgentSessionSummary, "title"> & { title: string; runCount: number | null };
 
 export function AgentHistoryDialog({
   open, onOpenChange, entries, loading, error, actionError, currentSessionId, truncated, onSelect, onReload, onRename, onDelete,
@@ -71,7 +71,7 @@ export function AgentHistoryDialog({
                   ? <input className={`ui-input ${styles.main}`} aria-label={t("sessionName")} autoFocus maxLength={100} value={editing.title} onChange={(event) => setEditing({ sessionId: entry.session_id, title: event.target.value })} onKeyDown={handleKeyDown} />
                   : <button type="button" className={`agent-history-item ${styles.main}`} aria-current={entry.session_id === currentSessionId ? "true" : undefined} onClick={() => onSelect(entry.session_id)} data-testid="agent-history-item" data-session-id={entry.session_id}>
                     <span className="agent-history-item-title">{entry.title}</span>
-                    <span className="agent-history-item-meta">{t("historyMeta", { time: formatBeijingShort(entry.updated_at), count: entry.runCount })}</span>
+                    <span className="agent-history-item-meta">{entry.runCount === null ? formatBeijingShort(entry.updated_at) : t("historyMeta", { time: formatBeijingShort(entry.updated_at), count: entry.runCount })}</span>
                   </button>}
                 <Button variant="ghost" size="icon" title={t("rename")} aria-label={t("rename")} onClick={() => setEditing({ sessionId: entry.session_id, title: entry.title })}><Pencil size={14} /></Button>
                 <Button variant="ghost" size="icon" title={t("remove")} aria-label={t("remove")} onClick={() => setRemoving(entry.session_id)}><Trash2 size={14} /></Button>

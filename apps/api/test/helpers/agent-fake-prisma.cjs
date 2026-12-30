@@ -64,6 +64,30 @@ function createPrisma() {
     },
   };
   db.$transaction = async (fn) => fn(db);
+  db.$queryRaw = async (sql) => {
+    const values = Array.isArray(sql?.values) ? sql.values : [];
+    const text = Array.isArray(sql?.strings) ? sql.strings.join("?") : "";
+    if (!text.toUpperCase().includes("DISTINCT ON")) return [];
+    const [userId, ...sessionIds] = values;
+    const sessionSet = new Set(sessionIds);
+    const matching = store.runs
+      .filter((row) => row.userId === userId && sessionSet.has(row.sessionId) && String(row.question ?? "").trim().length > 0)
+      .sort((a, b) => {
+        const sidCmp = String(a.sessionId).localeCompare(String(b.sessionId));
+        if (sidCmp !== 0) return sidCmp;
+        const timeDiff = (a.createdAt instanceof Date ? a.createdAt.getTime() : a.createdAt) - (b.createdAt instanceof Date ? b.createdAt.getTime() : b.createdAt);
+        if (timeDiff !== 0) return timeDiff;
+        return String(a.id).localeCompare(String(b.id));
+      });
+    const seen = new Set();
+    const result = [];
+    for (const row of matching) {
+      if (seen.has(row.sessionId)) continue;
+      seen.add(row.sessionId);
+      result.push({ session_id: row.sessionId, question: row.question });
+    }
+    return result;
+  };
   return db;
 }
 

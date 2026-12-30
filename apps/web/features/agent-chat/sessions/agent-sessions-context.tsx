@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiClientError, apiDelete, apiGet, apiPatch } from "../../../lib/api-client";
 import type { AgentSessionSummary } from "../../../lib/agent-chat";
 import { formatBeijingDate } from "../../../lib/audit-time";
+import { useSessionProfile } from "../../../lib/session-context";
 import { translatorFor } from "../i18n";
 import { AgentSettingsContext } from "../settings/settings";
 
@@ -28,11 +29,13 @@ export type AgentSessionsContextValue = {
   loading: boolean;
   loaded: boolean;
   error: string;
+  errorCause: unknown;
   actionError: string;
   currentSessionId: string | null;
   busy: boolean;
   reload: () => Promise<void>;
   upsertSession: (session: AgentSessionSummary) => void;
+  patchSessionTitle: (sessionId: string, title: string) => void;
   renameSession: (sessionId: string, title: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   setCurrentSessionId: (sessionId: string | null) => void;
@@ -73,6 +76,12 @@ export function groupSessionsByBeijingDay(
 }
 
 export function AgentSessionsProvider({ children }: { children: ReactNode }) {
+  const profile = useSessionProfile();
+  const userKey = profile?.id ?? "__anon__";
+  return <AgentSessionsProviderInner key={userKey}>{children}</AgentSessionsProviderInner>;
+}
+
+function AgentSessionsProviderInner({ children }: { children: ReactNode }) {
   const { settings } = useContext(AgentSettingsContext);
   const translateRef = useRef(translatorFor(settings.locale));
   translateRef.current = translatorFor(settings.locale);
@@ -81,27 +90,39 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
+  const [errorCause, setErrorCause] = useState<unknown>(null);
   const [actionError, setActionError] = useState("");
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const handlersRef = useRef<SessionHandlers | null>(null);
   const requestSeqRef = useRef(0);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      requestSeqRef.current += 1;
+    };
+  }, []);
 
   const reload = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError("");
+    setErrorCause(null);
     try {
       const response = await apiGet<{ sessions: AgentSessionSummary[] }>("/business-query/sessions");
-      if (seq !== requestSeqRef.current) return;
+      if (!aliveRef.current || seq !== requestSeqRef.current) return;
       setAllSessions(response.data.sessions);
       setLoaded(true);
     } catch (cause) {
-      if (seq !== requestSeqRef.current) return;
+      if (!aliveRef.current || seq !== requestSeqRef.current) return;
+      setErrorCause(cause);
       setError(cause instanceof ApiClientError ? cause.message : translateRef.current("historyFailed"));
       setLoaded(true);
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (aliveRef.current && seq === requestSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -110,6 +131,7 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
   }, [reload]);
 
   const upsertSession = useCallback((session: AgentSessionSummary) => {
+    if (!aliveRef.current) return;
     setAllSessions((prev) => {
       const existing = prev.find((item) => item.session_id === session.session_id);
       if (existing) {
@@ -125,28 +147,37 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const patchSessionTitle = useCallback((sessionId: string, title: string) => {
+    if (!aliveRef.current) return;
+    setAllSessions((prev) => prev.map((item) => (
+      item.session_id === sessionId ? { ...item, title, display_title: title } : item
+    )));
+  }, []);
+
   const renameSession = useCallback(async (sessionId: string, title: string) => {
     setActionError("");
     try {
       const result = (await apiPatch<{ title: string }>(`/business-query/sessions/${encodeURIComponent(sessionId)}`, { title })).data;
-      setAllSessions((prev) => prev.map((item) => (
-        item.session_id === sessionId ? { ...item, title: result.title, display_title: result.title } : item
-      )));
+      if (!aliveRef.current) return false;
+      patchSessionTitle(sessionId, result.title);
       return true;
     } catch (cause) {
+      if (!aliveRef.current) return false;
       setActionError(cause instanceof ApiClientError ? cause.message : translateRef.current("renameFailed"));
       return false;
     }
-  }, []);
+  }, [patchSessionTitle]);
 
   const deleteSession = useCallback(async (sessionId: string) => {
     setActionError("");
     try {
       await apiDelete(`/business-query/sessions/${encodeURIComponent(sessionId)}`);
+      if (!aliveRef.current) return false;
       setAllSessions((prev) => prev.filter((item) => item.session_id !== sessionId));
       handlersRef.current?.onSessionDeleted?.(sessionId);
       return true;
     } catch (cause) {
+      if (!aliveRef.current) return false;
       setActionError(cause instanceof ApiClientError ? cause.message : translateRef.current("removeFailed"));
       return false;
     }
@@ -169,11 +200,13 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
     loading,
     loaded,
     error,
+    errorCause,
     actionError,
     currentSessionId,
     busy,
     reload,
     upsertSession,
+    patchSessionTitle,
     renameSession,
     deleteSession,
     setCurrentSessionId,
@@ -187,11 +220,13 @@ export function AgentSessionsProvider({ children }: { children: ReactNode }) {
     loading,
     loaded,
     error,
+    errorCause,
     actionError,
     currentSessionId,
     busy,
     reload,
     upsertSession,
+    patchSessionTitle,
     renameSession,
     deleteSession,
     registerHandlers,

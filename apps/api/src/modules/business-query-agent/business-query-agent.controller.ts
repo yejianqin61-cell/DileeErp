@@ -45,7 +45,7 @@ export class BusinessQueryAgentController {
     const principal = requirePrincipal(request);
     const sessions = await this.state.listSessions(principal.user.id);
     const hidden = principal.accessLevel === "full" ? new Set<string>() : await this.state.sessionIdsWithFullRuns(principal.user.id);
-    const needsFallback = sessions.filter((session) => !hidden.has(session.id) && !session.title?.trim()).map((session) => session.id);
+    const needsFallback = sessions.slice(0, 20).filter((session) => !hidden.has(session.id) && !session.title?.trim()).map((session) => session.id);
     const firstQuestions = await this.state.firstQuestionsBySession(principal.user.id, needsFallback);
     return {
       data: {

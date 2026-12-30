@@ -16,6 +16,7 @@ export const zh = {
   historyHint: "查看本人的历史会话",
   newConversationHint: "开始一段新的对话",
   busyHint: "当前查询进行中，完成或停止后再操作",
+  busyDeleteCurrentHint: "当前对话正在进行中，暂时无法删除",
   settings: "设置",
   theme: "主题",
   themeSystem: "跟随系统",

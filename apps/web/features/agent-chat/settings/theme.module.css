@@ -10,7 +10,8 @@
   --agent-active-bg: #e4e8ec;
   --agent-hover-bg: #eceff2;
   --agent-avatar-bg: #dfe8ec;
-  --agent-pending: #a56500;
+  --agent-pending: #995c00;
+  --agent-pending-fg: #ffffff;
   --agent-tooltip-bg: #172033;
   --agent-tooltip-fg: #ffffff;
   --agent-danger: #b42318;
@@ -42,6 +43,7 @@
   --agent-hover-bg: #1c2535;
   --agent-avatar-bg: #1f3a47;
   --agent-pending: #f0b35c;
+  --agent-pending-fg: #0f1420;
   --agent-tooltip-bg: #e6ebf4;
   --agent-tooltip-fg: #0f1420;
   --agent-danger: #ff8a80;

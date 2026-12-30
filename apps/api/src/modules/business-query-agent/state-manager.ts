@@ -31,7 +31,7 @@ export class AgentStateTransitionError extends Error {
 }
 
 /** 状态管理器依赖的最小存储面：注入真实 PrismaClient（agent 状态连接）或内存假对象。 */
-export type AgentStateStore = Pick<PrismaClient, "agentSession" | "agentRun" | "agentRunEvent" | "$transaction">;
+export type AgentStateStore = Pick<PrismaClient, "agentSession" | "agentRun" | "agentRunEvent" | "$transaction" | "$queryRaw">;
 
 const TRANSITIONS: Record<string, readonly string[]> = {
   planning: ["querying", "responding", "failed", "cancelled"],
@@ -82,16 +82,18 @@ export class AgentStateManager {
   async firstQuestionsBySession(userId: string, sessionIds: readonly string[]): Promise<Map<string, string>> {
     const result = new Map<string, string>();
     if (sessionIds.length === 0) return result;
-    const runs = await this.prisma.agentRun.findMany({
-      where: { userId, sessionId: { in: [...sessionIds] } },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      select: { sessionId: true, question: true },
-    });
-    for (const run of runs) {
-      if (result.has(run.sessionId)) continue;
-      const collapsed = run.question.trim().replace(/\s+/g, " ");
+    const rows = await this.prisma.$queryRaw<Array<{ session_id: string; question: string }>>(Prisma.sql`
+      SELECT DISTINCT ON (session_id) session_id, question
+      FROM agent_runs
+      WHERE user_id = ${userId}::uuid
+        AND session_id IN (${Prisma.join(sessionIds.map((id) => Prisma.sql`${id}::uuid`))})
+        AND btrim(regexp_replace(question, '[[:space:]　' || chr(160) || ']+', '', 'g')) <> ''
+      ORDER BY session_id, created_at ASC, id ASC
+    `);
+    for (const row of rows) {
+      const collapsed = row.question.trim().replace(/\s+/g, " ");
       if (!collapsed) continue;
-      result.set(run.sessionId, Array.from(collapsed).slice(0, 40).join(""));
+      result.set(row.session_id, Array.from(collapsed).slice(0, 40).join(""));
     }
     return result;
   }

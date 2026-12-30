@@ -129,6 +129,60 @@ test("firstQuestionsBySession 在真实库上一次查询返回各会话首条�
   }
 });
 
+test("firstQuestionsBySession 真实库：10 个会话各 20 条仅返回 10 行，含空白首问且隔离他人会话", async () => {
+  const ownerId = randomUUID();
+  const otherId = randomUUID();
+  const sessionIds = Array.from({ length: 10 }, () => randomUUID());
+  const otherSessionId = randomUUID();
+  let returnedRows = -1;
+  const origQueryRaw = prisma.$queryRaw.bind(prisma);
+  const wrappedPrisma = new Proxy(prisma, {
+    get(target, prop) {
+      if (prop === "$queryRaw") {
+        return async (...args) => {
+          const rows = await origQueryRaw(...args);
+          returnedRows = rows.length;
+          return rows;
+        };
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const state = new AgentStateManager(wrappedPrisma);
+  try {
+    for (const sid of sessionIds) {
+      await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, sid, ownerId);
+      for (let i = 0; i < 20; i += 1) {
+        const question = i === 0 ? "   \n\t " : i === 1 ? `  会话-${sid.slice(0, 6)}  首问 ` : `后续-${i}`;
+        const createdAt = new Date(Date.parse("2026-12-30T01:00:00Z") + i * 1000).toISOString();
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'operational', 'completed', $6::timestamptz, now())`,
+          randomUUID(), sid, ownerId, `${context.prefix}-10x20-${sid.slice(0, 4)}-${i}`, question, createdAt,
+        );
+      }
+    }
+    await prisma.$executeRawUnsafe(`INSERT INTO agent_sessions (id, user_id, updated_at) VALUES ($1::uuid, $2::uuid, now())`, otherSessionId, otherId);
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO agent_runs (id, session_id, user_id, client_message_id, question, access_level, state, created_at, updated_at)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '他人秘密问题', 'operational', 'completed', '2026-12-30T01:00:00Z', now())`,
+      randomUUID(), otherSessionId, otherId, `${context.prefix}-other`,
+    );
+
+    const map = await state.firstQuestionsBySession(ownerId, [...sessionIds, otherSessionId]);
+    assert.equal(returnedRows, 10);
+    assert.equal(map.size, 10);
+    assert.equal(map.has(otherSessionId), false);
+    for (const sid of sessionIds) {
+      assert.equal(map.get(sid), `会话-${sid.slice(0, 6)} 首问`);
+    }
+  } finally {
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_runs WHERE user_id IN ($1::uuid, $2::uuid)`, ownerId, otherId);
+    await prisma.$executeRawUnsafe(`DELETE FROM agent_sessions WHERE user_id IN ($1::uuid, $2::uuid)`, ownerId, otherId);
+  }
+});
+
 test.after(async () => {
   await cleanup(async () => {
     // schema 不建外键/关联，嵌套过滤用不了：按 user_id 两步删。

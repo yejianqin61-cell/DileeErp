@@ -141,10 +141,16 @@ test("display_title：需隐藏的会话返回 null 且响应不含首问", asyn
   await addRun(plain.id, { accessLevel: "operational", question: "本周发货列表" });
 
   const originalFindMany = db.agentRun.findMany;
-  let runQueries = 0;
+  const originalQueryRaw = db.$queryRaw;
+  let findManyQueries = 0;
+  let queryRawQueries = 0;
   db.agentRun.findMany = async (...args) => {
-    runQueries += 1;
+    findManyQueries += 1;
     return originalFindMany(...args);
+  };
+  db.$queryRaw = async (...args) => {
+    queryRawQueries += 1;
+    return originalQueryRaw(...args);
   };
 
   const response = await controller.listSessions(as("operational"));
@@ -154,5 +160,60 @@ test("display_title：需隐藏的会话返回 null 且响应不含首问", asyn
   assert.equal(byId[finance.id].display_title, null);
   assert.equal(byId[finance.id].title, null);
   assert.equal(byId[plain.id].display_title, "本周发货列表");
-  assert.equal(runQueries, 2, "一次查 hidden、一次批量查首问，不逐个会话查询");
+  assert.equal(findManyQueries, 1, "一次查 hidden");
+  assert.equal(queryRawQueries, 1, "一次批量参数化查询首问，不逐个会话查询");
+});
+
+test("GET sessions 只对最近 20 个未命名会话查询首问", async () => {
+  const { db, state, controller, as, addRun } = harness();
+  const baseTime = Date.parse("2026-12-30T10:00:00.000Z");
+  const created = [];
+  for (let i = 0; i < 25; i += 1) {
+    const s = await state.createSession(USER_A);
+    s.updatedAt = new Date(baseTime - i * 60_000);
+    await addRun(s.id, { question: `问题-${i}` });
+    created.push(s);
+  }
+  const origListSessions = state.listSessions.bind(state);
+  state.listSessions = async (userId) => (await origListSessions(userId)).sort((a, b) => b.updatedAt - a.updatedAt);
+
+  let capturedIds = null;
+  const origFirst = state.firstQuestionsBySession.bind(state);
+  state.firstQuestionsBySession = async (userId, ids) => {
+    capturedIds = [...ids];
+    return origFirst(userId, ids);
+  };
+
+  await controller.listSessions(as());
+  assert.equal(capturedIds.length, 20);
+  assert.ok(capturedIds.includes(created[0].id));
+  assert.ok(capturedIds.includes(created[19].id));
+  assert.ok(!capturedIds.includes(created[20].id));
+});
+
+test("firstQuestionsBySession 使用参数化 $queryRaw，不调用 $queryRawUnsafe 或 findMany", async () => {
+  const { db, state } = harness();
+  const s1 = await state.createSession(USER_A);
+  let queryRawCalls = 0;
+  let queryRawUnsafeCalls = 0;
+  let findManyCalls = 0;
+  db.$queryRaw = async (sql) => {
+    queryRawCalls += 1;
+    assert.ok(sql && typeof sql === "object" && Array.isArray(sql.values), "必须使用 Prisma.sql 参数化查询");
+    assert.ok(sql.strings.join("?").toUpperCase().includes("DISTINCT ON"), "必须使用 DISTINCT ON");
+    return [{ session_id: s1.id, question: " 来自  数据库 " }];
+  };
+  db.$queryRawUnsafe = async () => {
+    queryRawUnsafeCalls += 1;
+    return [];
+  };
+  db.agentRun.findMany = async () => {
+    findManyCalls += 1;
+    return [];
+  };
+  const map = await state.firstQuestionsBySession(USER_A, [s1.id]);
+  assert.equal(queryRawCalls, 1);
+  assert.equal(queryRawUnsafeCalls, 0);
+  assert.equal(findManyCalls, 0);
+  assert.equal(map.get(s1.id), "来自 数据库");
 });

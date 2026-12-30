@@ -26,6 +26,7 @@ import {
   isTerminalRunState,
   mergeTurns,
   sessionTitleFromRuns,
+  truncateSessionTitle,
   turnFromActiveState,
   turnFromSnapshotRun,
   type AgentSessionSummary,
@@ -43,6 +44,11 @@ type Notice = { message: string; action: "submit" | "reload" | null; resend?: Re
 type Resend = { question: string; parent: string | null };
 
 export default function AgentPage() {
+  const profile = useSessionProfile();
+  return <AgentPageInner key={profile?.id ?? "__anon__"} />;
+}
+
+function AgentPageInner() {
   const [state, dispatch] = useReducer(reduce, initialBusinessQueryState);
   const settingsProvided = useContext(AgentSettingsProvidedContext);
   const parentAppearance = useContext(AgentSettingsContext);
@@ -75,17 +81,19 @@ export default function AgentPage() {
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
   const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
-  const [ticketIntent, setTicketIntent] = useState(
-    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("intent") === "ticket",
-  );
-  const ticketIntentRef = useRef(ticketIntent);
-  ticketIntentRef.current = ticketIntent;
   const requestedSessionRef = useRef<string | null>(
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("session") : null,
   );
   const requestedNewRef = useRef<boolean>(
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("new") === "1",
   );
+  const [ticketIntent, setTicketIntent] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    return !params.get("session") && params.get("intent") === "ticket";
+  });
+  const ticketIntentRef = useRef(ticketIntent);
+  ticketIntentRef.current = ticketIntent;
   const [submittedTickets, setSubmittedTickets] = useState<Record<string, TicketDraftTicketInfo>>({});
   const [ticketUpdates, setTicketUpdates] = useState<Record<string, { ticket_no: string | null; display_status: string }>>({});
   const userId = profile?.id ?? null;
@@ -102,14 +110,24 @@ export default function AgentPage() {
     bootstrappedRef.current = false;
   }
 
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      epoch.current += 1;
+      streamAbort.current?.abort();
+    };
+  }, []);
+
   const keepDraft = useCallback((target: string | null, text: string) => {
-    if (drafts) void saveDraft(drafts, target, text);
+    if (drafts && aliveRef.current) void saveDraft(drafts, target, text);
   }, [drafts]);
 
   const showDraft = useCallback((target: string | null, since = typed.current) => {
     if (typed.current !== since) return;
     setInput("");
-    if (drafts) void loadDraft(drafts, target).then((text) => { if (typed.current === since) setInput(text); });
+    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && typed.current === since) setInput(text); });
   }, [drafts]);
 
   const edit = useCallback((text: string) => {
@@ -188,6 +206,8 @@ export default function AgentPage() {
   sessionsCtxSessionsRef.current = sessionsCtx?.sessions ?? [];
   const sessionsCtxErrorRef = useRef<string>(sessionsCtx?.error ?? "");
   sessionsCtxErrorRef.current = sessionsCtx?.error ?? "";
+  const sessionsCtxErrorCauseRef = useRef<unknown>(sessionsCtx?.errorCause ?? null);
+  sessionsCtxErrorCauseRef.current = sessionsCtx?.errorCause ?? null;
 
   useEffect(() => {
     if (bootstrappedRef.current) return;
@@ -215,23 +235,6 @@ export default function AgentPage() {
       answered = true;
       return true;
     };
-    if (ticketIntentRef.current || requestedNew) {
-      accept();
-      requestedNewRef.current = false;
-      if (typeof window !== "undefined" && window.location.search) {
-        window.history.replaceState(window.history.state, "", "/agent");
-      }
-      setSyncing(false);
-      setSessionId(null);
-      setHistory([]);
-      draftFor(null);
-      setLoading(false);
-      return () => {
-        cancelled = true;
-        if (!answered) bootstrappedRef.current = false;
-        streamAbort.current?.abort();
-      };
-    }
     if (requestedSessionId) {
       requestedSessionRef.current = null;
       if (typeof window !== "undefined" && window.location.search) {
@@ -266,6 +269,23 @@ export default function AgentPage() {
         streamAbort.current?.abort();
       };
     }
+    if (ticketIntentRef.current || requestedNew) {
+      accept();
+      requestedNewRef.current = false;
+      if (typeof window !== "undefined" && window.location.search) {
+        window.history.replaceState(window.history.state, "", "/agent");
+      }
+      setSyncing(false);
+      setSessionId(null);
+      setHistory([]);
+      draftFor(null);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+        if (!answered) bootstrappedRef.current = false;
+        streamAbort.current?.abort();
+      };
+    }
     if (cache) {
       setSyncing(true);
       void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
@@ -285,6 +305,7 @@ export default function AgentPage() {
       try {
         let sessions: AgentSessionSummary[];
         if (hasSessionsCtx) {
+          if (sessionsCtxErrorCauseRef.current !== null) throw sessionsCtxErrorCauseRef.current;
           if (sessionsCtxErrorRef.current) throw new Error(sessionsCtxErrorRef.current);
           sessions = sessionsCtxSessionsRef.current;
         } else {
@@ -317,7 +338,7 @@ export default function AgentPage() {
           if (cache) void clearCachedSession(cache.store, cache.userId);
           setHistory([]);
         }
-        setLoadError(cause instanceof ApiClientError ? cause.message : cause instanceof Error ? cause.message : translate.current("unreachable"));
+        setLoadError(cause instanceof ApiClientError ? cause.message : translate.current("unreachable"));
       } finally {
         if (current()) setLoading(false);
       }
@@ -343,7 +364,7 @@ export default function AgentPage() {
     const ticket = epoch.current;
     void apiGet<{ runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(sessionId)}`)
       .then(async ({ data }) => {
-        if (ticket === epoch.current) await writeCachedSession(cache.store, cache.userId, sessionId, data.runs);
+        if (aliveRef.current && ticket === epoch.current) await writeCachedSession(cache.store, cache.userId, sessionId, data.runs);
       })
       .catch(() => undefined);
   }, [cache, revoked, sessionId, state.phase]);
@@ -368,9 +389,11 @@ export default function AgentPage() {
     if (fromInput) setInput("");
     setScrollSignal((value) => value + 1);
     let activeSessionId = sessionId;
+    const submitEpoch = epoch.current;
     try {
       if (!activeSessionId) {
         activeSessionId = (await apiPost<{ session_id: string }>("/business-query/sessions")).data.session_id;
+        if (!aliveRef.current || submitEpoch !== epoch.current) return;
         setSessionId(activeSessionId);
       }
       const created = (await apiPost<{ run_id: string; state: string }>(`/business-query/sessions/${encodeURIComponent(activeSessionId)}/runs`, {
@@ -378,9 +401,10 @@ export default function AgentPage() {
         client_message_id: createClientMessageId(),
         context_run_ids: context,
       })).data;
+      if (!aliveRef.current || submitEpoch !== epoch.current) return;
       if (sessionsCtx && !sessionId) {
         const nowIso = new Date().toISOString();
-        const collapsed = question.trim().replace(/\s+/g, " ").slice(0, 40);
+        const collapsed = truncateSessionTitle(question);
         sessionsCtx.upsertSession({
           session_id: activeSessionId,
           title: null,
@@ -394,6 +418,7 @@ export default function AgentPage() {
       if (fromInput) keepDraft(sessionId, "");
       followStream(created.run_id, 0);
     } catch (cause) {
+      if (!aliveRef.current || submitEpoch !== epoch.current) return;
       if (!resend) {
         setInput(question);
         if (activeSessionId !== sessionId) keepDraft(sessionId, "");
@@ -469,7 +494,7 @@ export default function AgentPage() {
       setHistoryTruncated(sessions.length > limited.length);
       const entries = await Promise.all(limited.map(async (session): Promise<AgentHistoryEntry> => {
         if (session.display_title !== undefined) {
-          return { ...session, title: session.display_title ?? session.title ?? translate.current("emptySession"), runCount: 0 };
+          return { ...session, title: session.display_title ?? session.title ?? translate.current("emptySession"), runCount: null };
         }
         try {
           const snapshot = (await apiGet<{ runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(session.session_id)}`)).data;
@@ -515,13 +540,7 @@ export default function AgentPage() {
     try {
       const result = (await apiPatch<{ title: string }>(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`, { title })).data;
       setHistoryEntries((entries) => entries.map((entry) => (entry.session_id === targetSessionId ? { ...entry, title: result.title } : entry)));
-      sessionsCtx?.upsertSession({
-        session_id: targetSessionId,
-        title: result.title,
-        display_title: result.title,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      });
+      sessionsCtx?.patchSessionTitle(targetSessionId, result.title);
     } catch (cause) {
       setHistoryActionError(cause instanceof ApiClientError ? cause.message : translate.current("renameFailed"));
     }
