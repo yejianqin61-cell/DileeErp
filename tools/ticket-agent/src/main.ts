@@ -293,7 +293,7 @@ async function main(): Promise<void> {
     : null
   const transport = new ChannelRouter({
     feishu: feishuTransport,
-    onNotice: (target, text) => {
+    onNotice: (target, text, options) => {
       if (bridgeOutbox === null) return
       const ticket =
         store
@@ -301,7 +301,7 @@ async function main(): Promise<void> {
           .find((item) => item.chatId === target || item.turns.some((turn) => turn.messageId === target)) ??
         null
       if (ticket !== null && ticket.chatId.startsWith('web:')) {
-        bridgeOutbox.enqueueNotice(ticket, text)
+        bridgeOutbox.enqueueNotice(ticket, text, options)
       }
     },
     log,

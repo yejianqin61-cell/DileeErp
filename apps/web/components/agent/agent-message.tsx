@@ -13,6 +13,7 @@ import { AgentMarkdown } from "./agent-markdown";
 import { AgentSources } from "./agent-sources";
 import { AgentTicketDraftCard } from "./agent-ticket-draft-card";
 import { AgentToolSteps } from "./agent-tool-steps";
+import { normalizeToolStatus } from "../../lib/agent-tool-labels";
 import styles from "./agent-message.module.css";
 
 /** 用户消息：右侧浅色圆角气泡。 */
@@ -82,11 +83,12 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
   const streaming = turn.status === "streaming";
   const retryable = Boolean(onRetry) && canRetryTurn(turn);
   const isAskTurn = turn.toolSteps.some((step) => step.tool === "ticket_intake" && step.operation === "ask" && (step.status === "completed" || step.status === "success"));
+  const hasRunningStep = turn.toolSteps.some((step) => normalizeToolStatus(step.status) === "running");
   return <div className="agent-msg agent-msg-assistant" data-testid="agent-message-assistant">
     <div className="agent-answer">
       <AgentToolSteps steps={turn.toolSteps} />
 
-      {streaming && !turn.answer && <p className="agent-answer-note" data-testid="agent-answer-pending">{t("answerPending")}</p>}
+      {streaming && !turn.answer && !hasRunningStep && <p className="agent-answer-note" data-testid="agent-answer-pending">{t("answerPending")}</p>}
 
       {turn.answer && <div data-testid="business-query-answer">
         <AgentMarkdown text={turn.answer} caret={streaming} askCard={isAskTurn} />

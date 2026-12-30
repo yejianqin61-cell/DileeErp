@@ -434,14 +434,13 @@ export class BridgeOutbox {
   enqueueNotice(
     ticket: StoredTicket,
     text: string,
-    options?: { at?: string },
+    options?: { at?: string; kind?: 'question' },
   ): BridgeEvent | null {
-    return this.enqueueEvent(
-      ticket,
-      'notice',
-      { text: truncateString(text, MAX_NOTICE) },
-      options?.at,
-    )
+    const data: Record<string, unknown> = { text: truncateString(text, MAX_NOTICE) }
+    if (options?.kind === 'question') {
+      data.kind = 'question'
+    }
+    return this.enqueueEvent(ticket, 'notice', data, options?.at)
   }
 
   dirtySnapshotCount(): number {

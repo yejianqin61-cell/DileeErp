@@ -25,7 +25,12 @@ export function AgentSettingsMenu({ placement = "bottom-end", buttonClassName, i
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [open]);
 
-  return <div ref={rootRef} className={styles.menu} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }}>
+  return <div ref={rootRef} className={styles.menu} onKeyDown={(event) => {
+    if (event.key === "Escape" && open) {
+      setOpen(false);
+      rootRef.current?.querySelector<HTMLButtonElement>('[data-testid="agent-settings-open"]')?.focus();
+    }
+  }}>
     <Button variant="ghost" size="icon" className={buttonClassName} title={t("settings")} aria-label={t("settings")} aria-expanded={open} onClick={() => setOpen((value) => !value)} data-testid="agent-settings-open"><Settings size={iconSize} strokeWidth={1.6} /></Button>
     {open && <div className={`${styles.panel}${placement === "right-end" ? ` ${styles.panelRightEnd}` : ""}`} role="dialog" aria-label={t("settings")}>
       <fieldset>

@@ -127,6 +127,34 @@ describe('BridgeOutbox', () => {
     const notice = outbox.enqueueNotice(withResult, 'C'.repeat(20_000), { at: '2026-12-30T10:00:02.000Z' })
     assert.ok(notice !== null)
     assert.ok(typeof notice.data.text === 'string' && notice.data.text.length <= 4_000)
+    assert.equal('kind' in notice.data, false)
+  })
+
+  it('preserves kind=question on question notices and omits kind on ordinary notices', () => {
+    const dir = makeTempDir()
+    const store = new TicketStore(dir)
+    const outbox = new BridgeOutbox({ ticketsDir: dir, store })
+    const ticket = store.create({
+      messageId: 'web:cmd-question',
+      chatId: 'web:00000000-0000-4000-8000-000000000009',
+      text: '有问题',
+      at: '2026-12-30T10:00:00.000Z',
+      state: 'needs_info',
+      webTicketId: '00000000-0000-4000-8000-000000000009',
+    })
+
+    const questionNotice = outbox.enqueueNotice(ticket, '请问具体是哪一页？', {
+      at: '2026-12-30T10:00:01.000Z',
+      kind: 'question',
+    })
+    assert.ok(questionNotice !== null)
+    assert.deepEqual(questionNotice.data, { text: '请问具体是哪一页？', kind: 'question' })
+
+    const ordinaryNotice = outbox.enqueueNotice(ticket, '已收到你的补充，正在排队', {
+      at: '2026-12-30T10:00:02.000Z',
+    })
+    assert.ok(ordinaryNotice !== null)
+    assert.deepEqual(ordinaryNotice.data, { text: '已收到你的补充，正在排队' })
   })
 
   it('does not throw on outbox write failure, logs it, and retries snapshot later', () => {

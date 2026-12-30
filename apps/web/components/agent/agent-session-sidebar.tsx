@@ -9,7 +9,6 @@ import { groupSessionsByBeijingDay, useAgentSessions } from "../../features/agen
 import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import type { AgentSessionSummary } from "../../lib/agent-chat";
-import { formatBeijingShort } from "../../lib/audit-time";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -221,7 +220,7 @@ export function AgentSessionSidebar() {
                           className="agent-sidebar-item-btn"
                           aria-current={isActive ? "true" : undefined}
                           aria-disabled={busy ? "true" : undefined}
-                          title={formatBeijingShort(session.updated_at)}
+                          title={label}
                           data-testid="agent-sidebar-item"
                           data-session-id={session.session_id}
                           onClick={() => handleSelectSession(session.session_id)}

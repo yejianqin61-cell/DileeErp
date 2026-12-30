@@ -1255,10 +1255,12 @@ button { cursor: pointer; }
   font-weight: 400;
   color: var(--agent-text-muted);
 }
-.agent-sidebar-group { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.agent-sidebar-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin: 0; padding: 0; list-style: none; }
 .agent-sidebar-item {
   position: relative;
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   height: 34px;
   border-radius: 9px;
@@ -1387,7 +1389,7 @@ button { cursor: pointer; }
 .agent-topbar { display: flex; flex: 0 0 auto; height: 52px; align-items: center; justify-content: space-between; gap: 12px; background: var(--agent-bg); padding: 0 24px; font-size: 14px; font-weight: 500; color: var(--agent-text); }
 .agent-topbar-empty { display: none; }
 .agent-topbar-left { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.agent-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-topbar-right { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .agent-topbar-mobile { display: none; align-items: center; gap: 4px; }
 .agent-topbar-tickets { display: inline-flex; height: 32px; align-items: center; gap: 5px; border-radius: 8px; padding: 0 8px; color: var(--agent-text-secondary); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
@@ -1516,7 +1518,7 @@ button { cursor: pointer; }
 
 /* 历史会话弹窗 */
 .agent-history { display: grid; gap: 10px; }
-.agent-history-list { display: grid; gap: 6px; max-height: 54vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.agent-history-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 54vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .agent-history-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; color: var(--text); text-align: left; }
 .agent-history-item:hover { border-color: var(--focus-ring); background: var(--surface-muted); }
 .agent-history-item[aria-current="true"] { border-color: var(--primary); background: #f2fbfd; }

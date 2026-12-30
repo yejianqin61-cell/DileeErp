@@ -273,7 +273,7 @@ describe("联合复审返工验证", () => {
     expect(within(primary).getByText("需要补充说明，请在下方填写后提交。")).toBeVisible();
   });
 
-  it("真实结构：needs_info 时 notices 中晚于最后一次补充且对应进入时刻的提问应显示", async () => {
+  it("真实结构：needs_info 时 notices 中带 kind=question 且晚于最后一次补充的提问应显示", async () => {
     server.use(
       http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
       http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
@@ -308,12 +308,12 @@ describe("联合复审返工验证", () => {
               {
                 seq: 1,
                 at: "2026-12-30T08:10:00.000Z",
-                data: { text: "旧问题：要改哪一页？" },
+                data: { text: "旧问题：要改哪一页？", kind: "question" },
               },
               {
                 seq: 2,
                 at: "2026-12-30T08:30:00.000Z",
-                data: { text: "请确认是要改销售订单列表还是详情页？" },
+                data: { text: "请确认是要改销售订单列表还是详情页？", kind: "question" },
               },
             ],
           }),
@@ -326,6 +326,210 @@ describe("联合复审返工验证", () => {
     expect(within(primary).getByTestId("ticket-primary-question").textContent).toBe(
       "请确认是要改销售订单列表还是详情页？",
     );
+  });
+
+  it("CE2：带 kind=question 的提问即使包含「已上线」仍应显示", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:30:00.000Z",
+                data: { text: "请问你说的是已上线的那个销售页面吗？", kind: "question" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    const primary = await screen.findByTestId("ticket-primary-action");
+    expect(within(primary).getByTestId("ticket-primary-question").textContent).toBe(
+      "请问你说的是已上线的那个销售页面吗？",
+    );
+  });
+
+  it("CE3：提问后又出现未带标记的看门狗提醒时，仍显示真实提问", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            exec_snapshot: {
+              state: "needs_info",
+              turns_count: 1,
+              original_text: "原始需求文本",
+              created_at: "2026-12-30T08:00:00.000Z",
+              updated_at: "2026-12-30T08:34:00.000Z",
+              branch: null,
+              base_sha: null,
+              revert_of: null,
+              reverted_by: null,
+              watch: null,
+              result: null,
+              deploy: null,
+            },
+            messages: [],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:30:00.000Z",
+                data: { text: "请问要改哪一个字段？", kind: "question" },
+              },
+              {
+                seq: 2,
+                at: "2026-12-30T08:33:55.000Z",
+                data: { text: "快到绝对上限了，请注意收敛" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    const primary = await screen.findByTestId("ticket-primary-action");
+    expect(within(primary).getByTestId("ticket-primary-question").textContent).toBe(
+      "请问要改哪一个字段？",
+    );
+  });
+
+  it("提问时间与 updated_at 相差超过 5 分钟仍应显示", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            exec_snapshot: {
+              state: "needs_info",
+              turns_count: 1,
+              original_text: "原始需求文本",
+              created_at: "2026-12-30T08:00:00.000Z",
+              updated_at: "2026-12-30T10:30:00.000Z",
+              branch: null,
+              base_sha: null,
+              revert_of: null,
+              reverted_by: null,
+              watch: null,
+              result: null,
+              deploy: null,
+            },
+            messages: [],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:05:00.000Z",
+                data: { text: "两小时前的提问仍然有效", kind: "question" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    const primary = await screen.findByTestId("ticket-primary-action");
+    expect(within(primary).getByTestId("ticket-primary-question").textContent).toBe(
+      "两小时前的提问仍然有效",
+    );
+  });
+
+  it("用户补充后不再显示旧的 kind=question 通知", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [
+              {
+                id: "a-1",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "我补充了",
+                attachments: [],
+                created_at: "2026-12-30T08:20:00.000Z",
+              },
+            ],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:10:00.000Z",
+                data: { text: "旧问题：要改哪一页？", kind: "question" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    const primary = await screen.findByTestId("ticket-primary-action");
+    expect(within(primary).queryByTestId("ticket-primary-question")).toBeNull();
+    expect(within(primary).getByText("需要补充说明，请在下方填写后提交。")).toBeVisible();
+  });
+
+  it("无标记的旧通知数据在 needs_info 时显示通用说明", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:30:00.000Z",
+                data: { text: "请问具体是哪个字段不对？" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    const primary = await screen.findByTestId("ticket-primary-action");
+    expect(within(primary).queryByTestId("ticket-primary-question")).toBeNull();
+    expect(within(primary).getByText("需要补充说明，请在下方填写后提交。")).toBeVisible();
+  });
+
+  it("时间线对带 kind=question 的通知读屏前缀使用系统提问：", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T08:10:00.000Z",
+                data: { text: "这是标记过的提问", kind: "question" },
+              },
+              {
+                seq: 2,
+                at: "2026-12-30T08:11:00.000Z",
+                data: { text: "这是普通系统通知" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+    renderWithDark(<AgentTicketDetailPage />);
+    await screen.findByTestId("ticket-primary-action");
+    const items = screen.getAllByRole("listitem");
+    const qItem = items.find((el) => el.textContent?.includes("这是标记过的提问"));
+    const nItem = items.find((el) => el.textContent?.includes("这是普通系统通知"));
+    expect(qItem?.textContent).toContain("系统提问：");
+    expect(nItem?.textContent).toContain("系统提示：");
   });
 
   it("JR5 与固定期望表：getNextStepText 提到什么动作就必须有对应权限按钮", () => {

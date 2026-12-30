@@ -38,14 +38,11 @@ function readSidebarNoticeText(data: Record<string, unknown> | null): string {
 }
 
 const AUTO_COMPLETE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
-const NEEDS_INFO_MATCH_WINDOW_MS = 5 * 60 * 1000;
-const ORDINARY_NOTICE_RE =
-  /已收到.{0,6}(?:补充|回复)|正在排队|已重连|已恢复|已上线|重新上线|开始处理|正在处理|自动完成|已取消|已撤销|执行服务离线|执行服务恢复/;
 
 function findLatestUnansweredQuestion(
   messages: TicketDetail["messages"],
   notices: TicketDetail["notices"],
-  snapshotUpdatedAt: string | null | undefined,
+  _snapshotUpdatedAt: string | null | undefined,
 ): string | null {
   let lastAppendTime: number | null = null;
   let lastAppendOrder = -1;
@@ -87,16 +84,14 @@ function findLatestUnansweredQuestion(
   }
 
   const candidateNotices = notices
-    .map((notice, index) => ({
+    .filter((notice) => notice.data?.kind === "question")
+    .map((notice) => ({
       text: readSidebarNoticeText(notice.data),
       time: parseSidebarTime(notice.at),
-      order: index,
       seq: notice.seq,
     }))
     .filter((n) => {
-      const trimmed = n.text.trim();
-      if (!trimmed) return false;
-      if (ORDINARY_NOTICE_RE.test(trimmed)) return false;
+      if (!n.text.trim()) return false;
       if (lastAppendOrder !== -1) {
         if (n.time === null || lastAppendTime === null) return false;
         if (n.time <= lastAppendTime) return false;
@@ -106,20 +101,13 @@ function findLatestUnansweredQuestion(
 
   if (candidateNotices.length === 0) return null;
 
-  const updatedAtMs = parseSidebarTime(snapshotUpdatedAt);
-  if (updatedAtMs !== null) {
-    const matched = candidateNotices
-      .filter((n) => n.time !== null && Math.abs(n.time - updatedAtMs) <= NEEDS_INFO_MATCH_WINDOW_MS)
-      .sort((a, b) => {
-        const diffA = Math.abs((a.time as number) - updatedAtMs);
-        const diffB = Math.abs((b.time as number) - updatedAtMs);
-        if (diffA !== diffB) return diffA - diffB;
-        return b.seq - a.seq;
-      });
-    return matched.length > 0 ? matched[0].text : null;
-  }
-
-  return candidateNotices.length === 1 ? candidateNotices[0].text : null;
+  candidateNotices.sort((a, b) => {
+    if (a.time !== null && b.time !== null && a.time !== b.time) return a.time - b.time;
+    if (a.time === null && b.time !== null) return -1;
+    if (a.time !== null && b.time === null) return 1;
+    return a.seq - b.seq;
+  });
+  return candidateNotices[candidateNotices.length - 1].text;
 }
 
 function getStatusHeadline(displayStatus: string, revertedByTicketNo: string | null | undefined): string {

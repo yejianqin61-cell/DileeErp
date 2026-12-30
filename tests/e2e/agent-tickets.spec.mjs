@@ -590,7 +590,7 @@ test.describe("agent-tickets e2e", () => {
             seq: 3,
             type: "notice",
             at: new Date().toISOString(),
-            data: { text: "请补充需要调整的字段名称" },
+            data: { text: "请补充需要调整的字段名称", kind: "question" },
           },
         ]);
         await page.reload();
