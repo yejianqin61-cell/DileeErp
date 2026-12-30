@@ -456,6 +456,14 @@ test.describe("agent-chat-ticket e2e", () => {
       const ticketId = ticketsInDb[0].id;
       createdTicketIds.push(ticketId);
 
+      const initialSubmitCmd = await prisma.agentTicketCommand.findFirstOrThrow({
+        where: { ticketId, type: "submit" },
+      });
+      const initialBrief = String(initialSubmitCmd.payload?.brief ?? "");
+      expect(initialBrief).toContain("将销售订单列表筛选栏间距统一调整为 12px");
+      expect(initialBrief).toContain("销售订单列表筛选栏间距为 12px");
+      expect(initialBrief).not.toContain("把筛选栏间距调宽");
+
       await page.goto(`${baseURL}/agent/tickets`);
       await page.getByTestId("ticket-scope-mine").click();
       await expect(page.getByTestId("ticket-row").first()).toBeVisible({ timeout: 15_000 });

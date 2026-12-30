@@ -150,6 +150,87 @@ describe("agent-tool-steps ticket_intake", () => {
     expect(screen.getByTestId("agent-tool-step-detail")).toHaveTextContent("Ticket intake");
     expect(screen.getByTestId("agent-tool-step-detail").textContent ?? "").not.toContain("ticket_intake");
   });
+
+  it("reports error when query succeeds and last ticket_intake fails (zh & en)", () => {
+    const { rerender } = renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps
+        steps={[
+          { tool: "order_query", operation: "search_orders", status: "completed" },
+          { tool: "ticket_intake", operation: "draft", status: "failed", code: "AGENT_TOOL_FAILED" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("需求整理未完成");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps
+          steps={[
+            { tool: "order_query", operation: "search_orders", status: "completed" },
+            { tool: "ticket_intake", operation: "draft", status: "failed", code: "AGENT_TOOL_FAILED" },
+          ]}
+        />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "error");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("could not organize request");
+  });
+
+  it("prioritizes running over failed ticket_intake and clears failure when later ticket_intake succeeds", () => {
+    const { rerender } = renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps
+        steps={[
+          { tool: "order_query", operation: "search_orders", status: "completed" },
+          { tool: "ticket_intake", operation: "draft", status: "failed" },
+          { tool: "ticket_intake", operation: "draft", status: "running" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "running");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("正在查询业务数据");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("zh-CN")}>
+        <AgentToolSteps
+          steps={[
+            { tool: "order_query", operation: "search_orders", status: "completed" },
+            { tool: "ticket_intake", operation: "draft", status: "failed" },
+            { tool: "ticket_intake", operation: "draft", status: "completed" },
+          ]}
+        />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("已查询业务数据");
+
+    rerender(
+      <AgentSettingsContext.Provider value={settingsValue("en-US")}>
+        <AgentToolSteps
+          steps={[
+            { tool: "order_query", operation: "search_orders", status: "completed" },
+            { tool: "ticket_intake", operation: "draft", status: "failed" },
+            { tool: "ticket_intake", operation: "draft", status: "completed" },
+          ]}
+        />
+      </AgentSettingsContext.Provider>,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Queried business data");
+  });
+
+  it("keeps query-only step rendering unchanged", () => {
+    renderWithLocale(
+      "zh-CN",
+      <AgentToolSteps
+        steps={[{ tool: "order_query", operation: "search_orders", status: "completed" }]}
+      />,
+    );
+    expect(screen.getByTestId("agent-tool-step")).toHaveAttribute("data-status", "success");
+    expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("销售订单");
+  });
 });
 
 describe("button link underline removal", () => {

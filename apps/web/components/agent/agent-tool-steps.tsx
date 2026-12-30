@@ -83,12 +83,20 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
     status = view.status;
     label = view.label;
   } else {
-    status = aggregateStatus(steps);
-    label = status === "running"
-      ? t("toolMixedRunning")
-      : status === "error"
-        ? t("toolMixedFailed")
-        : t("toolMixedSummary");
+    const hasRunning = steps.some((step) => normalizeToolStatus(step.status) === "running");
+    const intakeSteps = steps.filter((step) => step.tool === TICKET_INTAKE_TOOL);
+    const lastIntake = intakeSteps[intakeSteps.length - 1];
+    const lastIntakeFailed = lastIntake ? normalizeToolStatus(lastIntake.status) === "error" : false;
+    if (hasRunning) {
+      status = "running";
+      label = t("toolMixedRunning");
+    } else if (lastIntakeFailed) {
+      status = "error";
+      label = t("toolMixedIntakeFailed");
+    } else {
+      status = aggregateStatus(steps);
+      label = status === "error" ? t("toolMixedFailed") : t("toolMixedSummary");
+    }
   }
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
     <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">

@@ -554,7 +554,9 @@ describe("工单编辑弹窗对抗补充", () => {
     });
 
     await waitFor(() => expect(screen.getByTestId("ticket-edit-save")).toBeEnabled());
-    expect(screen.queryByTestId("ticket-edit-error")).toBeNull();
+    expect(screen.getByTestId("ticket-edit-error")).toHaveTextContent(
+      "工单内容已被别人修改，请核对后再保存",
+    );
     expect(screen.queryByTestId("ticket-edit-reload")).toBeNull();
     expect(screen.getByTestId("ticket-edit-conflict")).toHaveTextContent("别人改的标题");
     expect(screen.getByTestId("ticket-edit-title")).toHaveValue("我的输入内容");

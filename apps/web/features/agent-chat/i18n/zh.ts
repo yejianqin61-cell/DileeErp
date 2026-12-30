@@ -74,6 +74,7 @@ export const zh = {
   toolMixedSummary: "已查询业务数据",
   toolMixedRunning: "正在查询业务数据",
   toolMixedFailed: "未能查询业务数据",
+  toolMixedIntakeFailed: "已查询业务数据，但需求整理未完成",
   toolStatusRunning: "进行中",
   toolStatusCompleted: "已完成",
   toolStatusFailed: "失败",
