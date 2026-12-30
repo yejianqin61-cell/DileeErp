@@ -562,15 +562,27 @@ export class TicketsService {
     const existing = await this.findExistingFromDraft(user.id, clientRequestId);
     if (existing) return existing;
 
-    const newerRuns = await this.prisma.agentRun.findMany({
-      where: {
-        sessionId: run.sessionId,
-        userId: user.id,
-        id: { not: run.id },
-        createdAt: { gt: run.createdAt },
-      },
-      select: { id: true },
-    });
+    const newerRuns = dto.context_run_ids !== undefined
+      ? dto.context_run_ids.length === 0
+        ? []
+        : await this.prisma.agentRun.findMany({
+            where: {
+              sessionId: run.sessionId,
+              userId: user.id,
+              id: { in: dto.context_run_ids, not: run.id },
+              createdAt: { gt: run.createdAt },
+            },
+            select: { id: true },
+          })
+      : await this.prisma.agentRun.findMany({
+          where: {
+            sessionId: run.sessionId,
+            userId: user.id,
+            id: { not: run.id },
+            createdAt: { gt: run.createdAt },
+          },
+          select: { id: true },
+        });
     if (newerRuns.length > 0) {
       const newerDraft = await this.prisma.agentRunEvent.findFirst({
         where: {
@@ -596,8 +608,9 @@ export class TicketsService {
       acceptance: dto.acceptance,
       open_questions: dto.open_questions,
     });
+    const financeRelated = dto.finance_related !== undefined ? dto.finance_related : payload?.finance_related === true;
     const visibility = resolveTicketVisibility({
-      financeRelated: dto.finance_related,
+      financeRelated,
       module: dto.module,
       pagePath,
     });

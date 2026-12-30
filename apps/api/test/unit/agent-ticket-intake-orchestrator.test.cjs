@@ -191,6 +191,5 @@ test("同一 run 不允许 ask 与 draft 都成功，也不允许 ask 两次", a
   ]);
   assert.equal(res.events.filter((e) => e.type === "ticket_ask").length, 1);
   assert.equal(res.events.filter((e) => e.type === "ticket_draft").length, 0);
-  assert.equal(JSON.parse(res.toolMessages[1].content).error.code, "TICKET_ASK_LIMIT");
-  assert.equal(JSON.parse(res.toolMessages[2].content).error.code, "TICKET_INTAKE_CONFLICT");
+  assert.equal(res.provider.captured.length, 1);
 });

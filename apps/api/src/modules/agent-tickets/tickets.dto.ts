@@ -115,6 +115,12 @@ export class CreateTicketFromDraftDto {
   @ArrayMaxSize(5)
   @IsUUID("all", { each: true })
   attachment_ids?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID("all", { each: true })
+  context_run_ids?: string[];
 }
 
 export class ListTicketsQueryDto {

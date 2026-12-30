@@ -1,7 +1,8 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, HttpException, HttpStatus, Logger, NotFoundException, Optional, Param, ParseUUIDPipe, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
 import { AuthenticationGuard } from "../../platform/authorization/authentication.guard";
 import { resolveDisplayStatus } from "../agent-tickets/display-status";
+import { TicketIntakeReadService, type TicketLookupRow } from "../agent-tickets/ticket-intake-read.service";
 import { AgentStateManager, AgentStateTransitionError } from "./state-manager";
 import { CreateRunDto, UpdateSessionDto } from "./business-query-agent.dto";
 import { AgentOrchestrator } from "./agent-orchestrator";
@@ -20,6 +21,7 @@ import { QueryPermissionGuard, type AgentAuthenticatedRequest, type AgentPrincip
 export class BusinessQueryAgentController {
   /** runId → AbortController：cancel 时中断本进程编排（多副本部署前不共享）。 */
   private readonly aborts = new Map<string, AbortController>();
+  private readonly logger = new Logger("business-query-agent");
 
   constructor(
     private readonly state: AgentStateManager,
@@ -27,6 +29,7 @@ export class BusinessQueryAgentController {
     private readonly transport: StreamTransport,
     private readonly gate: ConcurrencyGate,
     private readonly observability: AgentObservability,
+    @Optional() private readonly ticketRead?: TicketIntakeReadService,
   ) {}
 
   @Post("sessions")
@@ -83,10 +86,20 @@ export class BusinessQueryAgentController {
       }
     }
     const draftRunIds = [...draftByRunId.keys()];
-    const tickets = await this.state.listTicketsByClientRequestIds(
-      principal.user.id,
-      draftRunIds.map((id) => `run:${id}`),
-    );
+    let tickets: TicketLookupRow[] = [];
+    let ticketLookupFailed = false;
+    if (draftRunIds.length > 0 && this.ticketRead) {
+      try {
+        tickets = await this.ticketRead.listTicketsByClientRequestIds(
+          principal.user.id,
+          draftRunIds.map((id) => `run:${id}`),
+        );
+      } catch (error) {
+        ticketLookupFailed = true;
+        const reason = error instanceof Error ? error.name : "unknown";
+        this.logger.error(`快照查询工单状态失败（sessionId=${sessionId}，draftCount=${draftRunIds.length}，error=${reason}）`);
+      }
+    }
     const ticketByKey = new Map(tickets.map((ticket) => [ticket.clientRequestId, ticket]));
     const data = [];
     for (const run of visible) {
@@ -96,11 +109,12 @@ export class BusinessQueryAgentController {
       const draftEvent = draftByRunId.get(run.id);
       let ticketDraft: Record<string, unknown> | null = null;
       if (draftEvent) {
-        const matched = ticketByKey.get(`run:${run.id}`);
-        const isSuperseded = !matched && latestDraftRunCreatedAt !== null && run.createdAt.getTime() < latestDraftRunCreatedAt;
+        const matched = ticketLookupFailed ? undefined : ticketByKey.get(`run:${run.id}`);
+        const isSuperseded = !ticketLookupFailed && !matched && latestDraftRunCreatedAt !== null && run.createdAt.getTime() < latestDraftRunCreatedAt;
+        const status = ticketLookupFailed ? "unknown" : matched ? "submitted" : isSuperseded ? "superseded" : "open";
         ticketDraft = {
           ...(draftEvent.payload as Record<string, unknown>),
-          status: matched ? "submitted" : isSuperseded ? "superseded" : "open",
+          status,
           ticket: matched
             ? {
                 id: matched.id,

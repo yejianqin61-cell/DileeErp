@@ -150,29 +150,6 @@ export class AgentStateManager {
     });
   }
 
-  async listTicketsByClientRequestIds(userId: string, clientRequestIds: readonly string[]) {
-    if (clientRequestIds.length === 0) return [];
-    const client = this.prisma as unknown as {
-      agentTicket?: {
-        findMany: PrismaClient["agentTicket"]["findMany"];
-      };
-    };
-    if (!client.agentTicket) return [];
-    return client.agentTicket.findMany({
-      where: { requesterId: userId, clientRequestId: { in: [...clientRequestIds] } },
-      select: {
-        id: true,
-        ticketNo: true,
-        clientRequestId: true,
-        execState: true,
-        execSnapshot: true,
-        cancelledAt: true,
-        acceptedAt: true,
-        revertedByTicketNo: true,
-      },
-    });
-  }
-
   /**
    * 取消本人的 run。查不到（他人/不存在）返回 null；已是终态返回原状态（无害空操作）；
    * 与「正常完成」竞争时条件更新失败抛 AgentStateTransitionError，由控制器转成当前状态。

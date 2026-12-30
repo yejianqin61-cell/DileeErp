@@ -1,15 +1,14 @@
+import { Logger } from "@nestjs/common";
 import type { PrismaClient } from "@prisma/client";
 import { resolveDisplayStatus } from "../agent-tickets/display-status";
 import { diceCoefficient } from "../agent-tickets/ticket-intake-utils";
 import { resolveTicketReadLevel } from "../agent-tickets/ticket-policy";
+import type { SimilarTicketItem } from "../agent-tickets/ticket-intake-read.service";
 import type { AgentRoleReader } from "./query-permission.guard";
 
-export type SimilarTicketItem = {
-  ticket_id: string;
-  ticket_no: string | null;
-  title: string;
-  display_status: string;
-};
+export type { SimilarTicketItem };
+
+const logger = new Logger("business-query-agent");
 
 export type SimilarTicketFinder = (
   userId: string,
@@ -86,7 +85,9 @@ export function createSimilarTicketFinder(
       }
       scored.sort((a, b) => b.score - a.score);
       return scored.slice(0, MAX_SIMILAR_RESULTS).map((entry) => entry.item);
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? error.name : "unknown";
+      logger.error(`相似工单查询失败（userId=${userId}，error=${reason}）`);
       return [];
     }
   };
