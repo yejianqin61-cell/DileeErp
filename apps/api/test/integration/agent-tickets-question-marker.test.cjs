@@ -240,3 +240,117 @@ test("worker notice preserves kind=question in detail API and stays hidden from 
   assert.equal(redactedRes.body.data.redacted, true);
   assert.deepEqual(redactedRes.body.data.notices, []);
 });
+
+test("worker notice drops invalid kind values while keeping question and text intact", async () => {
+  const createRes = await apiJson("/business-query/tickets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: financeUser.cookie },
+    body: JSON.stringify({
+      title: "notice.kind 过滤测试工单",
+      text: "财务报表导出格式确认",
+      finance_related: true,
+      client_request_id: randomUUID(),
+    }),
+  });
+  assert.equal(createRes.status, 201, JSON.stringify(createRes.body));
+  const ticketId = createRes.body.data.id;
+  const ticketNo = createRes.body.data.ticket_no || `T-K${randomBytes(3).toString("hex")}`;
+  createdTicketIds.push(ticketId);
+
+  const botTicketId = `bot-${randomUUID()}`;
+  const eventsRes = await apiJson("/internal/ticket-worker/events", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Worker-Key": WORKER_KEY,
+    },
+    body: JSON.stringify({
+      events: [
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 1,
+          type: "snapshot",
+          at: "2026-12-30T11:00:00.000Z",
+          data: {
+            state: "needs_info",
+            turns_count: 1,
+            original_text: "财务报表导出格式确认",
+            created_at: "2026-12-30T11:00:00.000Z",
+            updated_at: "2026-12-30T11:00:00.000Z",
+            branch: null,
+            base_sha: null,
+            revert_of: null,
+            reverted_by: null,
+            watch: null,
+            result: null,
+            deploy: null,
+          },
+        },
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 2,
+          type: "notice",
+          at: "2026-12-30T11:00:01.000Z",
+          data: { text: "需要保留提问标记", kind: "question" },
+        },
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 3,
+          type: "notice",
+          at: "2026-12-30T11:00:02.000Z",
+          data: { text: "对象 kind 应丢弃", kind: { nested: "question" } },
+        },
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 4,
+          type: "notice",
+          at: "2026-12-30T11:00:03.000Z",
+          data: { text: "数字 kind 应丢弃", kind: 12345 },
+        },
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 5,
+          type: "notice",
+          at: "2026-12-30T11:00:04.000Z",
+          data: { text: "超长字符串 kind 应丢弃", kind: "q".repeat(1000) },
+        },
+        {
+          bot_ticket_id: botTicketId,
+          web_ticket_id: ticketId,
+          ticket_no: ticketNo,
+          seq: 6,
+          type: "notice",
+          at: "2026-12-30T11:00:05.000Z",
+          data: { text: "其他文字 kind 应丢弃", kind: "warning" },
+        },
+      ],
+    }),
+  });
+  assert.equal(eventsRes.status, 200, JSON.stringify(eventsRes.body));
+  assert.equal(eventsRes.body.data.accepted, 6);
+
+  const detailRes = await apiJson(`/business-query/tickets/${ticketId}`, {
+    headers: { Cookie: financeUser.cookie },
+  });
+  assert.equal(detailRes.status, 200, JSON.stringify(detailRes.body));
+  assert.deepEqual(
+    detailRes.body.data.notices.map((n) => n.data),
+    [
+      { text: "需要保留提问标记", kind: "question" },
+      { text: "对象 kind 应丢弃" },
+      { text: "数字 kind 应丢弃" },
+      { text: "超长字符串 kind 应丢弃" },
+      { text: "其他文字 kind 应丢弃" },
+    ],
+  );
+});

@@ -12,6 +12,21 @@ export const WORKER_ONLINE_WINDOW_MS = 90_000;
 const REVERT_LINK_STATES = new Set(["gated", "deploying", "done"]);
 const MAX_UNIQUE_RETRIES = 3;
 
+function normalizeEventData(
+  type: WorkerEventItemDto["type"],
+  data: Record<string, unknown>,
+): Record<string, unknown> {
+  if (type !== "notice" || !Object.prototype.hasOwnProperty.call(data, "kind")) {
+    return data;
+  }
+  if (data.kind === "question") {
+    return data;
+  }
+  const rest = { ...data };
+  delete rest.kind;
+  return rest;
+}
+
 const TICKET_RECORD_SELECT = {
   id: true,
   botTicketId: true,
@@ -345,13 +360,14 @@ export class TicketProjectionService {
           const ticket = await this.resolveOrCreateTicket(tx, event, cache);
           const preLastSeq = ticket.lastSeq;
           const eventAt = new Date(event.at);
+          const normalizedData = normalizeEventData(event.type, event.data);
           const inserted = await tx.agentTicketEvent.createMany({
             data: [
               {
                 ticketId: ticket.id,
                 seq: event.seq,
                 type: event.type,
-                data: event.data as Prisma.InputJsonValue,
+                data: normalizedData as Prisma.InputJsonValue,
                 at: eventAt,
               },
             ],
@@ -367,7 +383,7 @@ export class TicketProjectionService {
               existing &&
               (existing.type !== event.type ||
                 existing.at.getTime() !== eventAt.getTime() ||
-                stableStringify(existing.data) !== stableStringify(event.data))
+                stableStringify(existing.data) !== stableStringify(normalizedData))
             ) {
               behindTicketIds.set(ticket.id, event.bot_ticket_id);
             }
