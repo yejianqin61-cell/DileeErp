@@ -646,7 +646,7 @@ test.describe("agent-tickets e2e", () => {
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("待验收", { timeout: 15_000 });
         const timelineOrder = await page.evaluate(() => {
           const headings = Array.from(document.querySelectorAll("h2"));
-          const h = headings.find((el) => (el.textContent || "").trim() === "消息时间线");
+          const h = headings.find((el) => (el.textContent || "").trim() === "进展");
           const list = h?.parentElement?.querySelector("ul");
           if (!list) return { questionIdx: -1, answerIdx: -1, texts: [] };
           const texts = Array.from(list.querySelectorAll("li")).map((el) => el.textContent || "");
@@ -658,14 +658,14 @@ test.describe("agent-tickets e2e", () => {
         });
         expect.soft(timelineOrder.questionIdx, `timeline question should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
         expect.soft(timelineOrder.answerIdx, `timeline answer should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
-        expect.soft(timelineOrder.questionIdx, `timeline should show question before answer: ${JSON.stringify(timelineOrder.texts)}`).toBeLessThan(timelineOrder.answerIdx);
+        expect.soft(timelineOrder.answerIdx, `timeline should show answer before question (descending): ${JSON.stringify(timelineOrder.texts)}`).toBeLessThan(timelineOrder.questionIdx);
         await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance");
-        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
+        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance-timeline", { scrollTarget: { heading: "进展" }, fullPage: false });
 
         await page.getByRole("button", { name: "可以了" }).click();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("已完成", { timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-completed");
-        await assertLayoutAndShot(page, vp, "detail-completed-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
+        await assertLayoutAndShot(page, vp, "detail-completed-timeline", { scrollTarget: { heading: "进展" }, fullPage: false });
 
         await page.goto("/agent/tickets/new");
         const rejectText = `虚构退回需求（${vp.name}）：调整导出按钮位置`;
@@ -750,6 +750,10 @@ test.describe("agent-tickets e2e", () => {
 
         await page.goto(`/agent/tickets/${normalTicketId}`);
         await expect(page.getByRole("paragraph").filter({ hasText: normalText })).toBeVisible({ timeout: 15_000 });
+        const normalAppendSummary = page.locator("summary", { hasText: "补充说明" });
+        if (await normalAppendSummary.count()) {
+          await normalAppendSummary.click();
+        }
         await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.normal.append ? 1 : 0);
         await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.normal.accept ? 1 : 0);
         await expect(page.getByRole("button", { name: "还不对" })).toHaveCount(entry.normal.accept ? 1 : 0);
@@ -769,6 +773,10 @@ test.describe("agent-tickets e2e", () => {
             await assertLayoutAndShot(page, VIEWPORTS[0], "finance-redacted");
           } else {
             await expect(page.getByRole("paragraph").filter({ hasText: financeText })).toBeVisible({ timeout: 15_000 });
+          }
+          const financeAppendSummary = page.locator("summary", { hasText: "补充说明" });
+          if (await financeAppendSummary.count()) {
+            await financeAppendSummary.click();
           }
           await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.finance.append ? 1 : 0);
           await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.finance.accept ? 1 : 0);

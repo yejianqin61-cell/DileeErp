@@ -2,25 +2,16 @@
 
 import Link from "next/link";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, LoaderCircle, Paperclip, WifiOff } from "lucide-react";
+import { ArrowLeft, LoaderCircle, WifiOff } from "lucide-react";
 import {
   formatAcceptanceText,
-  formatMessageAuthor,
-  formatModuleLabel,
   formatPendingCommandLabel,
-  formatRequester,
   formatTicketNo,
-  getNextStepText,
   getRejectMessage,
   getTicketErrorMessage,
   hasPendingFeedbackCommand,
-  isCommandTypePending,
   isIdempotencyConflict,
   isPreviewExpired,
-  MAX_TICKET_BRIEF_LENGTH,
-  MAX_TICKET_TITLE_LENGTH,
-  MESSAGE_KIND_LABELS,
-  MODULE_FILTER_OPTIONS,
   normalizeTicketDetail,
   PREVIEW_TIMEOUT_MS,
   RequestIdTracker,
@@ -30,28 +21,19 @@ import {
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
 import { ApiClientError, apiPost, apiRequest } from "../../lib/api-client";
-import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
 import { canVisitPath } from "../../lib/surface-permission";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { ErrorState, LoadingState } from "../feedback/states";
+import { type TicketUploadItem } from "./ticket-attachments-uploader";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../ui/dialog";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Textarea } from "../ui/textarea";
-import { TicketStatusBadge } from "./ticket-status-badge";
-import {
-  TicketAttachmentsUploader,
-  type TicketUploadItem,
-} from "./ticket-attachments-uploader";
-import styles from "./agent-tickets.module.css";
+  TicketConfirmDialog,
+  TicketEditDialog,
+  TicketRevertDialog,
+} from "./ticket-detail-dialogs";
+import { TicketDetailSidebar } from "./ticket-detail-sidebar";
+import { TicketDetailTimeline } from "./ticket-detail-timeline";
+import styles from "./agent-ticket-detail.module.css";
 
 type ConfirmKind = "cancel" | "kill" | null;
 
@@ -104,79 +86,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
   });
-}
-
-function readNoticeText(data: Record<string, unknown> | null): string {
-  if (!data) return "";
-  if (typeof data.text === "string") return data.text;
-  return "";
-}
-
-type TimelineEntry =
-  | {
-      kind: "message";
-      key: string;
-      sortTime: number | null;
-      typeOrder: 1;
-      originalIndex: number;
-      message: TicketDetail["messages"][number];
-    }
-  | {
-      kind: "notice";
-      key: string;
-      sortTime: number | null;
-      typeOrder: 0;
-      originalIndex: number;
-      notice: TicketDetail["notices"][number];
-    };
-
-function parseTimelineTime(value: string | null | undefined): number | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
-  const normalized =
-    /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed) && !hasZone
-      ? `${trimmed.replace(" ", "T")}Z`
-      : trimmed;
-  const parsed = Date.parse(normalized);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-function buildTimelineEntries(
-  messages: TicketDetail["messages"],
-  notices: TicketDetail["notices"],
-): TimelineEntry[] {
-  const entries: TimelineEntry[] = [
-    ...messages.map((message, index) => ({
-      kind: "message" as const,
-      key: message.id,
-      sortTime: parseTimelineTime(message.created_at),
-      typeOrder: 1 as const,
-      originalIndex: index,
-      message,
-    })),
-    ...notices.map((notice, index) => ({
-      kind: "notice" as const,
-      key: `notice-${notice.seq}`,
-      sortTime: parseTimelineTime(notice.at),
-      typeOrder: 0 as const,
-      originalIndex: index,
-      notice,
-    })),
-  ];
-
-  entries.sort((a, b) => {
-    if (a.sortTime === null && b.sortTime !== null) return 1;
-    if (a.sortTime !== null && b.sortTime === null) return -1;
-    if (a.sortTime !== null && b.sortTime !== null && a.sortTime !== b.sortTime) {
-      return a.sortTime - b.sortTime;
-    }
-    if (a.typeOrder !== b.typeOrder) return a.typeOrder - b.typeOrder;
-    return a.originalIndex - b.originalIndex;
-  });
-
-  return entries;
 }
 
 export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
@@ -1216,644 +1125,152 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     accepted_by_name: detail.accepted_by_name,
     current_user_id: session?.id,
   });
-  const snapshot = detail.exec_snapshot;
   const previewExpired = revertPreview ? isPreviewExpired(revertPreview.settledAt) : false;
 
   return (
-    <main className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerMain}>
-          <Link href="/agent/tickets" className={styles.backLink}>
-            <ArrowLeft size={14} aria-hidden="true" />
-            <span>返回工单列表</span>
-          </Link>
-          <span className={styles.ticketNo}>{formatTicketNo(detail.ticket_no)}</span>
-          <h1 className={styles.title}>{detail.title}</h1>
+    <main className={styles.page} data-testid="ticket-detail-page">
+      <div className={styles.topbar}>
+        <Link href="/agent/tickets" className={styles.backLink}>
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>工单</span>
+        </Link>
+        <div className={styles.topbarRight}>
           {actions.includes("edit") && (
-            <Button
+            <button
               type="button"
-              variant="secondary"
-              size="sm"
+              className={styles.editTopBtn}
               onClick={openEditDialog}
               data-testid="ticket-edit-button"
             >
               编辑
-            </Button>
-          )}
-          {detail.reverted_by_ticket_no && (
-            <span className={styles.revertedTag}>已撤销</span>
+            </button>
           )}
         </div>
-      </header>
+      </div>
 
-      {reconnecting && (
-        <div className={`${styles.banner} ${styles.bannerInfo}`} role="status" data-testid="ticket-sse-reconnecting">
-          <WifiOff size={15} aria-hidden="true" />
-          <span>实时连接已断开，正在重连，当前保留已有内容</span>
-        </div>
-      )}
-
-      <section className={styles.card} aria-label="状态与下一步">
-        <div className={styles.statusSummary}>
-          <TicketStatusBadge status={detail.display_status} testId="ticket-status-badge" />
-          {acceptanceText && <span className={styles.mutedText}>{acceptanceText}</span>}
-          {pendingCommands.length > 0 && (
-            <div className={styles.pendingList} data-testid="ticket-pending-commands">
-              {pendingCommands.map((cmd) => (
-                <span key={cmd.command_id} className={styles.pendingPill}>
-                  <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                  <span>{formatPendingCommandLabel(cmd.type)}处理中</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <p className={styles.nextStep}>{getNextStepText(detail.display_status, detail.reverted_by_ticket_no)}</p>
-        <div className={styles.metaRow}>
-          <span>模块：{formatModuleLabel(detail.module)}</span>
-          <span>提单人：{formatRequester(detail.source, detail.requester_id, session?.id, detail.requester_name)}</span>
-          <span>创建：{formatBeijingShort(detail.created_at)}</span>
-          <span>更新：{formatBeijingShort(detail.updated_at)}</span>
-        </div>
-      </section>
-
-      {detail.redacted ? (
-        <section className={styles.card} data-testid="ticket-redacted-notice">
-          <p className={styles.nextStep}>正文仅提单人、老板和财务可见</p>
-        </section>
-      ) : (
-        <>
-          <section className={styles.card}>
-            <h2 className={styles.cardTitle}>需求原话</h2>
-            <p className={styles.preText}>{detail.original_text ?? ""}</p>
-            {detail.attachments.length > 0 && (
-              <ul className={styles.attachmentList}>
-                {detail.attachments.map((att) => (
-                  <li key={att.id}>
-                    <a
-                      href={`/api/v1/business-query/tickets/${encodeURIComponent(detail.id)}/attachments/${encodeURIComponent(att.id)}`}
-                      className={styles.attachmentLink}
-                    >
-                      <Paperclip size={13} aria-hidden="true" />
-                      <span>{att.file_name}</span>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className={styles.card}>
-            <h2 className={styles.cardTitle}>消息时间线</h2>
-            {detail.messages.length === 0 && detail.notices.length === 0 ? (
-              <p className={styles.mutedText}>暂无消息记录</p>
-            ) : (
-              <ul className={styles.timeline}>
-                {buildTimelineEntries(detail.messages, detail.notices).map((entry) =>
-                  entry.kind === "message" ? (
-                    <li key={entry.key} className={styles.timelineItem}>
-                      <div className={styles.timelineMeta}>
-                        <span>{MESSAGE_KIND_LABELS[entry.message.kind] ?? "消息"}</span>
-                        <span>{formatMessageAuthor(detail.source, entry.message.author_id, entry.message.author_name, session?.id)}</span>
-                        <span>{formatBeijingShort(entry.message.created_at)}</span>
-                      </div>
-                      <p className={styles.preText}>{entry.message.body}</p>
-                      {entry.message.attachments.length > 0 && (
-                        <ul className={styles.attachmentList}>
-                          {entry.message.attachments.map((att) => (
-                            <li key={att.id}>
-                              <a
-                                href={`/api/v1/business-query/tickets/${encodeURIComponent(detail.id)}/attachments/${encodeURIComponent(att.id)}`}
-                                className={styles.attachmentLink}
-                              >
-                                <Paperclip size={13} aria-hidden="true" />
-                                <span>{att.file_name}</span>
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
-                  ) : (
-                    <li key={entry.key} className={styles.timelineItem}>
-                      <div className={styles.timelineMeta}>
-                        <span>系统提示</span>
-                        <span>{formatBeijingShort(entry.notice.at)}</span>
-                      </div>
-                      <p className={styles.preText}>{readNoticeText(entry.notice.data)}</p>
-                    </li>
-                  ),
-                )}
-              </ul>
-            )}
-          </section>
-
-          <section className={styles.card}>
-            <h2 className={styles.cardTitle}>执行结果</h2>
-            {snapshot?.result?.summary ? (
-              <p className={styles.preText}>{snapshot.result.summary}</p>
-            ) : (
-              <p className={styles.mutedText}>暂无执行结果摘要</p>
-            )}
-            {snapshot?.watch?.detail && snapshot.watch.decided == null && (
-              <div className={`${styles.banner} ${styles.bannerWarning}`}>
-                <AlertTriangle size={15} aria-hidden="true" />
-                <span>{snapshot.watch.detail}</span>
-              </div>
-            )}
-            {snapshot?.deploy?.failure && (
-              <div className={`${styles.banner} ${styles.bannerDanger}`}>
-                <AlertTriangle size={15} aria-hidden="true" />
-                <span>上线未成功：{snapshot.deploy.failure}</span>
-              </div>
-            )}
-            {snapshot?.deploy?.warning && (
-              <div className={`${styles.banner} ${styles.bannerWarning}`}>
-                <AlertTriangle size={15} aria-hidden="true" />
-                <span>{snapshot.deploy.warning}</span>
-              </div>
-            )}
-          </section>
-        </>
-      )}
-
-      <section className={styles.card} data-testid="ticket-actions" aria-label="工单操作">
-        <h2 className={styles.cardTitle}>操作</h2>
-        {actionMessage && (
-          <div className={`${styles.banner} ${styles.bannerInfo}`} role="status">
-            <span>{actionMessage}</span>
+      <div className={styles.container}>
+        {reconnecting && (
+          <div className={`${styles.banner} ${styles.bannerInfo}`} role="status" data-testid="ticket-sse-reconnecting">
+            <WifiOff size={15} aria-hidden="true" />
+            <span>实时连接已断开，正在重连，当前保留已有内容</span>
           </div>
         )}
-        {actionError && (
-          <p className={styles.errorText} role="alert" data-testid="ticket-action-error">
-            {actionError}
-          </p>
-        )}
-        {actions.length === 0 ? (
-          <p className={styles.mutedText}>当前没有可执行的操作</p>
-        ) : (
-          <>
-            {actions.includes("accept") && (
-              <div className={styles.actionBlock}>
-                <label htmlFor="ticket-accept-input" className="ui-label">
-                  验收意见
-                </label>
-                <Textarea
-                  id="ticket-accept-input"
-                  placeholder="如果还有问题，请填写需要调整的地方"
-                  value={acceptText}
-                  onChange={(event) => setAcceptText(event.target.value)}
-                  disabled={acceptSubmitting || feedbackPending}
-                />
-                {acceptError && (
-                  <p className={styles.errorText} role="alert" data-testid="ticket-acceptance-error">
-                    {acceptError}
-                  </p>
+
+        <div className={styles.layout} data-testid="ticket-detail-layout">
+          <div className={styles.mainCol} data-testid="ticket-detail-main">
+            <header className={styles.ticketHeader}>
+              <div className={styles.ticketMetaTop}>
+                <span className={styles.ticketNo}>{formatTicketNo(detail.ticket_no)}</span>
+                {detail.reverted_by_ticket_no && (
+                  <span className={styles.revertedTag}>已撤销</span>
                 )}
-                <div className={styles.buttonRow}>
-                  <Button
-                    type="button"
-                    disabled={acceptSubmitting || feedbackPending}
-                    onClick={() => void handleAcceptance("ok")}
-                  >
-                    可以了
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={acceptSubmitting || feedbackPending}
-                    onClick={() => void handleAcceptance("not_ok")}
-                  >
-                    还不对
-                  </Button>
-                </div>
               </div>
-            )}
-
-            {actions.includes("append") && (
-              <div className={styles.actionBlock}>
-                <label htmlFor="ticket-append-input" className="ui-label">
-                  补充说明
-                </label>
-                <Textarea
-                  id="ticket-append-input"
-                  placeholder="补充更多背景、期望效果或调整意见"
-                  value={appendText}
-                  onChange={(event) => setAppendText(event.target.value)}
-                  disabled={appendSubmitting}
-                />
-                <TicketAttachmentsUploader
-                  items={appendUploads}
-                  onChange={setAppendUploads}
-                  disabled={appendSubmitting}
-                  inputTestId="ticket-append-attachment-input"
-                />
-                {appendError && (
-                  <p className={styles.errorText} role="alert" data-testid="ticket-append-error">
-                    {appendError}
-                  </p>
-                )}
-                <div className={styles.buttonRow}>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={appendSubmitting || appendUploads.some((item) => item.status === "uploading")}
-                    onClick={() => void handleAppendSubmit()}
-                  >
-                    {appendSubmitting ? "提交中..." : "发送补充"}
-                  </Button>
+              <h1 className={styles.title}>{detail.title}</h1>
+              {pendingCommands.length > 0 && (
+                <div className={styles.headerAlerts}>
+                  <div className={styles.pendingList} data-testid="ticket-pending-commands">
+                    {pendingCommands.map((cmd) => (
+                      <span key={cmd.command_id} className={styles.pendingPill}>
+                        <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                        <span>{formatPendingCommandLabel(cmd.type)}处理中</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </header>
 
-            <div className={styles.buttonRow}>
-              {actions.includes("continue") && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "continue")}
-                  onClick={() => void handleSimpleAction("continue")}
-                >
-                  {isCommandTypePending(pendingCommands, "continue") ? "继续执行（处理中）" : "继续执行"}
-                </Button>
-              )}
-              {actions.includes("retry") && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "retry")}
-                  onClick={() => void handleSimpleAction("retry")}
-                >
-                  {isCommandTypePending(pendingCommands, "retry") ? "重试（处理中）" : "重试"}
-                </Button>
-              )}
-              {actions.includes("redeploy") && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "redeploy")}
-                  onClick={() => void handleSimpleAction("redeploy")}
-                >
-                  {isCommandTypePending(pendingCommands, "redeploy") ? "重新上线（处理中）" : "重新上线"}
-                </Button>
-              )}
-              {actions.includes("revert_preview") && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={
-                    submittingAction !== null ||
-                    revertLoading ||
-                    isCommandTypePending(pendingCommands, "revert_preview")
-                  }
-                  onClick={() => void handleStartRevertPreview()}
-                >
-                  {revertLoading
-                    ? "生成预览中..."
-                    : isCommandTypePending(pendingCommands, "revert_preview")
-                      ? "撤销（处理中）"
-                      : "撤销"}
-                </Button>
-              )}
-              {actions.includes("kill") && (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "kill")}
-                  onClick={() => setConfirmKind("kill")}
-                >
-                  {isCommandTypePending(pendingCommands, "kill") ? "终止执行（处理中）" : "终止执行"}
-                </Button>
-              )}
-              {actions.includes("cancel") && (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "cancel")}
-                  onClick={() => setConfirmKind("cancel")}
-                >
-                  {isCommandTypePending(pendingCommands, "cancel") ? "取消工单（处理中）" : "取消工单"}
-                </Button>
-              )}
-            </div>
-          </>
-        )}
-      </section>
+            <TicketDetailTimeline detail={detail} currentUserId={session?.id} />
+          </div>
 
-      <details className={styles.techDetails} data-testid="ticket-tech-info">
-        <summary className={styles.techSummary}>技术信息</summary>
-        <div className={styles.techGrid}>
-          <span className={styles.techKey}>执行状态</span>
-          <p className={styles.techVal}>{detail.exec_state ?? "—"}</p>
-          <span className={styles.techKey}>上线版本</span>
-          <p className={styles.techVal}>{detail.live_release ?? snapshot?.deploy?.release ?? "—"}</p>
-          <span className={styles.techKey}>分支</span>
-          <p className={styles.techVal}>{snapshot?.branch ?? "—"}</p>
-          <span className={styles.techKey}>基准提交</span>
-          <p className={styles.techVal}>{snapshot?.base_sha ?? "—"}</p>
-          <span className={styles.techKey}>页面路径</span>
-          <p className={styles.techVal}>{detail.page_path ?? "—"}</p>
+          <TicketDetailSidebar
+            detail={detail}
+            currentUserId={session?.id}
+            actions={actions}
+            pendingCommands={pendingCommands}
+            feedbackPending={feedbackPending}
+            acceptanceText={acceptanceText}
+            acceptText={acceptText}
+            acceptError={acceptError}
+            acceptSubmitting={acceptSubmitting}
+            onAcceptTextChange={setAcceptText}
+            onAcceptance={(verdict) => void handleAcceptance(verdict)}
+            appendText={appendText}
+            appendUploads={appendUploads}
+            appendError={appendError}
+            appendSubmitting={appendSubmitting}
+            onAppendTextChange={setAppendText}
+            onAppendUploadsChange={setAppendUploads}
+            onAppendSubmit={() => void handleAppendSubmit()}
+            actionError={actionError}
+            actionMessage={actionMessage}
+            submittingAction={submittingAction}
+            revertLoading={revertLoading}
+            onSimpleAction={(action) => void handleSimpleAction(action)}
+            onConfirmKind={(kind) => setConfirmKind(kind)}
+            onStartRevertPreview={() => void handleStartRevertPreview()}
+          />
         </div>
-      </details>
+      </div>
 
-      <Dialog
+      <TicketEditDialog
         open={editOpen}
-        onOpenChange={(open) => {
-          if (!open && !editSaving) closeEditDialog();
+        editInitial={editInitial}
+        editTitle={editTitle}
+        editModule={editModule}
+        editBrief={editBrief}
+        editError={editError}
+        editSaving={editSaving}
+        editBriefLocked={editBriefLocked}
+        editBriefCopied={editBriefCopied}
+        editLatest={editLatest}
+        editCanEdit={editCanEdit}
+        editNeedsReload={editNeedsReload}
+        editReloading={editReloading}
+        onClose={closeEditDialog}
+        onTitleChange={(nextValue) => {
+          setEditTitle(nextValue);
+          const baseline = editInitialRef.current?.title ?? "";
+          const nextDirty = { ...editDirtyRef.current, title: nextValue !== baseline };
+          editDirtyRef.current = nextDirty;
+          setEditDirty(nextDirty);
         }}
-      >
-        <DialogContent className={styles.editDialog} data-testid="ticket-edit-dialog">
-          <DialogHeader>
-            <DialogTitle>编辑工单</DialogTitle>
-            <DialogDescription>
-              只保存有改动的字段。
-            </DialogDescription>
-          </DialogHeader>
-          {editInitial && (
-            <div className={styles.editDialogBody} data-testid="ticket-edit-body">
-              {!editInitial.redacted && (
-                <div className={styles.actionBlock}>
-                  <label htmlFor="ticket-edit-title" className="ui-label">
-                    标题
-                  </label>
-                  <Input
-                    id="ticket-edit-title"
-                    value={editTitle}
-                    maxLength={MAX_TICKET_TITLE_LENGTH}
-                    onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setEditTitle(nextValue);
-                      const baseline = editInitialRef.current?.title ?? "";
-                      const nextDirty = { ...editDirtyRef.current, title: nextValue !== baseline };
-                      editDirtyRef.current = nextDirty;
-                      setEditDirty(nextDirty);
-                    }}
-                    disabled={editSaving}
-                    data-testid="ticket-edit-title"
-                  />
-                </div>
-              )}
-
-              <div className={styles.actionBlock}>
-                <label htmlFor="ticket-edit-module" className="ui-label">
-                  模块
-                </label>
-                <select
-                  id="ticket-edit-module"
-                  className={styles.filterSelect}
-                  value={editModule}
-                  onChange={(event) => {
-                    const nextValue = event.target.value;
-                    setEditModule(nextValue);
-                    const baseline = editInitialRef.current?.module ?? null;
-                    const nextDirty = { ...editDirtyRef.current, module: (nextValue || null) !== baseline };
-                    editDirtyRef.current = nextDirty;
-                    setEditDirty(nextDirty);
-                  }}
-                  disabled={editSaving}
-                  data-testid="ticket-edit-module"
-                >
-                  <option value="">未指定</option>
-                  {MODULE_FILTER_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                {editInitial.module !== "finance" && editModule === "finance" && (
-                  <div className={`${styles.banner} ${styles.bannerWarning}`} role="status" data-testid="ticket-edit-finance-warning">
-                    <span>改为财务后，只有提单人和有财务权限的人能看到内容</span>
-                  </div>
-                )}
-              </div>
-
-              {!editInitial.redacted && (
-                <>
-                  <div className={styles.actionBlock}>
-                    <label htmlFor="ticket-edit-brief" className="ui-label">
-                      整理稿
-                    </label>
-                    {editInitial.canEditBrief || editBriefLocked ? (
-                      <>
-                        <Textarea
-                          id="ticket-edit-brief"
-                          rows={8}
-                          value={editBrief}
-                          maxLength={MAX_TICKET_BRIEF_LENGTH}
-                          readOnly={editBriefLocked}
-                          onChange={(event) => {
-                            const nextValue = event.target.value;
-                            setEditBrief(nextValue);
-                            const baseline = editInitialRef.current?.brief ?? "";
-                            const nextDirty = { ...editDirtyRef.current, brief: nextValue !== baseline };
-                            editDirtyRef.current = nextDirty;
-                            setEditDirty(nextDirty);
-                          }}
-                          disabled={editSaving}
-                          data-testid="ticket-edit-brief"
-                        />
-                        {editBriefLocked && (
-                          <div className={styles.buttonRow}>
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => void handleCopyEditBrief()}
-                              data-testid="ticket-edit-copy-brief"
-                            >
-                              {editBriefCopied ? "已复制" : "复制整理稿"}
-                            </Button>
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <p className={styles.mutedText} data-testid="ticket-edit-brief-readonly">
-                        已开始处理，整理稿不能再改，请用补充说明
-                      </p>
-                    )}
-                  </div>
-
-                  <div className={styles.actionBlock}>
-                    <span className="ui-label">需求原话（只读）</span>
-                    <p className={styles.preText} data-testid="ticket-edit-original">
-                      {editInitial.originalText}
-                    </p>
-                  </div>
-                </>
-              )}
-
-              {editLatest && (
-                <div className={`${styles.banner} ${styles.bannerWarning}`} data-testid="ticket-edit-conflict">
-                  <div>
-                    <strong>最新内容：</strong>
-                    {!editInitial.redacted && <p>标题：{editLatest.title}</p>}
-                    <p>模块：{formatModuleLabel(editLatest.module)}</p>
-                    {!editInitial.redacted && <p>整理稿：{editLatest.brief ?? "—"}</p>}
-                  </div>
-                </div>
-              )}
-
-              {editError && (
-                <div className={styles.buttonRow}>
-                  <p className={styles.errorText} role="alert" data-testid="ticket-edit-error">
-                    {editError}
-                  </p>
-                  {editNeedsReload && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={editReloading}
-                      onClick={() => void handleEditReload()}
-                      data-testid="ticket-edit-reload"
-                    >
-                      {editReloading ? "获取中..." : "重新获取"}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={editSaving}
-              onClick={closeEditDialog}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              disabled={editSaving || !editCanEdit || editNeedsReload}
-              onClick={() => void handleEditSave()}
-              data-testid="ticket-edit-save"
-            >
-              {editSaving ? "保存中..." : "保存"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={confirmKind !== null}
-        onOpenChange={(open) => {
-          if (!open && submittingAction === null) setConfirmKind(null);
+        onModuleChange={(nextValue) => {
+          setEditModule(nextValue);
+          const baseline = editInitialRef.current?.module ?? null;
+          const nextDirty = { ...editDirtyRef.current, module: (nextValue || null) !== baseline };
+          editDirtyRef.current = nextDirty;
+          setEditDirty(nextDirty);
         }}
-      >
-        <DialogContent role="alertdialog">
-          <DialogHeader>
-            <DialogTitle>
-              {confirmKind === "kill" ? "确认终止执行" : "确认取消工单"}
-            </DialogTitle>
-            <DialogDescription>
-              {confirmKind === "kill"
-                ? "终止后当前修改将停止，未完成的部分不会上线。"
-                : "取消后这张工单将不再继续处理。"}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={submittingAction !== null}
-              onClick={() => setConfirmKind(null)}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={submittingAction !== null}
-              onClick={() => {
-                if (confirmKind) void handleSimpleAction(confirmKind);
-              }}
-            >
-              {confirmKind === "kill" ? "确认终止" : "确认取消"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onBriefChange={(nextValue) => {
+          setEditBrief(nextValue);
+          const baseline = editInitialRef.current?.brief ?? "";
+          const nextDirty = { ...editDirtyRef.current, brief: nextValue !== baseline };
+          editDirtyRef.current = nextDirty;
+          setEditDirty(nextDirty);
+        }}
+        onCopyBrief={() => void handleCopyEditBrief()}
+        onReload={() => void handleEditReload()}
+        onSave={() => void handleEditSave()}
+      />
 
-      <Dialog
+      <TicketConfirmDialog
+        confirmKind={confirmKind}
+        submittingAction={submittingAction}
+        onClose={() => setConfirmKind(null)}
+        onConfirm={(kind) => void handleSimpleAction(kind)}
+      />
+
+      <TicketRevertDialog
         open={revertDialogOpen}
-        onOpenChange={(open) => {
-          if (!open && submittingAction === null) setRevertDialogOpen(false);
-        }}
-      >
-        <DialogContent role="alertdialog" data-testid="ticket-revert-dialog">
-          <DialogHeader>
-            <DialogTitle>确认撤销影响范围</DialogTitle>
-            <DialogDescription>
-              请核对以下影响范围，确认后将新建一张撤销单进行处理。
-            </DialogDescription>
-          </DialogHeader>
-          {revertPreview?.data && (
-            <div className={styles.previewGrid}>
-              {revertPreview.data.already_reverted_by && (
-                <div className={`${styles.banner} ${styles.bannerWarning}`}>
-                  <span>该工单已被 {revertPreview.data.already_reverted_by} 撤销。</span>
-                </div>
-              )}
-              {revertPreview.data.touches_database && (
-                <div className={`${styles.banner} ${styles.bannerWarning}`}>
-                  <span>涉及数据库结构变动，请谨慎确认。</span>
-                </div>
-              )}
-              {revertPreview.data.files && revertPreview.data.files.length > 0 && (
-                <div>
-                  <strong>涉及文件（{revertPreview.data.files.length}）</strong>
-                  <ul className={styles.previewList}>
-                    {revertPreview.data.files.map((file) => (
-                      <li key={file}>{file}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {revertPreview.data.later_overlaps && revertPreview.data.later_overlaps.length > 0 && (
-                <div>
-                  <strong>后续重叠改动（{revertPreview.data.later_overlaps.length}）</strong>
-                  <ul className={styles.previewList}>
-                    {revertPreview.data.later_overlaps.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-          {previewExpired && (
-            <p className={styles.errorText} role="alert">
-              撤销预览已过期，请重新预览
-            </p>
-          )}
-          {revertError && (
-            <p className={styles.errorText} role="alert">
-              {revertError}
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={submittingAction !== null}
-              onClick={() => setRevertDialogOpen(false)}
-            >
-              取消
-            </Button>
-            {actions.includes("revert_confirm") && !previewExpired && (
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={submittingAction !== null}
-                onClick={() => void handleConfirmRevert()}
-              >
-                {submittingAction === "revert_confirm" ? "提交中..." : "确认撤销"}
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        previewData={revertPreview?.data ?? null}
+        previewExpired={previewExpired}
+        revertError={revertError}
+        submittingAction={submittingAction}
+        actions={actions}
+        onClose={() => setRevertDialogOpen(false)}
+        onConfirm={() => void handleConfirmRevert()}
+      />
     </main>
   );
 }

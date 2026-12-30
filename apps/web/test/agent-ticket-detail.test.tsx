@@ -407,6 +407,7 @@ describe("工单详情页", () => {
       http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
         HttpResponse.json({
           data: makeDetail({
+            exec_snapshot: null,
             messages: [
               {
                 id: "m-answer",
@@ -462,16 +463,14 @@ describe("工单详情页", () => {
     renderDetail();
 
     expect(await screen.findByText("系统提问：请补充间距数值")).toBeVisible();
-    const list = screen.getByRole("heading", { name: "消息时间线" }).parentElement?.querySelector("ul");
+    const list = screen.getByRole("heading", { name: "进展" }).parentElement?.querySelector("ul");
     expect(list).not.toBeNull();
     const items = within(list as HTMLUListElement).getAllByRole("listitem");
     const texts = items.map((item) => item.textContent ?? "");
-    expect(texts[0]).toContain("系统提问：请补充间距数值");
-    expect(texts[1]).toContain("用户回答：间距改为 12px");
-    expect(texts[2]).toContain("同时间系统提示");
-    expect(texts[3]).toContain("同时间用户消息");
-    expect(texts[4]).toContain("缺失时间");
-    expect(texts[5]).toContain("缺失时间");
+    expect(texts[0]).toContain("同时间系统提示");
+    expect(texts[1]).toContain("同时间用户消息");
+    expect(texts[2]).toContain("用户回答：间距改为 12px");
+    expect(texts[3]).toContain("系统提问：请补充间距数值");
     expect(texts[4]).toContain("缺失时间系统提示");
     expect(texts[5]).toContain("缺失时间用户消息");
   });
@@ -482,6 +481,7 @@ describe("工单详情页", () => {
       http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
         HttpResponse.json({
           data: makeDetail({
+            exec_snapshot: null,
             messages: [
               {
                 id: "m-no-tz",
@@ -519,13 +519,166 @@ describe("工单详情页", () => {
     renderDetail();
 
     expect(await screen.findByText("无时区用户消息")).toBeVisible();
-    const list = screen.getByRole("heading", { name: "消息时间线" }).parentElement?.querySelector("ul");
+    const list = screen.getByRole("heading", { name: "进展" }).parentElement?.querySelector("ul");
     expect(list).not.toBeNull();
     const items = within(list as HTMLUListElement).getAllByRole("listitem");
     const texts = items.map((item) => item.textContent ?? "");
-    expect(texts[0]).toContain("更早一秒的系统提示");
+    expect(texts[0]).toContain("更晚一秒的系统提示");
     expect(texts[1]).toContain("同一秒的系统提示");
     expect(texts[2]).toContain("无时区用户消息");
-    expect(texts[3]).toContain("更晚一秒的系统提示");
+    expect(texts[3]).toContain("更早一秒的系统提示");
+  });
+
+  it("U5 用例 3：需补充时主要操作是回答，提交后进展出现该条", async () => {
+    let replied = false;
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            exec_state: "needs_info",
+            display_status: "needs_info",
+            display_label: "需要补充",
+            actions: ["append", "cancel"],
+            messages: replied
+              ? [
+                  {
+                    id: "m-new",
+                    kind: "append",
+                    author_id: "u-1",
+                    author_name: "员工",
+                    body: "请改成 12px 间距",
+                    attachments: [],
+                    created_at: "2026-12-30T10:15:00.000Z",
+                  },
+                ]
+              : [],
+            exec_snapshot: null,
+          }),
+          meta: {},
+        }),
+      ),
+      http.post(`/api/v1/business-query/tickets/${TICKET_ID}/messages`, () => {
+        replied = true;
+        return HttpResponse.json({ data: { message_id: "m-new", command_id: "c-new" }, meta: {} });
+      }),
+    );
+
+    renderDetail();
+
+    const primaryBox = await screen.findByTestId("ticket-primary-action");
+    const input = within(primaryBox).getByLabelText("补充说明");
+    await userEvent.type(input, "请改成 12px 间距");
+    await userEvent.click(within(primaryBox).getByRole("button", { name: "发送补充" }));
+
+    const progressHeading = await screen.findByRole("heading", { name: "进展" });
+    expect(progressHeading.parentElement).toHaveTextContent("请改成 12px 间距");
+  });
+
+  it("U5 用例 5：没有消息、提示和执行结果时不出现「暂无」板块", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            display_status: "queued",
+            display_label: "排队中",
+            exec_state: "queued",
+            brief: null,
+            messages: [],
+            notices: [],
+            exec_snapshot: null,
+            actions: [],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("T-0070")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "进展" })).toBeNull();
+    expect(screen.queryByText(/暂无/)).toBeNull();
+    expect(screen.queryByText("7 天内没有回复，会自动完成。")).toBeNull();
+  });
+
+  it("U5：7 天自动完成说明只在待验收状态显示", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            display_status: "awaiting_acceptance",
+            display_label: "待验收",
+            actions: ["accept"],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    const view = renderDetail();
+    expect(await screen.findByText("7 天内没有回复，会自动完成。")).toBeVisible();
+    view.unmount();
+
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            display_status: "building",
+            display_label: "修改中",
+            actions: ["append", "kill"],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+    expect(await screen.findByText("T-0070")).toBeVisible();
+    expect(screen.queryByText("7 天内没有回复，会自动完成。")).toBeNull();
+  });
+
+  it("U5：执行结果无时间时放在进展最上方（最新状态下方）", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [
+              {
+                id: "m-1",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "较早的消息",
+                attachments: [],
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+            ],
+            exec_snapshot: {
+              state: "done",
+              result: {
+                outcome: "completed",
+                summary: "无时间戳执行结果摘要",
+                duration_ms: 5000,
+                at: null,
+              },
+            },
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("无时间戳执行结果摘要")).toBeVisible();
+    const list = screen.getByRole("heading", { name: "进展" }).parentElement?.querySelector("ul");
+    expect(list).not.toBeNull();
+    const items = within(list as HTMLUListElement).getAllByRole("listitem");
+    expect(items[0].textContent).toContain("无时间戳执行结果摘要");
+    expect(items[1].textContent).toContain("较早的消息");
   });
 });
