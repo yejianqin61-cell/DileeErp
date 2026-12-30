@@ -154,3 +154,53 @@ sudo docker exec app-postgres-1 pg_dump -U dilee -d dilee_erp -Fc \
    `scp` 到本地或对象存储。
 2. **没有告警**。备份失败只写日志，没人会被通知。建议后续加一条：日志出现 `ERROR`
    就发通知（飞书机器人等）。目前靠人工看一眼日志。
+
+## 工单文件备份与恢复
+
+> **尚未在生产安装**。以下脚本已入库并通过本地测试，切换前需按本节安装并做一次恢复演练。
+
+| 项 | 值 |
+|---|---|
+| 备份脚本 | `scripts/deploy/ticket-bot/backup-tickets.sh`（安装至 `/usr/local/bin/dilee-backup-tickets`） |
+| 恢复脚本 | `scripts/deploy/ticket-bot/restore-tickets.sh`（安装至 `/usr/local/bin/dilee-restore-tickets`） |
+| 源目录 | `/opt/dilee/agent/tickets`（`--source`） |
+| 存放目录 | `/opt/dilee/ticket-backups`（`--dest`，权限 `700`） |
+| 产物 | `tickets-<YYYYmmdd-HHMMSS>.tar.gz`（权限 `600`，内含 `MANIFEST.sha256` 与 `data/`） |
+| 保留 | **7 天**（`--keep-days 7`，仅清理符合命名格式的过期包，且仅在本次备份校验通过后执行） |
+| 执行时间 | 每日 **03:40**（服务器时区 `Asia/Shanghai`） |
+
+### 安装命令
+
+```bash
+sudo install -m 755 scripts/deploy/ticket-bot/backup-tickets.sh /usr/local/bin/dilee-backup-tickets
+sudo install -m 755 scripts/deploy/ticket-bot/restore-tickets.sh /usr/local/bin/dilee-restore-tickets
+sudo mkdir -p /opt/dilee/ticket-backups
+sudo chmod 700 /opt/dilee/ticket-backups
+```
+
+### root crontab 行
+
+```cron
+40 3 * * * /usr/local/bin/dilee-backup-tickets >/dev/null 2>&1
+```
+
+日志默认写入 `/var/log/dilee-ticket-backup.log`（可用环境变量 `TICKET_BACKUP_LOG` 覆盖）；写入失败不会中断备份。
+
+### 恢复步骤
+
+恢复脚本只写入**不存在或为空**的目标目录，绝不覆盖现有工单。
+
+```bash
+# 1. 先恢复到临时目录核验（演练推荐）
+sudo /usr/local/bin/dilee-restore-tickets \
+  --source /opt/dilee/ticket-backups/tickets-<时间戳>.tar.gz \
+  --dest /tmp/tickets-restore-check
+
+# 2. 事故恢复：先停工单机器人，移走原目录后再恢复到正式目录
+pm2 stop dilee-ticket-bot
+sudo mv /opt/dilee/agent/tickets /opt/dilee/agent/tickets.bak-$(date +%Y%m%d-%H%M%S)
+sudo /usr/local/bin/dilee-restore-tickets \
+  --source /opt/dilee/ticket-backups/tickets-<时间戳>.tar.gz \
+  --dest /opt/dilee/agent/tickets
+pm2 start dilee-ticket-bot
+```
