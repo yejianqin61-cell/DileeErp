@@ -66,7 +66,9 @@
  "seq":1,"type":"snapshot","at":"2026-12-30T12:00:00.000Z","data":{}}
 ```
 
-- 响应 `{data:{accepted:n, duplicates:n}}`。整批在一个事务内。
+- 响应 `{data:{accepted:n, duplicates:n, behind:[{bot_ticket_id, last_seq}]}}`。整批在一个事务内。
+- `behind` 列出序号落后的工单，用于机器人从旧备份恢复之后。判定：事件的 `seq` 小于处理前的 `last_seq`；或 `(ticket, seq)` 已存在，但已存事件的 `type`、`at` 或 `data` 与本次不同。正常重发同一条事件不算落后。`last_seq` 取该工单处理后的值，同一工单只列一次，没有则为空数组。
+- 机器人收到 `behind` 后，把本地 `seq` 提高到不低于 `last_seq`，再补发一次当前快照。
 - `seq` 每张工单从 1 递增，由机器人持久保存。`(ticket, seq)` 唯一，重复的静默计入 `duplicates`。
 - 找不到工单时：`web_ticket_id` 非空则返回 409 `TICKET_UNKNOWN`；为空则新建 `source=feishu`、`requester_id=null` 的工单。
 - 只有 `seq` 大于 `last_seq` 的事件才更新投影。
@@ -74,7 +76,7 @@
 类型与 data：
 - `snapshot`：完整执行快照，见下。状态每次变化都要发。
 - `progress`：`{phase, files_changed}`，只在阶段变化时发。
-- `notice`：`{text}`，机器人原本要发给用户的提示。
+- `notice`：`{text}`，机器人原本要发给用户的提示。只对 `web:` 会话的工单发送，飞书工单的提示仍只发飞书。
 
 快照字段：
 
