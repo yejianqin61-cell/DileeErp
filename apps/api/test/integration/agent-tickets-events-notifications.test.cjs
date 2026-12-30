@@ -311,10 +311,14 @@ test("用例1: 订阅后机器人上报状态，2 秒内收到一条，不含正
     ]);
     assert.equal(ev.status, 200);
 
-    const items = await stream.waitForCount(1, 2000);
+    const items = await stream.waitForPredicate(
+      (list) => list.some((e) => e.data.ticket_id === ticketId && e.data.display_status === "building"),
+      2000,
+    );
     assert.ok(Date.now() - start < 2000, "应在 2 秒内收到事件");
-    assert.equal(items.length >= 1, true);
-    const payload = items[0].data;
+    const target = items.find((e) => e.data.ticket_id === ticketId && e.data.display_status === "building");
+    assert.ok(target, "应收到 building 状态事件");
+    const payload = target.data;
     assert.equal(payload.ticket_id, ticketId);
     assert.equal(payload.ticket_no, ticketNo(1));
     assert.equal(payload.display_status, "building");
@@ -323,7 +327,7 @@ test("用例1: 订阅后机器人上报状态，2 秒内收到一条，不含正
       Object.keys(payload).sort(),
       ["display_status", "ticket_id", "ticket_no", "updated_at"],
     );
-    const serialized = JSON.stringify(payload);
+    const serialized = JSON.stringify(items);
     assert.equal(serialized.includes("SECRET_BODY"), false);
     assert.equal(serialized.includes("SECRET_TITLE"), false);
     assert.equal(serialized.includes("SECRET_TEXT"), false);

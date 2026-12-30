@@ -19,6 +19,8 @@ import { TicketCommandsService } from "./ticket-commands.service";
 import { TicketEventsService } from "./ticket-events.service";
 import { TicketNotificationsService } from "./ticket-notifications.service";
 import {
+  FEEDBACK_COMMAND_TYPES,
+  UNSETTLED_COMMAND_STATES,
   isTicketActionRequired,
   resolveAvailableActions,
   resolveTicketPermissions,
@@ -37,8 +39,6 @@ import type {
 
 const PREVIEW_MAX_AGE_MS = 15 * 60_000;
 const FINISHED_REVERT_STATES = ["done", "failed", "rolled_back"];
-const UNSETTLED_COMMAND_STATES = ["pending", "leased"] as const;
-const FEEDBACK_COMMAND_TYPES = ["append", "retry"] as const;
 const SINGLE_PENDING_ACTIONS = new Set([
   "cancel",
   "kill",
@@ -103,6 +103,11 @@ function defaultTitle(text: string, fallback?: string): string {
 function dedupIds(ids?: string[]): string[] {
   if (!ids || ids.length === 0) return [];
   return [...new Set(ids)].sort();
+}
+
+function dedupIdsPreserveOrder(ids?: string[]): string[] {
+  if (!ids || ids.length === 0) return [];
+  return [...new Set(ids)];
 }
 
 function sameIdSet(a: string[], b: string[]): boolean {
@@ -280,12 +285,28 @@ export class TicketsService {
     return keys;
   }
 
+  private async loadUserDisplayNames(
+    userIds: Array<string | null | undefined>,
+  ): Promise<Map<string, string>> {
+    const uniqueIds = [...new Set(userIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+    const map = new Map<string, string>();
+    if (uniqueIds.length === 0) return map;
+    const rows = await this.prisma.user.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true, displayName: true },
+    });
+    for (const row of rows) {
+      map.set(row.id, row.displayName);
+    }
+    return map;
+  }
+
   private async validateOwnedAttachments(
     db: Prisma.TransactionClient | PrismaService,
     userId: string,
     attachmentIds?: string[],
   ): Promise<Array<{ id: string; fileName: string }>> {
-    const ids = dedupIds(attachmentIds);
+    const ids = dedupIdsPreserveOrder(attachmentIds);
     if (ids.length === 0) return [];
     const rows = await db.attachment.findMany({
       where: {
@@ -307,7 +328,12 @@ export class TicketsService {
     });
   }
 
-  private formatListItem(ticket: TicketRow, roleKeys: string[], userId: string) {
+  private formatListItem(
+    ticket: TicketRow,
+    roleKeys: string[],
+    userId: string,
+    userNames: Map<string, string>,
+  ) {
     const isRequester = ticket.requesterId === userId;
     const readLevel = resolveTicketReadLevel(roleKeys, isRequester, ticket.visibility);
     const display = resolveDisplayStatus({
@@ -323,6 +349,8 @@ export class TicketsService {
       ticket_no: ticket.ticketNo,
       source: ticket.source,
       requester_id: ticket.requesterId,
+      requester_name: ticket.requesterId ? (userNames.get(ticket.requesterId) ?? null) : null,
+      accepted_by_name: ticket.acceptedBy ? (userNames.get(ticket.acceptedBy) ?? null) : null,
       title: redacted ? "财务工单" : ticket.title,
       module: ticket.module,
       page_path: redacted ? null : ticket.pagePath,
@@ -394,6 +422,7 @@ export class TicketsService {
       pagePath: dto.page_path,
     });
     const attachmentIds = dedupIds(dto.attachment_ids);
+    const orderedAttachmentIds = dedupIdsPreserveOrder(dto.attachment_ids);
 
     const existing = await this.matchExistingCreate(user.id, dto, title, visibility, attachmentIds);
     if (existing) return existing;
@@ -401,7 +430,7 @@ export class TicketsService {
     const now = this.now();
     try {
       const created = await this.prisma.$transaction(async (tx) => {
-        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, attachmentIds);
+        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, orderedAttachmentIds);
         const ticket = await tx.agentTicket.create({
           data: {
             source: "web",
@@ -418,12 +447,14 @@ export class TicketsService {
         });
         if (ownedAttachments.length > 0) {
           await tx.attachmentLink.createMany({
-            data: ownedAttachments.map((att) => ({
+            data: ownedAttachments.map((att, index) => ({
               attachmentId: att.id,
               entityType: "agent_ticket",
               entityId: ticket.id,
               createdBy: user.id,
               updatedBy: user.id,
+              createdAt: new Date(now.getTime() + index),
+              updatedAt: new Date(now.getTime() + index),
             })),
           });
         }
@@ -610,9 +641,12 @@ export class TicketsService {
     }
 
     const pageRows = collected.slice(0, limit);
+    const userNames = await this.loadUserDisplayNames(
+      pageRows.flatMap((row) => [row.requesterId, row.acceptedBy]),
+    );
     const lastRow = pageRows[pageRows.length - 1];
     return {
-      items: pageRows.map((row) => this.formatListItem(row, roleKeys, user.id)),
+      items: pageRows.map((row) => this.formatListItem(row, roleKeys, user.id, userNames)),
       next_cursor: hasMore && lastRow ? encodeCursor(lastRow.updatedAt, lastRow.id) : null,
     };
   }
@@ -699,6 +733,7 @@ export class TicketsService {
     if (entityIds.length === 0) return map;
     const links = await this.prisma.attachmentLink.findMany({
       where: { entityType, entityId: { in: entityIds } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { entityId: true, attachmentId: true },
     });
     if (links.length === 0) return map;
@@ -769,11 +804,14 @@ export class TicketsService {
       : null;
 
     if (redacted) {
+      const userNames = await this.loadUserDisplayNames([ticket.requesterId, ticket.acceptedBy]);
       return {
         id: ticket.id,
         ticket_no: ticket.ticketNo,
         source: ticket.source,
         requester_id: ticket.requesterId,
+        requester_name: ticket.requesterId ? (userNames.get(ticket.requesterId) ?? null) : null,
+        accepted_by_name: ticket.acceptedBy ? (userNames.get(ticket.acceptedBy) ?? null) : null,
         title: "财务工单",
         module: ticket.module,
         visibility: ticket.visibility,
@@ -814,12 +852,19 @@ export class TicketsService {
       where: { ticketId: ticket.id, type: "notice" },
       orderBy: { seq: "asc" },
     });
+    const userNames = await this.loadUserDisplayNames([
+      ticket.requesterId,
+      ticket.acceptedBy,
+      ...messages.map((m) => m.authorId),
+    ]);
 
     return {
       id: ticket.id,
       ticket_no: ticket.ticketNo,
       source: ticket.source,
       requester_id: ticket.requesterId,
+      requester_name: ticket.requesterId ? (userNames.get(ticket.requesterId) ?? null) : null,
+      accepted_by_name: ticket.acceptedBy ? (userNames.get(ticket.acceptedBy) ?? null) : null,
       title: ticket.title,
       original_text: ticket.originalText,
       brief: ticket.brief,
@@ -842,6 +887,7 @@ export class TicketsService {
       messages: messages.map((m) => ({
         id: m.id,
         author_id: m.authorId,
+        author_name: m.authorId ? (userNames.get(m.authorId) ?? null) : null,
         kind: m.kind,
         body: m.body,
         attachments: msgAttachmentsMap.get(m.id) ?? [],
@@ -901,6 +947,7 @@ export class TicketsService {
       throw new ForbiddenException({ code: "FORBIDDEN", message: "无权向该工单补充说明" });
     }
     const attachmentIds = dedupIds(dto.attachment_ids);
+    const orderedAttachmentIds = dedupIdsPreserveOrder(dto.attachment_ids);
     const now = this.now();
     try {
       const outcome = await this.prisma.$transaction(async (tx) => {
@@ -912,7 +959,7 @@ export class TicketsService {
         if (!latest || latest.cancelledAt != null || latest.revertOfTicketId != null) {
           throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能补充说明" });
         }
-        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, attachmentIds);
+        const ownedAttachments = await this.validateOwnedAttachments(tx, user.id, orderedAttachmentIds);
         await tx.agentTicket.update({
           where: { id: ticket.id },
           data: { updatedAt: now },
@@ -929,12 +976,14 @@ export class TicketsService {
         });
         if (ownedAttachments.length > 0) {
           await tx.attachmentLink.createMany({
-            data: ownedAttachments.map((att) => ({
+            data: ownedAttachments.map((att, index) => ({
               attachmentId: att.id,
               entityType: "agent_ticket_message",
               entityId: message.id,
               createdBy: user.id,
               updatedBy: user.id,
+              createdAt: new Date(now.getTime() + index),
+              updatedAt: new Date(now.getTime() + index),
             })),
           });
         }
