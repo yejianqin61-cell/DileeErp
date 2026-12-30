@@ -10,7 +10,7 @@
  *   SSE  /business-query/runs/:id/events     → 由 lib/business-query-state.ts 的 reducer 收敛
  * 这里不新增任何后端字段，也不推断后端没说的事实。
  */
-import type { BusinessQueryPhase, BusinessQueryState, QuerySourceView, ToolStepView } from "./business-query-state";
+import { normalizeTicketDraft, type BusinessQueryPhase, type BusinessQueryState, type QuerySourceView, type TicketDraftView, type ToolStepView } from "./business-query-state.ts";
 
 /** 一轮问答在界面上的终态/进行态。`streaming` 覆盖 submitting / connecting / disconnected。 */
 export type AgentTurnStatus = "streaming" | "done" | "error" | "cancelled";
@@ -23,6 +23,7 @@ export type AgentTurn = {
   answer: string;
   sources: QuerySourceView[];
   toolSteps: ToolStepView[];
+  ticketDraft?: TicketDraftView | null;
   status: AgentTurnStatus;
   error: AgentTurnError | null;
 };
@@ -34,6 +35,7 @@ export type AgentSnapshotRun = {
   question: string;
   answer: string;
   sources: QuerySourceView[];
+  ticket_draft?: Record<string, unknown> | null;
   latest_seq: number;
   error_code: string | null;
   access_level: string;
@@ -87,6 +89,29 @@ export function turnStatusFromPhase(phase: BusinessQueryPhase): AgentTurnStatus 
   return "streaming";
 }
 
+export function buildDraftContextRunIds(
+  branchRunIds: readonly string[],
+  draftRunId: string,
+  limit = 200,
+  draftRunIds?: readonly string[],
+): string[] {
+  const realIds = branchRunIds.filter((id) => id && id !== "pending");
+  if (realIds.length <= limit) return realIds;
+  const draftIndex = realIds.indexOf(draftRunId);
+  if (draftIndex < 0) return realIds.slice(-limit);
+  const draftIdSet = draftRunIds ? new Set(draftRunIds) : null;
+  const kept = new Set<string>([draftRunId]);
+  if (draftIdSet) {
+    for (let i = draftIndex + 1; i < realIds.length; i += 1) {
+      if (draftIdSet.has(realIds[i])) kept.add(realIds[i]);
+    }
+  }
+  for (let i = realIds.length - 1; i >= 0 && kept.size < limit; i -= 1) {
+    kept.add(realIds[i]);
+  }
+  return realIds.filter((id) => kept.has(id));
+}
+
 /** 历史 run 快照 → AgentTurn。失败轮的 error 只有错误码（快照不含 message），文案用稳定兜底。 */
 export function turnFromSnapshotRun(run: AgentSnapshotRun): AgentTurn {
   const status = turnStatusFromRunState(run.state);
@@ -97,6 +122,7 @@ export function turnFromSnapshotRun(run: AgentSnapshotRun): AgentTurn {
     sources: run.sources ?? [],
     // 快照不持久化 tool_status（后端只存 answer/sources），历史轮没有执行步骤可展示。
     toolSteps: [],
+    ticketDraft: normalizeTicketDraft(run.ticket_draft),
     status,
     error: status === "error" ? { code: run.error_code ?? "RUN_FAILED", message: "本次查询未完成" } : null,
   };
@@ -116,6 +142,7 @@ export function turnFromActiveState(state: BusinessQueryState): AgentTurn | null
     answer: state.answer,
     sources: state.sources,
     toolSteps: state.toolSteps,
+    ticketDraft: state.ticketDraft,
     status: turnStatusFromPhase(state.phase),
     error: state.error,
   };

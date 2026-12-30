@@ -475,4 +475,57 @@ describe("工单详情页", () => {
     expect(texts[4]).toContain("缺失时间系统提示");
     expect(texts[5]).toContain("缺失时间用户消息");
   });
+
+  it("时间线没有时区的时间按 UTC 处理", async () => {
+    server.use(
+      http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({
+          data: makeDetail({
+            messages: [
+              {
+                id: "m-no-tz",
+                kind: "append",
+                author_id: "u-1",
+                author_name: "员工",
+                body: "无时区用户消息",
+                attachments: [],
+                created_at: "2026-12-30T10:00:00",
+              },
+            ],
+            notices: [
+              {
+                seq: 1,
+                at: "2026-12-30T09:59:59.000Z",
+                data: { text: "更早一秒的系统提示" },
+              },
+              {
+                seq: 2,
+                at: "2026-12-30T10:00:00.000Z",
+                data: { text: "同一秒的系统提示" },
+              },
+              {
+                seq: 3,
+                at: "2026-12-30T10:00:01.000Z",
+                data: { text: "更晚一秒的系统提示" },
+              },
+            ],
+          }),
+          meta: {},
+        }),
+      ),
+    );
+
+    renderDetail();
+
+    expect(await screen.findByText("无时区用户消息")).toBeVisible();
+    const list = screen.getByRole("heading", { name: "消息时间线" }).parentElement?.querySelector("ul");
+    expect(list).not.toBeNull();
+    const items = within(list as HTMLUListElement).getAllByRole("listitem");
+    const texts = items.map((item) => item.textContent ?? "");
+    expect(texts[0]).toContain("更早一秒的系统提示");
+    expect(texts[1]).toContain("同一秒的系统提示");
+    expect(texts[2]).toContain("无时区用户消息");
+    expect(texts[3]).toContain("更晚一秒的系统提示");
+  });
 });

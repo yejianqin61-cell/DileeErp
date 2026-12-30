@@ -14,6 +14,7 @@ export type SimilarTicketItem = {
 export type TicketLookupRow = {
   id: string;
   ticketNo: string | null;
+  title: string;
   clientRequestId: string | null;
   execState: string | null;
   execSnapshot: unknown;
@@ -44,6 +45,7 @@ export class TicketIntakeReadService {
       select: {
         id: true,
         ticketNo: true,
+        title: true,
         clientRequestId: true,
         execState: true,
         execSnapshot: true,

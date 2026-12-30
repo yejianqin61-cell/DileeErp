@@ -108,6 +108,55 @@ test("快照只用当前可见 run 计算草稿和被替代，不查询也不泄
   assert.equal(queriedTicketKeys.includes(`run:${hiddenRun.id}`), false);
 });
 
+test("快照中已提交工单的 ticket 包含 title 字段", async () => {
+  const db = createPrisma();
+  const state = new AgentStateManager(db);
+  const session = await state.createSession(USER_A);
+
+  const run = await state.createRun({
+    sessionId: session.id,
+    userId: USER_A,
+    clientMessageId: "cm-sub-1",
+    question: "帮我建个单",
+    accessLevel: "operational",
+  });
+  await state.transitionAndAppend(run.id, {
+    from: "planning",
+    to: "querying",
+    events: [{ type: "ticket_draft", payload: { title: "AI 草稿标题", goal: "g", acceptance: ["a"], open_questions: [], original_text: "帮我建个单", similar: [] } }],
+  });
+  await state.transitionAndAppend(run.id, { from: "querying", to: "responding" });
+  await state.transitionAndAppend(run.id, { from: "responding", to: "completed", answer: "ok" });
+
+  const ticketRead = {
+    async listTicketsByClientRequestIds() {
+      return [
+        {
+          id: "tk-submitted-1",
+          ticketNo: "T-0088",
+          title: "用户修改后的工单标题",
+          clientRequestId: `run:${run.id}`,
+          execState: "queued",
+          execSnapshot: null,
+          cancelledAt: null,
+          acceptedAt: null,
+          revertedByTicketNo: null,
+        },
+      ];
+    },
+  };
+  const controller = new BusinessQueryAgentController(state, {}, {}, {}, { record() {} }, ticketRead);
+  const res = await controller.sessionSnapshot(session.id, { agentPrincipal: principalFor("operational") });
+
+  assert.equal(res.data.runs[0].ticket_draft.status, "submitted");
+  assert.deepEqual(res.data.runs[0].ticket_draft.ticket, {
+    id: "tk-submitted-1",
+    ticket_no: "T-0088",
+    title: "用户修改后的工单标题",
+    display_status: "queued",
+  });
+});
+
 test("草稿上下文改用 user 数据消息放在历史后当前问题前，且不可被引用为原话", async () => {
   const db = createPrisma();
   const state = new AgentStateManager(db);

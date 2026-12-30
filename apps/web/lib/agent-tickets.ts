@@ -33,7 +33,9 @@ export type TicketActionName =
   | "redeploy"
   | "revert_preview"
   | "revert_confirm"
-  | "accept";
+  | "accept"
+  | "edit"
+  | "edit_brief";
 
 export type TicketCommandAction =
   | "cancel"
@@ -340,6 +342,8 @@ export const ACTION_LABELS: Record<TicketActionName, string> = {
   revert_preview: "撤销",
   revert_confirm: "确认撤销",
   accept: "验收",
+  edit: "编辑",
+  edit_brief: "编辑整理稿",
 };
 
 export const PENDING_COMMAND_LABELS: Record<string, string> = {
@@ -373,9 +377,13 @@ export const TICKET_ERROR_MESSAGES: Record<string, string> = {
   INVALID_STATE: "当前工单状态不允许此操作，请刷新后查看最新状态",
   AGENT_TICKETS_DISABLED: "工单功能当前已关闭，暂时无法提交新操作",
   AGENT_TICKETS_FORBIDDEN: "当前账号没有可用角色，无法访问工单",
+  CONTEXT_INVALID: "当前对话上下文无效，请刷新页面后重试",
+  DRAFT_NOT_FOUND: "草稿不存在或已无法访问",
   FORBIDDEN: "你没有权限执行此操作",
   TICKET_NOT_FOUND: "工单不存在或无权查看",
   COMMAND_NOT_FOUND: "未找到对应的操作记录",
+  TICKET_CHANGED: "工单内容已被别人修改，请核对后再保存",
+  TICKET_ALREADY_STARTED: "已开始处理，请用补充说明",
   REQUEST_TIMEOUT: "请求超时，请重试",
 };
 
@@ -768,6 +776,8 @@ export function normalizeTicketDetail(
 export const MAX_TICKET_ATTACHMENTS = 5;
 export const MAX_TICKET_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_TICKET_PAGE_PATH_LENGTH = 300;
+export const MAX_TICKET_TITLE_LENGTH = 120;
+export const MAX_TICKET_BRIEF_LENGTH = 8000;
 export const TICKET_ATTACHMENT_ACCEPT = "application/pdf,image/jpeg,image/png,.xls,.xlsx";
 export const TICKET_ATTACHMENT_HINT = "附件供人查看，请同时用文字说明需求";
 

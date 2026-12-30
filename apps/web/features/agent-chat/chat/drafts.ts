@@ -5,6 +5,7 @@ type SessionStore = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" |
 export type DraftContext = { userId: string; level: CacheAccessLevel; store: CacheStore; session: SessionStore | null };
 
 const PREFIX = "drafts:";
+const TICKET_DRAFT_PREFIX = "dilee:ticket-draft:";
 const KEPT_PREFIX = "branches:";
 
 const keyOf = (userId: string, sessionId: string | null) => `${PREFIX}${userId}:${sessionId ?? "new"}`;
@@ -43,7 +44,11 @@ export async function saveDraft(context: DraftContext, sessionId: string | null,
 function removeDrafts(session: SessionStore): void {
   try {
     const keys = Array.from({ length: session.length }, (_, index) => session.key(index));
-    for (const key of keys) if (key?.startsWith(PREFIX)) session.removeItem(key);
+    for (const key of keys) {
+      if (key?.startsWith(PREFIX) || key?.startsWith(TICKET_DRAFT_PREFIX)) {
+        session.removeItem(key);
+      }
+    }
   } catch {
     return;
   }

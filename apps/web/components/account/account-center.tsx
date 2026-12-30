@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { LogOut, UserPlus } from "lucide-react";
 import { ApiClientError, apiGet, apiPatch, apiPost } from "../../lib/api-client";
+import { clearSessionCache } from "../../lib/clear-session-cache";
 import { fetchSessionProfile, type ManagedUser, type SessionProfile } from "../../lib/session";
 import { canManageAccounts, describeSurfaceScope, hasAllModules, MODULE_LABELS, SECTION_LABELS, SURFACE_ROLES, surfaceRoleName, type SurfaceSection } from "../../lib/surface-permission";
 import { formatBeijingShort } from "../../lib/audit-time";
@@ -100,7 +101,11 @@ export function AccountCenter() {
     finally { setChangingPassword(false); }
   }
 
-  async function logout() { await apiPost("/auth/logout"); window.location.href = "/login"; }
+  async function logout() {
+    await clearSessionCache();
+    await apiPost("/auth/logout");
+    window.location.href = "/login";
+  }
 
   async function run(action: () => Promise<unknown>, success: string) {
     try { await action(); notifySuccess(success); await load(); }

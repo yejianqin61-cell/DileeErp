@@ -17,7 +17,10 @@ import {
   isCommandTypePending,
   isIdempotencyConflict,
   isPreviewExpired,
+  MAX_TICKET_BRIEF_LENGTH,
+  MAX_TICKET_TITLE_LENGTH,
   MESSAGE_KIND_LABELS,
+  MODULE_FILTER_OPTIONS,
   normalizeTicketDetail,
   PREVIEW_TIMEOUT_MS,
   RequestIdTracker,
@@ -26,7 +29,7 @@ import {
   type TicketRevertPreviewData,
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
-import { apiPost, apiRequest } from "../../lib/api-client";
+import { ApiClientError, apiPost, apiRequest } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
 import { canVisitPath } from "../../lib/surface-permission";
@@ -41,6 +44,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { TicketStatusBadge } from "./ticket-status-badge";
 import {
@@ -55,6 +59,33 @@ type PreviewState = {
   commandId: string;
   data: TicketRevertPreviewData | null;
   settledAt: string | null;
+};
+
+type EditInitialState = {
+  title: string;
+  module: string | null;
+  brief: string | null;
+  originalText: string;
+  redacted: boolean;
+  canEditBrief: boolean;
+};
+
+type EditLatestSnapshot = {
+  title: string;
+  module: string | null;
+  brief: string | null;
+};
+
+type EditDirtyState = {
+  title: boolean;
+  module: boolean;
+  brief: boolean;
+};
+
+const EMPTY_EDIT_DIRTY: EditDirtyState = {
+  title: false,
+  module: false,
+  brief: false,
 };
 
 const POLL_INTERVAL_MS = 1000;
@@ -101,7 +132,14 @@ type TimelineEntry =
 
 function parseTimelineTime(value: string | null | undefined): number | null {
   if (!value) return null;
-  const parsed = Date.parse(value);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed) && !hasZone
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+  const parsed = Date.parse(normalized);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
@@ -169,6 +207,19 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [revertLoading, setRevertLoading] = useState(false);
   const [revertError, setRevertError] = useState("");
 
+  const [editOpen, setEditOpen] = useState(false);
+  const [editInitial, setEditInitial] = useState<EditInitialState | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editModule, setEditModule] = useState("");
+  const [editBrief, setEditBrief] = useState("");
+  const [editError, setEditError] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editBriefLocked, setEditBriefLocked] = useState(false);
+  const [editBriefCopied, setEditBriefCopied] = useState(false);
+  const [editLatest, setEditLatest] = useState<EditLatestSnapshot | null>(null);
+  const [editDirty, setEditDirty] = useState<EditDirtyState>(EMPTY_EDIT_DIRTY);
+  const [editCanEdit, setEditCanEdit] = useState(true);
+
   const mountedRef = useRef(true);
   const ticketIdRef = useRef(ticketId);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -177,12 +228,119 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const appendLockRef = useRef(false);
   const acceptLockRef = useRef(false);
   const actionLockRef = useRef(false);
+  const editLockRef = useRef(false);
+  const editOpenRef = useRef(false);
+  const editInitialRef = useRef<EditInitialState | null>(null);
+  const editDirtyRef = useRef<EditDirtyState>(EMPTY_EDIT_DIRTY);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markedReadTicketIdRef = useRef<string | null>(null);
   const ticketSummaryCtxRef = useRef(ticketSummaryCtx);
 
   ticketIdRef.current = ticketId;
   ticketSummaryCtxRef.current = ticketSummaryCtx;
+  editOpenRef.current = editOpen;
+  editInitialRef.current = editInitial;
+  editDirtyRef.current = editDirty;
+
+  const applyLatestToEdit = useCallback((latest: TicketDetail, mode: "refresh" | "conflict") => {
+    const prevInitial = editInitialRef.current;
+    if (!prevInitial || !editOpenRef.current) return;
+
+    const latestActions = latest.actions ?? [];
+    const nextCanEdit = latestActions.includes("edit");
+    const nextCanEditBrief = latestActions.includes("edit_brief");
+    const dirty = editDirtyRef.current;
+
+    if (latest.redacted) {
+      const nextModuleBaseline = dirty.module
+        ? mode === "conflict"
+          ? (latest.module ?? null)
+          : prevInitial.module
+        : (latest.module ?? null);
+      const nextInitial: EditInitialState = {
+        title: "",
+        module: nextModuleBaseline,
+        brief: null,
+        originalText: "",
+        redacted: true,
+        canEditBrief: false,
+      };
+      const nextDirty: EditDirtyState = {
+        title: false,
+        module: dirty.module,
+        brief: false,
+      };
+      editInitialRef.current = nextInitial;
+      editDirtyRef.current = nextDirty;
+      setEditTitle("");
+      setEditBrief("");
+      if (!dirty.module) {
+        setEditModule(latest.module ?? "");
+      }
+      setEditInitial(nextInitial);
+      setEditDirty(nextDirty);
+      setEditBriefLocked(false);
+      setEditCanEdit(nextCanEdit);
+      setEditLatest(
+        mode === "conflict" ? { title: "", module: latest.module ?? null, brief: null } : null,
+      );
+      if (!nextCanEdit) {
+        setEditError("当前状态不能再编辑");
+      }
+      return;
+    }
+
+    const nextInitial: EditInitialState = {
+      title: prevInitial.title,
+      module: prevInitial.module,
+      brief: prevInitial.brief,
+      originalText: latest.original_text ?? "",
+      redacted: false,
+      canEditBrief: nextCanEditBrief,
+    };
+
+    if (!dirty.title) {
+      setEditTitle(latest.title);
+      nextInitial.title = latest.title;
+    } else if (mode === "conflict") {
+      nextInitial.title = latest.title;
+    }
+
+    if (!dirty.module) {
+      setEditModule(latest.module ?? "");
+      nextInitial.module = latest.module ?? null;
+    } else if (mode === "conflict") {
+      nextInitial.module = latest.module ?? null;
+    }
+
+    if (!dirty.brief) {
+      setEditBrief(latest.brief ?? "");
+      nextInitial.brief = latest.brief ?? null;
+    } else if (mode === "conflict") {
+      nextInitial.brief = latest.brief ?? null;
+    }
+
+    if (prevInitial.canEditBrief && !nextCanEditBrief) {
+      setEditBriefLocked(true);
+      nextInitial.canEditBrief = false;
+    }
+
+    editInitialRef.current = nextInitial;
+    setEditInitial(nextInitial);
+    setEditCanEdit(nextCanEdit);
+
+    if (!nextCanEdit) {
+      setEditError("当前状态不能再编辑");
+    }
+
+    if (mode === "conflict") {
+      setEditLatest({
+        title: latest.title,
+        module: latest.module ?? null,
+        brief: latest.brief ?? null,
+      });
+    }
+  }, []);
 
   const loadDetail = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
     const targetTicketId = ticketId;
@@ -203,7 +361,11 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
         return false;
       }
-      setDetail(normalizeTicketDetail(response.data));
+      const normalized = normalizeTicketDetail(response.data);
+      setDetail(normalized);
+      if (opts?.silent && editOpenRef.current) {
+        applyLatestToEdit(normalized, "refresh");
+      }
       setError("");
       if (!opts?.silent && canVisitAgent && markedReadTicketIdRef.current !== targetTicketId) {
         markedReadTicketIdRef.current = targetTicketId;
@@ -229,7 +391,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         setLoading(false);
       }
     }
-  }, [ticketId, canVisitAgent]);
+  }, [ticketId, canVisitAgent, applyLatestToEdit]);
 
   async function handleIdempotencyConflict(
     action: string,
@@ -285,6 +447,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     appendLockRef.current = false;
     acceptLockRef.current = false;
     actionLockRef.current = false;
+    editLockRef.current = false;
 
     setDetail(null);
     setLoading(true);
@@ -304,6 +467,21 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setRevertDialogOpen(false);
     setRevertLoading(false);
     setRevertError("");
+    setEditOpen(false);
+    setEditInitial(null);
+    setEditTitle("");
+    setEditModule("");
+    setEditBrief("");
+    setEditError("");
+    setEditSaving(false);
+    setEditBriefLocked(false);
+    setEditBriefCopied(false);
+    setEditLatest(null);
+    setEditDirty(EMPTY_EDIT_DIRTY);
+    setEditCanEdit(true);
+    editOpenRef.current = false;
+    editInitialRef.current = null;
+    editDirtyRef.current = EMPTY_EDIT_DIRTY;
 
     void loadDetail();
   }, [ticketId, loadDetail]);
@@ -603,6 +781,135 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     }
   }
 
+  function openEditDialog() {
+    if (!detail) return;
+    const canEditBrief = (detail.actions ?? []).includes("edit_brief");
+    const initial: EditInitialState = {
+      title: detail.title,
+      module: detail.module ?? null,
+      brief: detail.brief ?? null,
+      originalText: detail.original_text ?? "",
+      redacted: detail.redacted,
+      canEditBrief,
+    };
+    editInitialRef.current = initial;
+    editDirtyRef.current = EMPTY_EDIT_DIRTY;
+    editOpenRef.current = true;
+    setEditInitial(initial);
+    setEditTitle(detail.title);
+    setEditModule(detail.module ?? "");
+    setEditBrief(detail.brief ?? "");
+    setEditError("");
+    setEditBriefLocked(false);
+    setEditBriefCopied(false);
+    setEditLatest(null);
+    setEditDirty(EMPTY_EDIT_DIRTY);
+    setEditCanEdit(true);
+    setEditOpen(true);
+  }
+
+  async function handleEditSave() {
+    if (editLockRef.current || !editInitial || !editCanEdit) return;
+    const dirty = editDirtyRef.current;
+    const payload: Record<string, string | null> = {};
+    const expected: Record<string, string | null> = {};
+
+    if (!editInitial.redacted && dirty.title) {
+      const nextTitle = editTitle.trim();
+      if (!nextTitle) {
+        setEditError("请填写标题");
+        return;
+      }
+      if (nextTitle !== editInitial.title) {
+        payload.title = nextTitle;
+        expected.title = editInitial.title;
+      }
+    }
+
+    if (dirty.module) {
+      const nextModule = editModule || null;
+      if (nextModule !== editInitial.module) {
+        payload.module = nextModule;
+        expected.module = editInitial.module;
+      }
+    }
+
+    if (!editInitial.redacted && editInitial.canEditBrief && !editBriefLocked && dirty.brief) {
+      const initialBrief = editInitial.brief ?? "";
+      const initialHasContent = initialBrief.trim().length > 0;
+      const nextHasContent = editBrief.trim().length > 0;
+      if (initialHasContent && !nextHasContent) {
+        setEditError("整理稿不能为空");
+        return;
+      }
+      if (nextHasContent && editBrief !== initialBrief) {
+        payload.brief = editBrief;
+        expected.brief = editInitial.brief;
+      }
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setEditOpen(false);
+      return;
+    }
+
+    const targetTicketId = ticketId;
+    editLockRef.current = true;
+    setEditSaving(true);
+    setEditError("");
+    try {
+      const response = await apiRequest<TicketDetail>(
+        `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ ...payload, expected }),
+        },
+      );
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      setDetail(normalizeTicketDetail(response.data));
+      setEditOpen(false);
+      setEditLatest(null);
+      setActionMessage("工单已更新");
+    } catch (err) {
+      if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+      if (err instanceof ApiClientError && err.code === "TICKET_ALREADY_STARTED") {
+        setEditBriefLocked(true);
+        setEditError("已开始处理，请用补充说明");
+      } else if (err instanceof ApiClientError && err.code === "TICKET_CHANGED") {
+        setEditError("工单内容已被别人修改，请核对后再保存");
+        try {
+          const latestResp = await apiRequest<TicketDetail>(
+            `/business-query/tickets/${encodeURIComponent(targetTicketId)}`,
+            { method: "GET" },
+          );
+          if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
+          const latest = normalizeTicketDetail(latestResp.data);
+          setDetail(latest);
+          applyLatestToEdit(latest, "conflict");
+        } catch {
+          return;
+        }
+      } else {
+        setEditError(getTicketErrorMessage(err, "保存失败，请重试"));
+      }
+    } finally {
+      editLockRef.current = false;
+      if (mountedRef.current && ticketIdRef.current === targetTicketId) {
+        setEditSaving(false);
+      }
+    }
+  }
+
+  async function handleCopyEditBrief() {
+    setEditBriefCopied(false);
+    try {
+      await navigator.clipboard?.writeText(editBrief);
+      if (mountedRef.current) setEditBriefCopied(true);
+    } catch {
+      return;
+    }
+  }
+
   if (loading) {
     return (
       <main className={styles.page}>
@@ -645,6 +952,17 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
           </Link>
           <span className={styles.ticketNo}>{formatTicketNo(detail.ticket_no)}</span>
           <h1 className={styles.title}>{detail.title}</h1>
+          {actions.includes("edit") && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={openEditDialog}
+              data-testid="ticket-edit-button"
+            >
+              编辑
+            </Button>
+          )}
           {detail.reverted_by_ticket_no && (
             <span className={styles.revertedTag}>已撤销</span>
           )}
@@ -960,6 +1278,171 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
           <p className={styles.techVal}>{detail.page_path ?? "—"}</p>
         </div>
       </details>
+
+      <Dialog
+        open={editOpen}
+        onOpenChange={(open) => {
+          if (!open && !editSaving) setEditOpen(false);
+        }}
+      >
+        <DialogContent data-testid="ticket-edit-dialog">
+          <DialogHeader>
+            <DialogTitle>编辑工单</DialogTitle>
+            <DialogDescription>
+              只保存有改动的字段。
+            </DialogDescription>
+          </DialogHeader>
+          {editInitial && (
+            <div className={styles.actionBlock}>
+              {!editInitial.redacted && (
+                <div className={styles.actionBlock}>
+                  <label htmlFor="ticket-edit-title" className="ui-label">
+                    标题
+                  </label>
+                  <Input
+                    id="ticket-edit-title"
+                    value={editTitle}
+                    maxLength={MAX_TICKET_TITLE_LENGTH}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setEditTitle(nextValue);
+                      const baseline = editInitialRef.current?.title ?? "";
+                      const nextDirty = { ...editDirtyRef.current, title: nextValue !== baseline };
+                      editDirtyRef.current = nextDirty;
+                      setEditDirty(nextDirty);
+                    }}
+                    disabled={editSaving}
+                    data-testid="ticket-edit-title"
+                  />
+                </div>
+              )}
+
+              <div className={styles.actionBlock}>
+                <label htmlFor="ticket-edit-module" className="ui-label">
+                  模块
+                </label>
+                <select
+                  id="ticket-edit-module"
+                  className={styles.filterSelect}
+                  value={editModule}
+                  onChange={(event) => {
+                    const nextValue = event.target.value;
+                    setEditModule(nextValue);
+                    const baseline = editInitialRef.current?.module ?? null;
+                    const nextDirty = { ...editDirtyRef.current, module: (nextValue || null) !== baseline };
+                    editDirtyRef.current = nextDirty;
+                    setEditDirty(nextDirty);
+                  }}
+                  disabled={editSaving}
+                  data-testid="ticket-edit-module"
+                >
+                  <option value="">未指定</option>
+                  {MODULE_FILTER_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                {editInitial.module !== "finance" && editModule === "finance" && (
+                  <div className={`${styles.banner} ${styles.bannerWarning}`} role="status" data-testid="ticket-edit-finance-warning">
+                    <span>改为财务后，只有提单人和有财务权限的人能看到内容</span>
+                  </div>
+                )}
+              </div>
+
+              {!editInitial.redacted && (
+                <>
+                  <div className={styles.actionBlock}>
+                    <label htmlFor="ticket-edit-brief" className="ui-label">
+                      整理稿
+                    </label>
+                    {editInitial.canEditBrief || editBriefLocked ? (
+                      <>
+                        <Textarea
+                          id="ticket-edit-brief"
+                          rows={4}
+                          value={editBrief}
+                          maxLength={MAX_TICKET_BRIEF_LENGTH}
+                          readOnly={editBriefLocked}
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setEditBrief(nextValue);
+                            const baseline = editInitialRef.current?.brief ?? "";
+                            const nextDirty = { ...editDirtyRef.current, brief: nextValue !== baseline };
+                            editDirtyRef.current = nextDirty;
+                            setEditDirty(nextDirty);
+                          }}
+                          disabled={editSaving}
+                          data-testid="ticket-edit-brief"
+                        />
+                        {editBriefLocked && (
+                          <div className={styles.buttonRow}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => void handleCopyEditBrief()}
+                              data-testid="ticket-edit-copy-brief"
+                            >
+                              {editBriefCopied ? "已复制" : "复制整理稿"}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className={styles.mutedText} data-testid="ticket-edit-brief-readonly">
+                        已开始处理，整理稿不能再改，请用补充说明
+                      </p>
+                    )}
+                  </div>
+
+                  <div className={styles.actionBlock}>
+                    <span className="ui-label">需求原话（只读）</span>
+                    <p className={styles.preText} data-testid="ticket-edit-original">
+                      {editInitial.originalText}
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {editLatest && (
+                <div className={`${styles.banner} ${styles.bannerWarning}`} data-testid="ticket-edit-conflict">
+                  <div>
+                    <strong>最新内容：</strong>
+                    {!editInitial.redacted && <p>标题：{editLatest.title}</p>}
+                    <p>模块：{formatModuleLabel(editLatest.module)}</p>
+                    {!editInitial.redacted && <p>整理稿：{editLatest.brief ?? "—"}</p>}
+                  </div>
+                </div>
+              )}
+
+              {editError && (
+                <p className={styles.errorText} role="alert" data-testid="ticket-edit-error">
+                  {editError}
+                </p>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={editSaving}
+              onClick={() => setEditOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              disabled={editSaving || !editCanEdit}
+              onClick={() => void handleEditSave()}
+              data-testid="ticket-edit-save"
+            >
+              {editSaving ? "保存中..." : "保存"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={confirmKind !== null}

@@ -8,8 +8,10 @@ import type { AgentTurn } from "../../lib/agent-chat";
 import { canRetryTurn } from "../../lib/agent-chat";
 import { copyText } from "../../lib/clipboard";
 import { Button } from "../ui/button";
+import type { TicketDraftTicketInfo } from "../../lib/business-query-state";
 import { AgentMarkdown } from "./agent-markdown";
 import { AgentSources } from "./agent-sources";
+import { AgentTicketDraftCard } from "./agent-ticket-draft-card";
 import { AgentToolSteps } from "./agent-tool-steps";
 import styles from "./agent-message.module.css";
 
@@ -57,7 +59,25 @@ export function AgentUserMessage({ text, versions, disabled, onEdit, onSelectVer
  *   所以这里没有「结构化结果卡」组件可挂。等后端在消息里下发结构化 payload 时，
  *   在正文与来源之间插入一个 `AgentStructuredResult` 即可，页面与线程都不用改。
  */
-export const AgentAssistantMessage = memo(function AgentAssistantMessage({ turn, onRetry }: { turn: AgentTurn; onRetry?: (question: string) => void }) {
+export const AgentAssistantMessage = memo(function AgentAssistantMessage({
+  turn,
+  onRetry,
+  ticketEnabled = false,
+  draftSuperseded = false,
+  draftHasNewerInBranch = false,
+  draftContextRunIds = [],
+  draftLiveTicket = null,
+  onDraftSubmitted,
+}: {
+  turn: AgentTurn;
+  onRetry?: (question: string) => void;
+  ticketEnabled?: boolean;
+  draftSuperseded?: boolean;
+  draftHasNewerInBranch?: boolean;
+  draftContextRunIds?: string[];
+  draftLiveTicket?: { ticket_no: string | null; display_status: string } | null;
+  onDraftSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
+}) {
   const t = useTranslate();
   const streaming = turn.status === "streaming";
   const retryable = Boolean(onRetry) && canRetryTurn(turn);
@@ -83,6 +103,19 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ turn,
       </p>}
 
       <AgentSources sources={turn.sources} />
+
+      {ticketEnabled && turn.ticketDraft && (
+        <AgentTicketDraftCard
+          runId={turn.runId}
+          draft={turn.ticketDraft}
+          contextRunIds={draftContextRunIds}
+          superseded={draftSuperseded}
+          hasNewerDraftInBranch={draftHasNewerInBranch}
+          turnStreaming={streaming}
+          liveTicket={draftLiveTicket}
+          onSubmitted={onDraftSubmitted}
+        />
+      )}
 
       <div className="agent-answer-actions">
         {turn.answer && <CopyButton text={turn.answer} />}

@@ -354,3 +354,51 @@ test('运行期 index.json 被删除后仍按现有工单最大编号加一重�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('运行中恢复旧备份 index.json 后不重启也不撞号', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    store.create({ messageId: 'om_1', chatId: 'oc_1', text: '1', at, state: 'received' })
+    store.create({ messageId: 'om_2', chatId: 'oc_1', text: '2', at, state: 'received' })
+    store.create({ messageId: 'om_3', chatId: 'oc_1', text: '3', at, state: 'received' })
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 1 }), 'utf8')
+    const fourth = store.create({ messageId: 'om_4', chatId: 'oc_1', text: '4', at, state: 'received' })
+    assert.equal(fourth.no, 'T-0004')
+    const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
+    assert.equal(index.nextNo, 5)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('运行中目录新增更大编号工单后不重启也不撞号', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    store.create({ messageId: 'om_1', chatId: 'oc_1', text: '1', at, state: 'received' })
+    writeTicketFile(dir, 'tk_restored0000000000000010', 'T-0010')
+    const next = store.create({ messageId: 'om_new', chatId: 'oc_1', text: 'new', at, state: 'received' })
+    assert.equal(next.no, 'T-0011')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('500 张工单时单次建单不超过 50ms', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-perf-'))
+  try {
+    for (let i = 1; i <= 500; i += 1) {
+      writeTicketFile(dir, `tk_perf_${String(i).padStart(6, '0')}`, `T-${String(i).padStart(4, '0')}`)
+    }
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 501 }), 'utf8')
+    const store = new TicketStore(dir)
+    const start = performance.now()
+    const created = store.create({ messageId: 'om_perf_501', chatId: 'oc_1', text: 'perf', at, state: 'received' })
+    const elapsedMs = performance.now() - start
+    assert.equal(created.no, 'T-0501')
+    assert.ok(elapsedMs <= 50, `expected create() <= 50ms with 500 tickets, got ${elapsedMs.toFixed(2)}ms`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

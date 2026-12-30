@@ -324,6 +324,24 @@ describe("AppShell · 退出登录", () => {
     expect(cacheStore.delete).toHaveBeenCalledTimes(deleted);
     expect(cacheStore.delete).not.toHaveBeenCalledWith("branches:u:s");
   });
+
+  it("会话过期被动跳转登录页时也清除本地草稿与会话缓存", async () => {
+    const location = stubLocation();
+    window.sessionStorage.setItem("drafts:u-1:s-1", "未发送草稿");
+    window.sessionStorage.setItem("dilee:ticket-draft:r-1", "{\"title\":\"草稿\"}");
+    cacheStore.keys.mockResolvedValue(["session:u-1", "drafts:u-1:new", "branches:u-1:s-1"]);
+    cacheStore.delete.mockResolvedValue(undefined);
+    stubApi(() => apiErr(401, "UNAUTHORIZED", "请先登录"));
+
+    renderShell();
+
+    await waitFor(() => expect(location.href).toBe("/login"));
+    expect(window.sessionStorage.getItem("drafts:u-1:s-1")).toBeNull();
+    expect(window.sessionStorage.getItem("dilee:ticket-draft:r-1")).toBeNull();
+    expect(cacheStore.delete).toHaveBeenCalledWith("session:u-1");
+    expect(cacheStore.delete).toHaveBeenCalledWith("drafts:u-1:new");
+    expect(cacheStore.delete).not.toHaveBeenCalledWith("branches:u-1:s-1");
+  });
 });
 
 describe("AppShell · 登录页旁路", () => {  it("pathname 为 /login 时不发任何鉴权请求，直接渲染登录页", async () => {

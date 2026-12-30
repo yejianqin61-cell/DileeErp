@@ -215,6 +215,10 @@ export function AgentTicketNewForm() {
         </div>
       </header>
 
+      <div className={`${styles.banner} ${styles.bannerInfo}`} role="status">
+        <span>建议先和 AI 说清楚，AI 会帮你整理</span>
+      </div>
+
       {!summary.worker.online && (
         <div className={`${styles.banner} ${styles.bannerWarning}`} role="status">
           <AlertTriangle size={16} aria-hidden="true" />
