@@ -402,3 +402,99 @@ test('500 张工单时单次建单不超过 50ms', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('运行中存在断号且 index.json 偏小时仍从最大编号加一续编', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    for (let i = 1; i <= 5; i += 1) {
+      store.create({ messageId: `om_gap_${i}`, chatId: 'oc_1', text: `${i}`, at, state: 'received' })
+    }
+    const third = store.getByNo('T-0003')
+    assert.ok(third !== null)
+    unlinkSync(join(dir, `${third.id}.json`))
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 1 }), 'utf8')
+    const created = store.create({ messageId: 'om_gap_6', chatId: 'oc_1', text: '6', at, state: 'received' })
+    assert.equal(created.no, 'T-0006')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('运行中 index.json 缺失且含截断工单文件时按正则提取最大编号加一', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    store.create({ messageId: 'om_trunc_1', chatId: 'oc_1', text: '1', at, state: 'received' })
+    unlinkSync(join(dir, 'index.json'))
+    writeFileSync(join(dir, 'tk_corrupt_mid.json'), '{"id":"tk_corrupt_mid","no": "T-0042",\n"turns":[', 'utf8')
+    const created = store.create({ messageId: 'om_trunc_2', chatId: 'oc_1', text: '2', at, state: 'received' })
+    assert.equal(created.no, 'T-0043')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('正文包含伪造编号时扫描只取顶层 no 字段', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    writeFileSync(
+      join(dir, 'tk_fake_text_0001.json'),
+      JSON.stringify({
+        id: 'tk_fake_text_0001',
+        no: 'T-0005',
+        chatId: 'oc_1',
+        cardMessageId: null,
+        sessionId: null,
+        state: 'received',
+        turns: [{ messageId: 'om_fake', text: '{"no":"T-9999"}', at, kind: 'create' }],
+        createdAt: at,
+        updatedAt: at,
+      }),
+      'utf8',
+    )
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 1 }), 'utf8')
+    const created = store.create({ messageId: 'om_after_fake', chatId: 'oc_1', text: 'n', at, state: 'received' })
+    assert.equal(created.no, 'T-0006')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('运行中 index.json 变为无法解析 JSON 时备份并重建且不撞号', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    store.create({ messageId: 'om_bad_1', chatId: 'oc_1', text: '1', at, state: 'received' })
+    store.create({ messageId: 'om_bad_2', chatId: 'oc_1', text: '2', at, state: 'received' })
+    writeFileSync(join(dir, 'index.json'), '{not json', 'utf8')
+    let created!: ReturnType<TicketStore['create']>
+    const warnings = captureWarnings(() => {
+      created = store.create({ messageId: 'om_bad_3', chatId: 'oc_1', text: '3', at, state: 'received' })
+    })
+    assert.equal(created.no, 'T-0003')
+    assert.equal(readdirSync(dir).filter((name) => name.startsWith('index.json.corrupt-')).length, 1)
+    assert.equal(warnings.some((line) => line.includes('corrupt index.json')), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('运行中 index.json 偏大时不回退且重复 messageId 不改动 index.json', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dilee-tickets-'))
+  try {
+    const store = new TicketStore(dir)
+    const first = store.create({ messageId: 'om_dup_guard', chatId: 'oc_1', text: '1', at, state: 'received' })
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 1 }), 'utf8')
+    const dup = store.create({ messageId: 'om_dup_guard', chatId: 'oc_1', text: '1', at, state: 'received' })
+    assert.equal(dup.no, first.no)
+    assert.equal(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')).nextNo, 1)
+
+    writeFileSync(join(dir, 'index.json'), JSON.stringify({ nextNo: 50 }), 'utf8')
+    const ahead = store.create({ messageId: 'om_ahead_50', chatId: 'oc_1', text: '2', at, state: 'received' })
+    assert.equal(ahead.no, 'T-0050')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
