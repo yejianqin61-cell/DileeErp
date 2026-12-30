@@ -321,4 +321,293 @@ describe("工单编辑弹窗（T15 用例 8、9）", () => {
     await waitFor(() => expect(getCount).toBeGreaterThanOrEqual(2));
     expect(within(dialog).getByTestId("ticket-edit-title")).toHaveValue("正在编辑的标题");
   });
+
+  it("冲突后未改过的字段采用最新值且再次保存不提交未改字段", async () => {
+    let getCount = 0;
+    const patchBodies: unknown[] = [];
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({
+            data: makeDetail({ title: "旧标题", module: "sales", brief: "旧整理稿" }),
+            meta: {},
+          });
+        }
+        return HttpResponse.json({
+          data: makeDetail({ title: "别人改的标题", module: "warehouse", brief: "别人改的整理稿" }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, async ({ request }) => {
+        patchBodies.push(await request.json());
+        if (patchBodies.length === 1) {
+          return HttpResponse.json(
+            { error: { code: "TICKET_CHANGED", message: "工单内容已被别人修改" } },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          data: makeDetail({ title: "我的标题", module: "warehouse", brief: "别人改的整理稿" }),
+          meta: {},
+        });
+      }),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const titleInput = within(dialog).getByTestId("ticket-edit-title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "我的标题");
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    expect(await within(dialog).findByTestId("ticket-edit-conflict")).toHaveTextContent("别人改的标题");
+    expect(within(dialog).getByTestId("ticket-edit-title")).toHaveValue("我的标题");
+    expect(within(dialog).getByTestId("ticket-edit-module")).toHaveValue("warehouse");
+    expect(within(dialog).getByTestId("ticket-edit-brief")).toHaveValue("别人改的整理稿");
+
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+    await waitFor(() => expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull());
+    expect(patchBodies).toEqual([
+      {
+        title: "我的标题",
+        expected: { title: "旧标题" },
+      },
+      {
+        title: "我的标题",
+        expected: { title: "别人改的标题" },
+      },
+    ]);
+  });
+
+  it("实时刷新时未改字段跟随最新值并同步基线，已改字段保留旧值基线", async () => {
+    let getCount = 0;
+    let patchBody: unknown = null;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({
+            data: makeDetail({ title: "旧标题", module: "sales", brief: "旧整理稿" }),
+            meta: {},
+          });
+        }
+        return HttpResponse.json({
+          data: makeDetail({ title: "服务端新标题", module: "warehouse", brief: "服务端新整理稿" }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json({
+          data: makeDetail({ title: "正在编辑的标题", module: "warehouse", brief: "服务端新整理稿" }),
+          meta: {},
+        });
+      }),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const titleInput = within(dialog).getByTestId("ticket-edit-title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "正在编辑的标题");
+
+    await act(async () => {
+      streamState.onEvent?.({
+        ticket_id: TICKET_ID,
+        ticket_no: "T-0088",
+        display_status: "queued",
+        updated_at: "2026-12-30T10:05:00.000Z",
+      });
+    });
+
+    await waitFor(() => expect(within(dialog).getByTestId("ticket-edit-module")).toHaveValue("warehouse"));
+    expect(within(dialog).getByTestId("ticket-edit-brief")).toHaveValue("服务端新整理稿");
+    expect(within(dialog).getByTestId("ticket-edit-title")).toHaveValue("正在编辑的标题");
+
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+    await waitFor(() => expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull());
+    expect(patchBody).toEqual({
+      title: "正在编辑的标题",
+      expected: { title: "旧标题" },
+    });
+  });
+
+  it("整理稿原来有内容时清空提示「整理稿不能为空」且不发请求", async () => {
+    let patchCalls = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail({ brief: "原有整理稿" }), meta: {} }),
+      ),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        patchCalls += 1;
+        return HttpResponse.json({ data: makeDetail(), meta: {} });
+      }),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const briefInput = within(dialog).getByTestId("ticket-edit-brief");
+    await userEvent.clear(briefInput);
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    expect(await within(dialog).findByTestId("ticket-edit-error")).toHaveTextContent("整理稿不能为空");
+    expect(patchCalls).toBe(0);
+  });
+
+  it("整理稿原来为空且仍为空视为未改不发请求；模块选未指定提交 null", async () => {
+    let patchBody: unknown = null;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail({ brief: null, module: "sales" }), meta: {} }),
+      ),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json({ data: makeDetail({ brief: null, module: null }), meta: {} });
+      }),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    await userEvent.selectOptions(within(dialog).getByTestId("ticket-edit-module"), "");
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    await waitFor(() => expect(screen.queryByTestId("ticket-edit-dialog")).toBeNull());
+    expect(patchBody).toEqual({
+      module: null,
+      expected: { module: "sales" },
+    });
+  });
+
+  it("标题输入框限制 120 字，整理稿输入框限制 8000 字", async () => {
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json({ data: makeDetail(), meta: {} }),
+      ),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+
+    expect(within(dialog).getByTestId("ticket-edit-title")).toHaveAttribute("maxLength", "120");
+    expect(within(dialog).getByTestId("ticket-edit-brief")).toHaveAttribute("maxLength", "8000");
+  });
+
+  it("冲突后若最新 actions 不再含 edit_brief，整理稿改为锁定可复制状态", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail({ actions: ["edit", "edit_brief", "append"] }), meta: {} });
+        }
+        return HttpResponse.json({
+          data: makeDetail({ title: "别人改的标题", actions: ["edit", "append"] }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "工单内容已被别人修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const briefInput = within(dialog).getByTestId("ticket-edit-brief");
+    await userEvent.clear(briefInput);
+    await userEvent.type(briefInput, "我编辑的整理稿");
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    expect(await within(dialog).findByTestId("ticket-edit-conflict")).toBeVisible();
+    expect(within(dialog).getByTestId("ticket-edit-brief")).toHaveValue("我编辑的整理稿");
+    expect(within(dialog).getByTestId("ticket-edit-brief")).toHaveAttribute("readonly");
+    expect(within(dialog).getByTestId("ticket-edit-copy-brief")).toBeVisible();
+  });
+
+  it("冲突后若最新 actions 不再含 edit，提示「当前状态不能再编辑」并禁用保存", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail({ actions: ["edit", "edit_brief", "append"] }), meta: {} });
+        }
+        return HttpResponse.json({
+          data: makeDetail({ title: "已完成工单", actions: ["append"] }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "工单内容已被别人修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const titleInput = within(dialog).getByTestId("ticket-edit-title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "我的标题");
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    expect(await within(dialog).findByTestId("ticket-edit-error")).toHaveTextContent("当前状态不能再编辑");
+    expect(within(dialog).getByTestId("ticket-edit-save")).toBeDisabled();
+  });
+
+  it("冲突后若变为看不到正文，立即清除弹窗中的标题、整理稿和原话", async () => {
+    let getCount = 0;
+    server.use(
+      http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
+        getCount += 1;
+        if (getCount === 1) {
+          return HttpResponse.json({ data: makeDetail(), meta: {} });
+        }
+        return HttpResponse.json({
+          data: makeDetail({
+            redacted: true,
+            title: "财务工单",
+            module: "finance",
+            actions: ["edit"],
+            original_text: undefined,
+            brief: undefined,
+          }),
+          meta: {},
+        });
+      }),
+      http.patch(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>
+        HttpResponse.json(
+          { error: { code: "TICKET_CHANGED", message: "工单内容已被别人修改" } },
+          { status: 409 },
+        ),
+      ),
+    );
+
+    renderDetail();
+    await userEvent.click(await screen.findByTestId("ticket-edit-button"));
+    const dialog = await screen.findByTestId("ticket-edit-dialog");
+    const titleInput = within(dialog).getByTestId("ticket-edit-title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "我的标题");
+    await userEvent.click(within(dialog).getByTestId("ticket-edit-save"));
+
+    await waitFor(() => expect(within(dialog).queryByTestId("ticket-edit-title")).toBeNull());
+    expect(within(dialog).queryByTestId("ticket-edit-brief")).toBeNull();
+    expect(within(dialog).queryByTestId("ticket-edit-original")).toBeNull();
+    expect(within(dialog).getByTestId("ticket-edit-conflict")).not.toHaveTextContent("旧标题");
+    expect(within(dialog).getByTestId("ticket-edit-conflict")).not.toHaveTextContent("旧整理稿");
+    expect(within(dialog).getByTestId("ticket-edit-conflict")).not.toHaveTextContent("原始需求原话不能改");
+    expect(within(dialog).getByTestId("ticket-edit-module")).toHaveValue("finance");
+  });
 });

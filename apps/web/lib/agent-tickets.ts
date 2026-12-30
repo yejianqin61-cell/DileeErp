@@ -776,6 +776,8 @@ export function normalizeTicketDetail(
 export const MAX_TICKET_ATTACHMENTS = 5;
 export const MAX_TICKET_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_TICKET_PAGE_PATH_LENGTH = 300;
+export const MAX_TICKET_TITLE_LENGTH = 120;
+export const MAX_TICKET_BRIEF_LENGTH = 8000;
 export const TICKET_ATTACHMENT_ACCEPT = "application/pdf,image/jpeg,image/png,.xls,.xlsx";
 export const TICKET_ATTACHMENT_HINT = "附件供人查看，请同时用文字说明需求";
 

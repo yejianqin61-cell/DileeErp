@@ -17,6 +17,8 @@ import {
   isCommandTypePending,
   isIdempotencyConflict,
   isPreviewExpired,
+  MAX_TICKET_BRIEF_LENGTH,
+  MAX_TICKET_TITLE_LENGTH,
   MESSAGE_KIND_LABELS,
   MODULE_FILTER_OPTIONS,
   normalizeTicketDetail,
@@ -72,6 +74,18 @@ type EditLatestSnapshot = {
   title: string;
   module: string | null;
   brief: string | null;
+};
+
+type EditDirtyState = {
+  title: boolean;
+  module: boolean;
+  brief: boolean;
+};
+
+const EMPTY_EDIT_DIRTY: EditDirtyState = {
+  title: false,
+  module: false,
+  brief: false,
 };
 
 const POLL_INTERVAL_MS = 1000;
@@ -203,6 +217,8 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const [editBriefLocked, setEditBriefLocked] = useState(false);
   const [editBriefCopied, setEditBriefCopied] = useState(false);
   const [editLatest, setEditLatest] = useState<EditLatestSnapshot | null>(null);
+  const [editDirty, setEditDirty] = useState<EditDirtyState>(EMPTY_EDIT_DIRTY);
+  const [editCanEdit, setEditCanEdit] = useState(true);
 
   const mountedRef = useRef(true);
   const ticketIdRef = useRef(ticketId);
@@ -213,12 +229,118 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   const acceptLockRef = useRef(false);
   const actionLockRef = useRef(false);
   const editLockRef = useRef(false);
+  const editOpenRef = useRef(false);
+  const editInitialRef = useRef<EditInitialState | null>(null);
+  const editDirtyRef = useRef<EditDirtyState>(EMPTY_EDIT_DIRTY);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markedReadTicketIdRef = useRef<string | null>(null);
   const ticketSummaryCtxRef = useRef(ticketSummaryCtx);
 
   ticketIdRef.current = ticketId;
   ticketSummaryCtxRef.current = ticketSummaryCtx;
+  editOpenRef.current = editOpen;
+  editInitialRef.current = editInitial;
+  editDirtyRef.current = editDirty;
+
+  const applyLatestToEdit = useCallback((latest: TicketDetail, mode: "refresh" | "conflict") => {
+    const prevInitial = editInitialRef.current;
+    if (!prevInitial || !editOpenRef.current) return;
+
+    const latestActions = latest.actions ?? [];
+    const nextCanEdit = latestActions.includes("edit");
+    const nextCanEditBrief = latestActions.includes("edit_brief");
+    const dirty = editDirtyRef.current;
+
+    if (latest.redacted) {
+      const nextModuleBaseline = dirty.module
+        ? mode === "conflict"
+          ? (latest.module ?? null)
+          : prevInitial.module
+        : (latest.module ?? null);
+      const nextInitial: EditInitialState = {
+        title: "",
+        module: nextModuleBaseline,
+        brief: null,
+        originalText: "",
+        redacted: true,
+        canEditBrief: false,
+      };
+      const nextDirty: EditDirtyState = {
+        title: false,
+        module: dirty.module,
+        brief: false,
+      };
+      editInitialRef.current = nextInitial;
+      editDirtyRef.current = nextDirty;
+      setEditTitle("");
+      setEditBrief("");
+      if (!dirty.module) {
+        setEditModule(latest.module ?? "");
+      }
+      setEditInitial(nextInitial);
+      setEditDirty(nextDirty);
+      setEditBriefLocked(false);
+      setEditCanEdit(nextCanEdit);
+      setEditLatest(
+        mode === "conflict" ? { title: "", module: latest.module ?? null, brief: null } : null,
+      );
+      if (!nextCanEdit) {
+        setEditError("当前状态不能再编辑");
+      }
+      return;
+    }
+
+    const nextInitial: EditInitialState = {
+      title: prevInitial.title,
+      module: prevInitial.module,
+      brief: prevInitial.brief,
+      originalText: latest.original_text ?? "",
+      redacted: false,
+      canEditBrief: nextCanEditBrief,
+    };
+
+    if (!dirty.title) {
+      setEditTitle(latest.title);
+      nextInitial.title = latest.title;
+    } else if (mode === "conflict") {
+      nextInitial.title = latest.title;
+    }
+
+    if (!dirty.module) {
+      setEditModule(latest.module ?? "");
+      nextInitial.module = latest.module ?? null;
+    } else if (mode === "conflict") {
+      nextInitial.module = latest.module ?? null;
+    }
+
+    if (!dirty.brief) {
+      setEditBrief(latest.brief ?? "");
+      nextInitial.brief = latest.brief ?? null;
+    } else if (mode === "conflict") {
+      nextInitial.brief = latest.brief ?? null;
+    }
+
+    if (prevInitial.canEditBrief && !nextCanEditBrief) {
+      setEditBriefLocked(true);
+      nextInitial.canEditBrief = false;
+    }
+
+    editInitialRef.current = nextInitial;
+    setEditInitial(nextInitial);
+    setEditCanEdit(nextCanEdit);
+
+    if (!nextCanEdit) {
+      setEditError("当前状态不能再编辑");
+    }
+
+    if (mode === "conflict") {
+      setEditLatest({
+        title: latest.title,
+        module: latest.module ?? null,
+        brief: latest.brief ?? null,
+      });
+    }
+  }, []);
 
   const loadDetail = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
     const targetTicketId = ticketId;
@@ -239,7 +361,11 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       if (!mountedRef.current || controller.signal.aborted || ticketIdRef.current !== targetTicketId) {
         return false;
       }
-      setDetail(normalizeTicketDetail(response.data));
+      const normalized = normalizeTicketDetail(response.data);
+      setDetail(normalized);
+      if (opts?.silent && editOpenRef.current) {
+        applyLatestToEdit(normalized, "refresh");
+      }
       setError("");
       if (!opts?.silent && canVisitAgent && markedReadTicketIdRef.current !== targetTicketId) {
         markedReadTicketIdRef.current = targetTicketId;
@@ -265,7 +391,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
         setLoading(false);
       }
     }
-  }, [ticketId, canVisitAgent]);
+  }, [ticketId, canVisitAgent, applyLatestToEdit]);
 
   async function handleIdempotencyConflict(
     action: string,
@@ -351,6 +477,11 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setEditBriefLocked(false);
     setEditBriefCopied(false);
     setEditLatest(null);
+    setEditDirty(EMPTY_EDIT_DIRTY);
+    setEditCanEdit(true);
+    editOpenRef.current = false;
+    editInitialRef.current = null;
+    editDirtyRef.current = EMPTY_EDIT_DIRTY;
 
     void loadDetail();
   }, [ticketId, loadDetail]);
@@ -653,14 +784,18 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
   function openEditDialog() {
     if (!detail) return;
     const canEditBrief = (detail.actions ?? []).includes("edit_brief");
-    setEditInitial({
+    const initial: EditInitialState = {
       title: detail.title,
       module: detail.module ?? null,
       brief: detail.brief ?? null,
       originalText: detail.original_text ?? "",
       redacted: detail.redacted,
       canEditBrief,
-    });
+    };
+    editInitialRef.current = initial;
+    editDirtyRef.current = EMPTY_EDIT_DIRTY;
+    editOpenRef.current = true;
+    setEditInitial(initial);
     setEditTitle(detail.title);
     setEditModule(detail.module ?? "");
     setEditBrief(detail.brief ?? "");
@@ -668,15 +803,18 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
     setEditBriefLocked(false);
     setEditBriefCopied(false);
     setEditLatest(null);
+    setEditDirty(EMPTY_EDIT_DIRTY);
+    setEditCanEdit(true);
     setEditOpen(true);
   }
 
   async function handleEditSave() {
-    if (editLockRef.current || !editInitial) return;
+    if (editLockRef.current || !editInitial || !editCanEdit) return;
+    const dirty = editDirtyRef.current;
     const payload: Record<string, string | null> = {};
     const expected: Record<string, string | null> = {};
 
-    if (!editInitial.redacted) {
+    if (!editInitial.redacted && dirty.title) {
       const nextTitle = editTitle.trim();
       if (!nextTitle) {
         setEditError("请填写标题");
@@ -688,16 +826,24 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
       }
     }
 
-    const nextModule = editModule || null;
-    if (nextModule !== editInitial.module) {
-      payload.module = nextModule;
-      expected.module = editInitial.module;
+    if (dirty.module) {
+      const nextModule = editModule || null;
+      if (nextModule !== editInitial.module) {
+        payload.module = nextModule;
+        expected.module = editInitial.module;
+      }
     }
 
-    if (!editInitial.redacted && editInitial.canEditBrief && !editBriefLocked) {
+    if (!editInitial.redacted && editInitial.canEditBrief && !editBriefLocked && dirty.brief) {
       const initialBrief = editInitial.brief ?? "";
-      if (editBrief !== initialBrief) {
-        payload.brief = editBrief.trim() ? editBrief : null;
+      const initialHasContent = initialBrief.trim().length > 0;
+      const nextHasContent = editBrief.trim().length > 0;
+      if (initialHasContent && !nextHasContent) {
+        setEditError("整理稿不能为空");
+        return;
+      }
+      if (nextHasContent && editBrief !== initialBrief) {
+        payload.brief = editBrief;
         expected.brief = editInitial.brief;
       }
     }
@@ -739,22 +885,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
           if (!mountedRef.current || ticketIdRef.current !== targetTicketId) return;
           const latest = normalizeTicketDetail(latestResp.data);
           setDetail(latest);
-          setEditLatest({
-            title: latest.title,
-            module: latest.module ?? null,
-            brief: latest.brief ?? null,
-          });
-          setEditInitial((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  title: latest.title,
-                  module: latest.module ?? null,
-                  brief: latest.brief ?? null,
-                  redacted: latest.redacted,
-                }
-              : prev,
-          );
+          applyLatestToEdit(latest, "conflict");
         } catch {
           return;
         }
@@ -1171,7 +1302,15 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                   <Input
                     id="ticket-edit-title"
                     value={editTitle}
-                    onChange={(event) => setEditTitle(event.target.value)}
+                    maxLength={MAX_TICKET_TITLE_LENGTH}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setEditTitle(nextValue);
+                      const baseline = editInitialRef.current?.title ?? "";
+                      const nextDirty = { ...editDirtyRef.current, title: nextValue !== baseline };
+                      editDirtyRef.current = nextDirty;
+                      setEditDirty(nextDirty);
+                    }}
                     disabled={editSaving}
                     data-testid="ticket-edit-title"
                   />
@@ -1186,7 +1325,14 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                   id="ticket-edit-module"
                   className={styles.filterSelect}
                   value={editModule}
-                  onChange={(event) => setEditModule(event.target.value)}
+                  onChange={(event) => {
+                    const nextValue = event.target.value;
+                    setEditModule(nextValue);
+                    const baseline = editInitialRef.current?.module ?? null;
+                    const nextDirty = { ...editDirtyRef.current, module: (nextValue || null) !== baseline };
+                    editDirtyRef.current = nextDirty;
+                    setEditDirty(nextDirty);
+                  }}
                   disabled={editSaving}
                   data-testid="ticket-edit-module"
                 >
@@ -1216,8 +1362,16 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
                           id="ticket-edit-brief"
                           rows={4}
                           value={editBrief}
+                          maxLength={MAX_TICKET_BRIEF_LENGTH}
                           readOnly={editBriefLocked}
-                          onChange={(event) => setEditBrief(event.target.value)}
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setEditBrief(nextValue);
+                            const baseline = editInitialRef.current?.brief ?? "";
+                            const nextDirty = { ...editDirtyRef.current, brief: nextValue !== baseline };
+                            editDirtyRef.current = nextDirty;
+                            setEditDirty(nextDirty);
+                          }}
                           disabled={editSaving}
                           data-testid="ticket-edit-brief"
                         />
@@ -1280,7 +1434,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
             </Button>
             <Button
               type="button"
-              disabled={editSaving}
+              disabled={editSaving || !editCanEdit}
               onClick={() => void handleEditSave()}
               data-testid="ticket-edit-save"
             >
