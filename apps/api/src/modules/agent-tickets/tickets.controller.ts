@@ -1,8 +1,9 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from "@nestjs/common";
-import type { Response } from "express";
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
+import type { Request, Response } from "express";
 import { CurrentUser } from "../../platform/audit/current-user.decorator";
 import type { CurrentUser as CurrentUserType } from "../../platform/auth/auth.service";
 import { AuthenticationGuard } from "../../platform/authorization/authentication.guard";
+import { TicketEventsService } from "./ticket-events.service";
 import {
   AcceptTicketDto,
   AppendMessageDto,
@@ -15,7 +16,10 @@ import { TicketsService } from "./tickets.service";
 @Controller("business-query/tickets")
 @UseGuards(AuthenticationGuard)
 export class TicketsController {
-  constructor(private readonly tickets: TicketsService) {}
+  constructor(
+    private readonly tickets: TicketsService,
+    private readonly events: TicketEventsService,
+  ) {}
 
   @Post()
   async create(@CurrentUser() user: CurrentUserType, @Body() dto: CreateTicketDto) {
@@ -30,6 +34,15 @@ export class TicketsController {
   @Get("summary")
   async summary(@CurrentUser() user: CurrentUserType) {
     return this.tickets.getSummary(user);
+  }
+
+  @Get("events")
+  async subscribeEvents(
+    @CurrentUser() user: CurrentUserType,
+    @Req() request: Request,
+    @Res() response: Response,
+  ) {
+    await this.events.subscribe(response, user.id, request.headers["last-event-id"]);
   }
 
   @Get(":id")

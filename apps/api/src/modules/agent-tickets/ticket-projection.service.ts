@@ -1,9 +1,12 @@
 import { ConflictException, Inject, Injectable, Optional } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../platform/database/prisma.service";
+import { TICKET_CLOCK } from "./ticket-clock";
+import { TicketEventsService } from "./ticket-events.service";
+import { TicketNotificationsService } from "./ticket-notifications.service";
 import type { HeartbeatDto, ImportTicketDto, WorkerEventItemDto } from "./worker.dto";
 
-export const TICKET_CLOCK = Symbol("TICKET_CLOCK");
+export { TICKET_CLOCK };
 export const WORKER_ONLINE_WINDOW_MS = 90_000;
 
 const REVERT_LINK_STATES = new Set(["gated", "deploying", "done"]);
@@ -14,6 +17,7 @@ const TICKET_RECORD_SELECT = {
   botTicketId: true,
   ticketNo: true,
   source: true,
+  requesterId: true,
   title: true,
   originalText: true,
   execState: true,
@@ -21,6 +25,9 @@ const TICKET_RECORD_SELECT = {
   lastSeq: true,
   liveAt: true,
   liveRelease: true,
+  acceptedAt: true,
+  cancelledAt: true,
+  revertedByTicketNo: true,
   updatedAt: true,
 } as const;
 
@@ -46,6 +53,7 @@ type TicketRecord = {
   botTicketId: string | null;
   ticketNo: string | null;
   source: string;
+  requesterId: string | null;
   title: string;
   originalText: string;
   execState: string | null;
@@ -53,6 +61,9 @@ type TicketRecord = {
   lastSeq: number;
   liveAt: Date | null;
   liveRelease: string | null;
+  acceptedAt: Date | null;
+  cancelledAt: Date | null;
+  revertedByTicketNo: string | null;
   updatedAt: Date;
 };
 
@@ -106,6 +117,8 @@ export class TicketProjectionService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly events: TicketEventsService,
+    private readonly notifications: TicketNotificationsService,
     @Optional() @Inject(TICKET_CLOCK) clock?: () => Date,
   ) {
     this.clock = clock ?? (() => new Date());
@@ -222,6 +235,12 @@ export class TicketProjectionService {
       where: { id: ticketId },
       data: { cancelledAt: at },
     });
+    await this.notifications.markTicketKindsRead(
+      tx,
+      ticketId,
+      ["needs_info", "stalled", "awaiting_acceptance", "failed", "not_live"],
+      at,
+    );
   }
 
   async touchWorker(
@@ -287,8 +306,10 @@ export class TicketProjectionService {
     duplicates: number;
     behind: Array<{ bot_ticket_id: string; last_seq: number }>;
   }> {
-    return this.runWithUniqueRetry(() =>
+    let anyChanged = false;
+    const result = await this.runWithUniqueRetry(() =>
       this.prisma.$transaction(async (tx) => {
+        anyChanged = false;
         const webIds = new Set<string>();
         const botIds = new Set<string>();
         const ticketNos = new Set<string>();
@@ -358,6 +379,9 @@ export class TicketProjectionService {
           }
           if (event.seq > ticket.lastSeq) {
             const updated = await this.applyProjection(tx, ticket, event);
+            if (updated.execSnapshot !== ticket.execSnapshot || updated.execState !== ticket.execState) {
+              anyChanged = true;
+            }
             cache.set(updated.id, updated);
           }
         }
@@ -371,6 +395,10 @@ export class TicketProjectionService {
         return { accepted, duplicates, behind };
       }),
     );
+    if (anyChanged) {
+      this.events.emitChanged();
+    }
+    return result;
   }
 
   private async resolveOrCreateTicket(
@@ -474,10 +502,12 @@ export class TicketProjectionService {
     const oldTurns = typeof oldSnap.turns_count === "number" ? oldSnap.turns_count : 0;
     const newTurns = typeof snap.turns_count === "number" ? snap.turns_count : oldTurns;
 
+    const now = this.now();
     const data: Prisma.AgentTicketUpdateInput = {
       execState: newState,
       execSnapshot: event.data as Prisma.InputJsonValue,
       lastSeq: event.seq,
+      updatedAt: now,
     };
 
     let nextTitle = ticket.title;
@@ -495,6 +525,7 @@ export class TicketProjectionService {
 
     let nextLiveAt = ticket.liveAt;
     let nextLiveRelease = ticket.liveRelease;
+    let nextAcceptedAt = ticket.acceptedAt;
 
     if (newState === "done" && snap.deploy?.ok === true && !ticket.liveAt) {
       nextLiveAt = parseOptionalDate(snap.deploy.at) ?? new Date(event.at);
@@ -511,11 +542,35 @@ export class TicketProjectionService {
       data.liveRelease = null;
       nextLiveAt = null;
       nextLiveRelease = null;
+      nextAcceptedAt = null;
     }
 
-    await tx.agentTicket.update({
+    const saved = await tx.agentTicket.update({
       where: { id: ticket.id },
       data,
+      select: { updatedAt: true },
+    });
+
+    await this.notifications.syncForProjection(tx, {
+      ticketId: ticket.id,
+      source: ticket.source,
+      requesterId: ticket.requesterId,
+      seq: event.seq,
+      prev: {
+        execState: ticket.execState,
+        execSnapshot: ticket.execSnapshot,
+        cancelledAt: ticket.cancelledAt,
+        acceptedAt: ticket.acceptedAt,
+        revertedByTicketNo: ticket.revertedByTicketNo,
+      },
+      next: {
+        execState: newState,
+        execSnapshot: event.data,
+        cancelledAt: ticket.cancelledAt,
+        acceptedAt: nextAcceptedAt,
+        revertedByTicketNo: ticket.revertedByTicketNo,
+      },
+      now,
     });
 
     if (
@@ -539,13 +594,15 @@ export class TicketProjectionService {
       lastSeq: event.seq,
       liveAt: nextLiveAt,
       liveRelease: nextLiveRelease,
+      acceptedAt: nextAcceptedAt,
+      updatedAt: saved.updatedAt,
     };
   }
 
   async importTickets(
     items: ImportTicketDto[],
   ): Promise<{ created: number; updated: number; skipped: number }> {
-    return this.runWithUniqueRetry(() =>
+    const result = await this.runWithUniqueRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const botIds = items.map((item) => item.bot_ticket_id);
         const ticketNos = items.map((item) => item.ticket_no);
@@ -673,5 +730,9 @@ export class TicketProjectionService {
         return { created, updated, skipped };
       }),
     );
+    if (result.created > 0 || result.updated > 0) {
+      this.events.emitChanged();
+    }
+    return result;
   }
 }
