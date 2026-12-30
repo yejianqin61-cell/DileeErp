@@ -10,8 +10,8 @@ import {
 } from "../../lib/agent-tickets";
 import { ApiClientError } from "../../lib/api-client";
 import { Button } from "../ui/button";
-import { FileInput } from "../ui/file-input";
 import styles from "./agent-tickets.module.css";
+import listStyles from "./agent-tickets-list.module.css";
 
 export type TicketUploadItem = {
   localId: string;
@@ -166,18 +166,26 @@ export function TicketAttachmentsUploader({
 
   return (
     <div className={styles.uploader}>
-      <div className={styles.uploaderControls}>
-        <FileInput
-          multiple
-          accept={TICKET_ATTACHMENT_ACCEPT}
-          disabled={disabled}
-          aria-label="上传附件"
-          data-testid={inputTestId}
-          onChange={(event) => {
-            handleSelectFiles(event.target.files);
-            event.target.value = "";
-          }}
-        />
+      <div className={listStyles.attachRow}>
+        <label
+          className={`${listStyles.attachButton} ${disabled ? listStyles.attachButtonDisabled : ""}`}
+        >
+          <Paperclip size={15} aria-hidden="true" />
+          <span>添加附件</span>
+          <input
+            type="file"
+            className={listStyles.srOnlyInput}
+            multiple
+            accept={TICKET_ATTACHMENT_ACCEPT}
+            disabled={disabled}
+            aria-label="上传附件"
+            data-testid={inputTestId}
+            onChange={(event) => {
+              handleSelectFiles(event.target.files);
+              event.target.value = "";
+            }}
+          />
+        </label>
         <span className={styles.mutedText}>
           PDF、JPG、PNG、Excel，最多 {MAX_TICKET_ATTACHMENTS} 个，单个不超过 20 MB
         </span>
@@ -196,15 +204,15 @@ export function TicketAttachmentsUploader({
                 <Paperclip size={13} aria-hidden="true" />
                 <span className={styles.uploadFileName}>{item.name}</span>
                 {item.status === "uploading" && (
-                  <span className={styles.mutedText}>
+                  <span className={styles.mutedText} role="status">
                     <LoaderCircle size={12} className="spin" aria-hidden="true" /> 上传中
                   </span>
                 )}
                 {item.status === "uploaded" && (
-                  <span className={styles.uploadOk}>已上传</span>
+                  <span className={styles.uploadOk} role="status">已上传</span>
                 )}
                 {item.status === "failed" && (
-                  <span className={styles.uploadFail}>
+                  <span className={styles.uploadFail} role="alert">
                     {item.error || "上传失败"}
                   </span>
                 )}

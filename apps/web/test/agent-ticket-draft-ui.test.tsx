@@ -901,7 +901,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     const listView = renderWithSummary(<AgentTicketsList />);
     const mainBtn = await screen.findByTestId("ticket-create-link");
     expect(mainBtn).toHaveAttribute("href", "/agent?intent=ticket");
-    expect(mainBtn).toHaveTextContent("和 AI 说需求");
+    expect(mainBtn).toHaveTextContent("提需求");
     const manualLink = screen.getByTestId("ticket-manual-link");
     expect(manualLink).toHaveAttribute("href", "/agent/tickets/new");
     expect(manualLink).toHaveTextContent("手动填写");

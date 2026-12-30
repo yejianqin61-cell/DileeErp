@@ -154,7 +154,11 @@ describe("工单列表页", () => {
     let callCount = 0;
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
-      http.get("/api/v1/business-query/tickets", () => {
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
         callCount += 1;
         const item = callCount === 1
           ? makeItem({ id: "t-1", ticket_no: "T-0064", title: "优化库存查询", display_status: "building", display_label: "修改中" })
@@ -181,7 +185,7 @@ describe("工单列表页", () => {
     expect(callCount).toBeGreaterThanOrEqual(2);
   });
 
-  it("默认选中等我处理，切换到我的时会重新请求对应范围", async () => {
+  it("默认选中我的，切换到全部时会重新请求对应范围且无等我处理标签", async () => {
     const requestedScopes: string[] = [];
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
@@ -194,23 +198,232 @@ describe("工单列表页", () => {
 
     renderList();
 
-    await waitFor(() => expect(requestedScopes).toContain("action_required"));
-    await userEvent.click(screen.getByRole("tab", { name: "我的" }));
     await waitFor(() => expect(requestedScopes).toContain("mine"));
+    expect(screen.queryByRole("tab", { name: "等我处理" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "我的" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("tab", { name: "全部" }));
+    await waitFor(() => expect(requestedScopes).toContain("all"));
+  });
+
+  it("用例 3：待验收与需补充各一张时，等你处理区显示对应说明与按钮", async () => {
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({
+            data: {
+              items: [
+                makeItem({
+                  id: "todo-1",
+                  ticket_no: "T-0101",
+                  title: "调宽销售订单列表筛选栏间距",
+                  display_status: "awaiting_acceptance",
+                }),
+                makeItem({
+                  id: "todo-2",
+                  ticket_no: "T-0102",
+                  title: "采购单打印显示供应商电话",
+                  display_status: "needs_info",
+                }),
+              ],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+
+    const section = await screen.findByTestId("ticket-action-required-section");
+    expect(within(section).getByText("等你处理")).toBeVisible();
+    expect(within(section).getByText("改动已上线，请你看看对不对")).toBeVisible();
+    expect(within(section).getByRole("link", { name: "去验收" })).toHaveAttribute("href", "/agent/tickets/todo-1");
+    expect(within(section).getByText("需要你补充说明")).toBeVisible();
+    expect(within(section).getByRole("link", { name: "去回答" })).toHaveAttribute("href", "/agent/tickets/todo-2");
+  });
+
+  it("用例 3 扩展：待办超过 5 条时默认展示 5 条，点查看全部展开", async () => {
+    const todoItems = Array.from({ length: 7 }, (_, i) =>
+      makeItem({
+        id: `todo-${i + 1}`,
+        ticket_no: `T-020${i + 1}`,
+        title: `待办工单 ${i + 1}`,
+        display_status: "needs_info",
+      }),
+    );
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: todoItems, next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+
+    const section = await screen.findByTestId("ticket-action-required-section");
+    expect(within(section).getAllByTestId("ticket-action-required-item")).toHaveLength(5);
+    await userEvent.click(within(section).getByRole("button", { name: /查看全部/ }));
+    expect(within(section).getAllByTestId("ticket-action-required-item")).toHaveLength(7);
+  });
+
+  it("用例 4：没有待办时等你处理区不出现", async () => {
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({
+          data: {
+            items: [makeItem({ id: "m-1", ticket_no: "T-0080", title: "进行中的工单", display_status: "building" })],
+            next_cursor: null,
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    renderList();
+
+    await screen.findByText("进行中的工单");
+    expect(screen.queryByTestId("ticket-action-required-section")).toBeNull();
+    expect(screen.queryByText("等你处理")).toBeNull();
+  });
+
+  it("用例 5：待办工单在别处完成，推送到达后待办区移除且列表状态更新", async () => {
+    let completed = false;
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        const item = makeItem({
+          id: "t-done",
+          ticket_no: "T-0301",
+          title: "验收同步工单",
+          display_status: completed ? "completed" : "awaiting_acceptance",
+        });
+        if (scope === "action_required") {
+          return HttpResponse.json({
+            data: { items: completed ? [] : [item], next_cursor: null },
+            meta: {},
+          });
+        }
+        return HttpResponse.json({ data: { items: [item], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+
+    expect(await screen.findByTestId("ticket-action-required-section")).toBeVisible();
+    expect(within(screen.getByTestId("ticket-row")).getByText("待验收")).toBeVisible();
+
+    completed = true;
+    streamMock.handlers?.onEvent({
+      ticket_id: "t-done",
+      ticket_no: "T-0301",
+      display_status: "completed",
+      updated_at: "2026-12-30T10:10:00.000Z",
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("ticket-action-required-section")).toBeNull();
+      expect(within(screen.getByTestId("ticket-row")).getByText("已完成")).toBeVisible();
+    });
+  });
+
+  it("用例 6：切换全部并搜索时待办区不变，下方按条件显示", async () => {
+    const mineQueries: string[] = [];
+    let todoCalls = 0;
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const url = new URL(request.url);
+        const scope = url.searchParams.get("scope");
+        const q = url.searchParams.get("q") ?? "";
+        if (scope === "action_required") {
+          todoCalls += 1;
+          return HttpResponse.json({
+            data: {
+              items: [makeItem({ id: "todo-fixed", ticket_no: "T-0401", title: "固定待办工单", display_status: "needs_info" })],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
+        mineQueries.push(`${scope}:${q}`);
+        if (scope === "all" && q === "供应商") {
+          return HttpResponse.json({
+            data: {
+              items: [makeItem({ id: "all-1", ticket_no: "T-0402", title: "供应商筛选优化", display_status: "building" })],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+
+    const section = await screen.findByTestId("ticket-action-required-section");
+    expect(within(section).getByText("固定待办工单")).toBeVisible();
+    const initialTodoCalls = todoCalls;
+
+    await userEvent.click(screen.getByRole("tab", { name: "全部" }));
+    await userEvent.type(screen.getByTestId("ticket-search-input"), "供应商");
+    await userEvent.click(screen.getByRole("button", { name: "搜索" }));
+
+    await waitFor(() => {
+      expect(within(screen.getByTestId("ticket-row")).getByText("供应商筛选优化")).toBeVisible();
+    });
+    expect(within(screen.getByTestId("ticket-action-required-section")).getByText("固定待办工单")).toBeVisible();
+    expect(todoCalls).toBe(initialTodoCalls);
+    expect(mineQueries).toContain("all:供应商");
+  });
+
+  it("执行服务在线时不显示状态文字，主按钮文案为提需求", async () => {
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
+      http.get("/api/v1/business-query/tickets", () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} }),
+      ),
+    );
+
+    renderList();
+
+    const createLink = await screen.findByTestId("ticket-create-link");
+    expect(createLink).toHaveTextContent("提需求");
+    expect(createLink).toHaveAttribute("href", "/agent?intent=ticket");
+    expect(screen.queryByText("执行服务在线")).toBeNull();
+    expect(screen.queryByTestId("ticket-worker-offline")).toBeNull();
   });
 
   it("SSE 断线重连期间保留旧内容并显示提示", async () => {
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary(true))),
-      http.get("/api/v1/business-query/tickets", () =>
-        HttpResponse.json({
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const scope = new URL(request.url).searchParams.get("scope");
+        if (scope === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({
           data: {
             items: [makeItem({ id: "t-1", ticket_no: "T-0065", title: "保持可见的工单" })],
             next_cursor: null,
           },
           meta: {},
-        }),
-      ),
+        });
+      }),
     );
 
     renderList();

@@ -138,6 +138,241 @@ test.describe("agent-ui-layout e2e", () => {
     }
   });
 
+  test("tickets.list_geometry_centered_todo_above_and_right_aligned", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+    const page = await context.newPage();
+    const collector = attachErrorCollector(page);
+    const createdTicketIds = [];
+    try {
+      const now = new Date();
+      const rows = [
+        {
+          ticketNo: "T-U401",
+          botTicketId: `tk_u4_layout_1_${Date.now()}`,
+          title: "布局验收待验收工单",
+          execState: "done",
+          acceptedAt: null,
+        },
+        {
+          ticketNo: "T-U402",
+          botTicketId: `tk_u4_layout_2_${Date.now()}`,
+          title: "布局验收需补充工单",
+          execState: "needs_info",
+          acceptedAt: null,
+        },
+        {
+          ticketNo: "T-U403",
+          botTicketId: `tk_u4_layout_3_${Date.now()}`,
+          title: "布局验收进行中工单",
+          execState: "building",
+          acceptedAt: null,
+        },
+      ];
+      for (const item of rows) {
+        const created = await prisma.agentTicket.create({
+          data: {
+            source: "web",
+            requesterId: user.id,
+            ticketNo: item.ticketNo,
+            botTicketId: item.botTicketId,
+            title: item.title,
+            originalText: item.title,
+            module: "sales",
+            visibility: "normal",
+            execState: item.execState,
+            acceptedAt: item.acceptedAt,
+            createdAt: now,
+            updatedAt: now,
+          },
+          select: { id: true },
+        });
+        createdTicketIds.push(created.id);
+      }
+
+      await uiLogin(page, baseURL, user.username, user.password);
+      for (const [width, height] of [[1280, 800], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(`${baseURL}/agent/tickets`);
+        await expect(page.getByTestId("ticket-list-content")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-action-required-section")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-table")).toBeVisible({ timeout: 15_000 });
+        const metrics = await page.evaluate(() => {
+          const main = document.querySelector(".agent-layout-main").getBoundingClientRect();
+          const content = document.querySelector('[data-testid="ticket-list-content"]').getBoundingClientRect();
+          const header = document.querySelector('[data-testid="ticket-list-content"] header').getBoundingClientRect();
+          const todo = document.querySelector('[data-testid="ticket-action-required-section"]').getBoundingClientRect();
+          const table = document.querySelector('[data-testid="ticket-table"]').getBoundingClientRect();
+          const createBtn = document.querySelector('[data-testid="ticket-create-link"]')?.getBoundingClientRect() ?? null;
+          const doc = document.documentElement;
+          return {
+            mainCenterX: main.left + main.width / 2,
+            contentCenterX: content.left + content.width / 2,
+            headerRight: header.right,
+            createBtnRight: createBtn ? createBtn.right : null,
+            todoBottom: todo.bottom,
+            tableTop: table.top,
+            scrollWidth: doc.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        });
+        expect(
+          Math.abs(metrics.contentCenterX - metrics.mainCenterX),
+          `${width}x${height} ticket-list-content center vs main center`,
+        ).toBeLessThanOrEqual(2);
+        expect(metrics.todoBottom, `${width}x${height} todo section above table`).toBeLessThanOrEqual(metrics.tableTop);
+        if (metrics.createBtnRight !== null) {
+          expect(
+            Math.abs(metrics.createBtnRight - metrics.headerRight),
+            `${width}x${height} create button aligned with header right`,
+          ).toBeLessThanOrEqual(2);
+        }
+        expect(metrics.scrollWidth, `${width}x${height} horizontal overflow`).toBeLessThanOrEqual(metrics.innerWidth + 1);
+      }
+      collector.assertNone();
+    } finally {
+      if (createdTicketIds.length > 0) {
+        await prisma.agentTicket.deleteMany({ where: { id: { in: createdTicketIds } } });
+      }
+      await context.close();
+    }
+  });
+
+  test("tickets.detail_layout_sticky_buttons_and_single_column_1100px", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
+    const page = await context.newPage();
+    const collector = attachErrorCollector(page);
+    let ticketId = null;
+    try {
+      const now = new Date();
+      const created = await prisma.agentTicket.create({
+        data: {
+          source: "web",
+          requesterId: user.id,
+          ticketNo: "T-U501",
+          botTicketId: `tk_u5_layout_${Date.now()}`,
+          title: "调宽销售订单列表的筛选栏间距",
+          originalText: "销售订单列表，太挤了，间距改成 12px",
+          brief: "把销售订单列表筛选栏各项之间的间距统一改为 12px，避免选项挤在一起。",
+          module: "sales",
+          pagePath: "/sales/orders",
+          visibility: "normal",
+          execState: "done",
+          acceptedAt: null,
+          execSnapshot: {
+            state: "done",
+            result: {
+              outcome: "completed",
+              summary: "筛选栏间距已统一为 12px，查询逻辑没有改动。",
+              duration_ms: 12000,
+              at: now.toISOString(),
+            },
+            deploy: {
+              ok: true,
+              rolled_back: false,
+              release: "rel-u501",
+              failure: null,
+              warning: null,
+              at: now.toISOString(),
+            },
+          },
+          createdAt: now,
+          updatedAt: now,
+        },
+        select: { id: true },
+      });
+      ticketId = created.id;
+
+      const longMessages = [];
+      for (let i = 0; i < 16; i += 1) {
+        const at = new Date(now.getTime() - (16 - i) * 60_000);
+        longMessages.push({
+          ticketId,
+          authorId: user.id,
+          kind: "append",
+          body: `第 ${i + 1} 条长进展记录：确认筛选栏在不同分辨率下的对齐与换行表现，确保表格列宽不会被挤压。`,
+          createdAt: at,
+        });
+      }
+      await prisma.agentTicketMessage.createMany({ data: longMessages });
+
+      await uiLogin(page, baseURL, user.username, user.password);
+      await page.goto(`${baseURL}/agent/tickets/${ticketId}`);
+      await expect(page.getByTestId("ticket-detail-layout")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("ticket-primary-action")).toBeVisible({ timeout: 15_000 });
+
+      const metrics1280 = await page.evaluate(() => {
+        const main = document.querySelector('[data-testid="ticket-detail-main"]').getBoundingClientRect();
+        const side = document.querySelector('aside[aria-label="状态与操作"]').getBoundingClientRect();
+        const okBtn = [...document.querySelectorAll("button")].find((el) => el.textContent?.trim() === "可以了")?.getBoundingClientRect() ?? null;
+        const badBtn = [...document.querySelectorAll("button")].find((el) => el.textContent?.trim() === "还不对")?.getBoundingClientRect() ?? null;
+        const doc = document.documentElement;
+        return {
+          sideWidth: side.width,
+          gap: side.left - main.right,
+          sideTopBeforeScroll: side.top,
+          okBtn,
+          badBtn,
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          scrollWidth: doc.scrollWidth,
+        };
+      });
+
+      await expectNear(metrics1280.sideWidth, 316, "1280x800 right col width");
+      await expectNear(metrics1280.gap, 56, "1280x800 column gap");
+      expect(metrics1280.okBtn, "可以了 button exists").not.toBeNull();
+      expect(metrics1280.badBtn, "还不对 button exists").not.toBeNull();
+      expect(metrics1280.okBtn.top, "可以了 top in viewport").toBeGreaterThanOrEqual(0);
+      expect(metrics1280.okBtn.bottom, "可以了 bottom in viewport").toBeLessThanOrEqual(metrics1280.innerHeight);
+      expect(metrics1280.badBtn.top, "还不对 top in viewport").toBeGreaterThanOrEqual(0);
+      expect(metrics1280.badBtn.bottom, "还不对 bottom in viewport").toBeLessThanOrEqual(metrics1280.innerHeight);
+      expect(metrics1280.scrollWidth, "1280x800 horizontal overflow").toBeLessThanOrEqual(metrics1280.innerWidth + 1);
+
+      await page.evaluate(() => {
+        const scroller = document.querySelector(".agent-layout-main");
+        if (scroller) scroller.scrollTop = 600;
+      });
+      await page.waitForTimeout(100);
+      const sideTopAfterScroll = await page.evaluate(
+        () => document.querySelector('aside[aria-label="状态与操作"]').getBoundingClientRect().top,
+      );
+      await expectNear(sideTopAfterScroll, 18, "sticky right col top after scroll 600");
+      await page.evaluate(() => {
+        const scroller = document.querySelector(".agent-layout-main");
+        if (scroller) scroller.scrollTop = 900;
+      });
+      await page.waitForTimeout(100);
+      const sideTopAfterMoreScroll = await page.evaluate(
+        () => document.querySelector('aside[aria-label="状态与操作"]').getBoundingClientRect().top,
+      );
+      await expectNear(sideTopAfterMoreScroll, 18, "sticky right col top after scroll 900");
+
+      await page.setViewportSize({ width: 1100, height: 800 });
+      await page.waitForTimeout(100);
+      const metrics1100 = await page.evaluate(() => {
+        const main = document.querySelector('[data-testid="ticket-detail-main"]').getBoundingClientRect();
+        const side = document.querySelector('aside[aria-label="状态与操作"]').getBoundingClientRect();
+        const doc = document.documentElement;
+        return {
+          sideBottom: side.bottom,
+          mainTop: main.top,
+          scrollWidth: doc.scrollWidth,
+          innerWidth: window.innerWidth,
+        };
+      });
+      expect(metrics1100.sideBottom, "1100px right col above main content").toBeLessThanOrEqual(metrics1100.mainTop + 1);
+      expect(metrics1100.scrollWidth, "1100px horizontal overflow").toBeLessThanOrEqual(metrics1100.innerWidth + 1);
+
+      collector.assertNone();
+    } finally {
+      if (ticketId) {
+        await prisma.agentTicketMessage.deleteMany({ where: { ticketId } });
+        await prisma.agentTicket.deleteMany({ where: { id: ticketId } });
+      }
+      await context.close();
+    }
+  });
+
   test("topbar.sales_user_menu_aligned_without_underline", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
     const page = await context.newPage();

@@ -247,6 +247,7 @@ async function assertLayoutAndShot(page, viewport, shotName, options = {}) {
       for (const el of root.querySelectorAll("button, select, input, a[role='button'], a.ui-button")) {
         if (seen.has(el)) continue;
         seen.add(el);
+        if (el.getAttribute("aria-hidden") === "true") continue;
         const tag = el.tagName.toLowerCase();
         if (tag === "input") {
           const type = (el.getAttribute("type") || "text").toLowerCase();
@@ -533,7 +534,8 @@ test.describe("agent-tickets e2e", () => {
 
         const ticketText = `虚构需求（${vp.name}）：调整演示列表的筛选栏间距`;
         await page.getByLabel("需求描述").fill(ticketText);
-        await page.getByLabel("模块").selectOption("sales");
+        await page.getByLabel("模块").click();
+        await page.getByRole("option", { name: "销售" }).click();
         await page.getByTestId("ticket-attachment-input").setInputFiles({
           name: `demo-${vp.name}.png`,
           mimeType: "image/png",
@@ -593,7 +595,8 @@ test.describe("agent-tickets e2e", () => {
         ]);
         await page.reload();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("需要补充", { timeout: 15_000 });
-        await expect(page.getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-primary-question")).toHaveText("请补充需要调整的字段名称", { timeout: 15_000 });
+        await expect(page.getByTestId("ticket-detail-main").getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-needs-info");
         await assertLayoutAndShot(page, vp, "detail-needs-info-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 
@@ -646,7 +649,7 @@ test.describe("agent-tickets e2e", () => {
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("待验收", { timeout: 15_000 });
         const timelineOrder = await page.evaluate(() => {
           const headings = Array.from(document.querySelectorAll("h2"));
-          const h = headings.find((el) => (el.textContent || "").trim() === "消息时间线");
+          const h = headings.find((el) => (el.textContent || "").trim() === "进展");
           const list = h?.parentElement?.querySelector("ul");
           if (!list) return { questionIdx: -1, answerIdx: -1, texts: [] };
           const texts = Array.from(list.querySelectorAll("li")).map((el) => el.textContent || "");
@@ -658,14 +661,14 @@ test.describe("agent-tickets e2e", () => {
         });
         expect.soft(timelineOrder.questionIdx, `timeline question should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
         expect.soft(timelineOrder.answerIdx, `timeline answer should exist: ${JSON.stringify(timelineOrder.texts)}`).toBeGreaterThanOrEqual(0);
-        expect.soft(timelineOrder.questionIdx, `timeline should show question before answer: ${JSON.stringify(timelineOrder.texts)}`).toBeLessThan(timelineOrder.answerIdx);
+        expect.soft(timelineOrder.answerIdx, `timeline should show answer before question (descending): ${JSON.stringify(timelineOrder.texts)}`).toBeLessThan(timelineOrder.questionIdx);
         await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance");
-        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
+        await assertLayoutAndShot(page, vp, "detail-awaiting-acceptance-timeline", { scrollTarget: { heading: "进展" }, fullPage: false });
 
         await page.getByRole("button", { name: "可以了" }).click();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("已完成", { timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-completed");
-        await assertLayoutAndShot(page, vp, "detail-completed-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
+        await assertLayoutAndShot(page, vp, "detail-completed-timeline", { scrollTarget: { heading: "进展" }, fullPage: false });
 
         await page.goto("/agent/tickets/new");
         const rejectText = `虚构退回需求（${vp.name}）：调整导出按钮位置`;
@@ -750,6 +753,10 @@ test.describe("agent-tickets e2e", () => {
 
         await page.goto(`/agent/tickets/${normalTicketId}`);
         await expect(page.getByRole("paragraph").filter({ hasText: normalText })).toBeVisible({ timeout: 15_000 });
+        const normalAppendSummary = page.locator("summary", { hasText: "补充说明" });
+        if (await normalAppendSummary.count()) {
+          await normalAppendSummary.click();
+        }
         await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.normal.append ? 1 : 0);
         await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.normal.accept ? 1 : 0);
         await expect(page.getByRole("button", { name: "还不对" })).toHaveCount(entry.normal.accept ? 1 : 0);
@@ -769,6 +776,10 @@ test.describe("agent-tickets e2e", () => {
             await assertLayoutAndShot(page, VIEWPORTS[0], "finance-redacted");
           } else {
             await expect(page.getByRole("paragraph").filter({ hasText: financeText })).toBeVisible({ timeout: 15_000 });
+          }
+          const financeAppendSummary = page.locator("summary", { hasText: "补充说明" });
+          if (await financeAppendSummary.count()) {
+            await financeAppendSummary.click();
           }
           await expect(page.getByRole("button", { name: "发送补充" })).toHaveCount(entry.finance.append ? 1 : 0);
           await expect(page.getByRole("button", { name: "可以了" })).toHaveCount(entry.finance.accept ? 1 : 0);

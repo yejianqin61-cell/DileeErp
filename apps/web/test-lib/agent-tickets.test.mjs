@@ -7,6 +7,8 @@ import {
   formatMessageAuthor,
   formatRequester,
   formatTicketNo,
+  formatTicketRelativeTime,
+  getActionRequiredMeta,
   getNextStepText,
   getRejectMessage,
   getTicketErrorMessage,
@@ -184,5 +186,68 @@ describe("agent-tickets 纯函数", () => {
       limit: 20,
     });
     assert.equal(qs, "scope=action_required&status=needs_info&module=sales&q=%E5%AE%A2%E6%88%B7&cursor=abc&limit=20");
+  });
+
+  it("相对时间：北京时间 00:10 看前一天 23:50 返回 20 分钟前", () => {
+    const original = process.env.TZ;
+    try {
+      process.env.TZ = "America/New_York";
+      assert.equal(
+        formatTicketRelativeTime("2026-12-30T15:50:00.000Z", { now: "2026-12-30T16:10:00.000Z" }),
+        "20 分钟前",
+      );
+      assert.equal(
+        formatTicketRelativeTime("2026-12-30T16:09:40.000Z", { now: "2026-12-30T16:10:00.000Z" }),
+        "1 分钟前",
+      );
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
+
+  it("相对时间：北京时间 09:00 看前一天 08:00 返回昨天，当天超 1 小时返回今天 HH:mm，更早返回日期", () => {
+    const original = process.env.TZ;
+    try {
+      process.env.TZ = "America/New_York";
+      assert.equal(
+        formatTicketRelativeTime("2026-12-30T00:00:00.000Z", { now: "2026-12-31T01:00:00.000Z" }),
+        "昨天",
+      );
+      assert.equal(
+        formatTicketRelativeTime("2026-12-30T23:20:00.000Z", { now: "2026-12-31T01:00:00.000Z" }),
+        "今天 07:20",
+      );
+      assert.equal(
+        formatTicketRelativeTime("2026-12-28T02:00:00.000Z", { now: "2026-12-31T01:00:00.000Z" }),
+        "12月28日",
+      );
+      assert.equal(
+        formatTicketRelativeTime("2025-12-28T02:00:00.000Z", { now: "2026-12-31T01:00:00.000Z" }),
+        "2025-12-28",
+      );
+      assert.equal(formatTicketRelativeTime(null), "");
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
+
+  it("待办说明与按钮文案按 display_status 映射", () => {
+    assert.deepEqual(getActionRequiredMeta("awaiting_acceptance"), {
+      hint: "改动已上线，请你看看对不对",
+      actionLabel: "去验收",
+      primary: true,
+    });
+    assert.deepEqual(getActionRequiredMeta("needs_info"), {
+      hint: "需要你补充说明",
+      actionLabel: "去回答",
+      primary: false,
+    });
+    assert.deepEqual(getActionRequiredMeta("failed"), {
+      hint: "需要你处理",
+      actionLabel: "查看",
+      primary: false,
+    });
   });
 });
