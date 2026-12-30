@@ -1781,22 +1781,42 @@ fi
     writeFileSync(
       runner,
       `import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const [script, source, target, tickets, readyFile, releaseFile, npmPidFile] = process.argv.slice(2);
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
+const [script, source, target, tickets, readyFile, releaseFile, npmPidFile, pm2Log, fakeNpm] = process.argv.slice(2);
 const args = ["--source", source, "--target", target, "--tickets", tickets, "--pm2-name", "dilee-ticket-bot"];
+const parent = dirname(target);
+const base = basename(target);
+const listStageDirs = () =>
+  readdirSync(parent)
+    .filter(
+      (name) =>
+        name.startsWith(base + ".new-") ||
+        name.startsWith(base + ".failed-") ||
+        name.startsWith(base + ".previous.bak-"),
+    )
+    .sort();
+const matchesCmdline = (pid, expected) => {
+  try {
+    const cmdline = readFileSync("/proc/" + pid + "/cmdline", "utf8");
+    return cmdline.split("\\0").includes(expected);
+  } catch {
+    return false;
+  }
+};
 const first = spawn("bash", [script, ...args], { stdio: "ignore" });
 const firstClosed = new Promise((resolve) => first.once("close", resolve));
 const cleanup = async () => {
   try { writeFileSync(releaseFile, "go", "utf8"); } catch {}
-  if (first.exitCode === null && first.signalCode === null) {
-    try { first.kill("SIGKILL"); } catch {}
+  if (first.exitCode === null && first.signalCode === null && first.pid > 1 && matchesCmdline(first.pid, script)) {
+    try { process.kill(first.pid, "SIGKILL"); } catch {}
   }
   await Promise.race([firstClosed, new Promise((r) => setTimeout(r, 2000))]);
   if (existsSync(npmPidFile)) {
     const raw = readFileSync(npmPidFile, "utf8").trim();
     if (/^\\d+$/.test(raw)) {
       const pid = Number(raw);
-      if (Number.isSafeInteger(pid) && pid > 1) {
+      if (Number.isSafeInteger(pid) && pid > 1 && matchesCmdline(pid, fakeNpm)) {
         try { process.kill(pid, "SIGKILL"); } catch {}
       }
     }
@@ -1811,19 +1831,36 @@ try {
     console.error("first process never reached ready");
     process.exitCode = 2;
   } else {
+    const stageDirsBefore = listStageDirs();
+    const pm2LogBefore = existsSync(pm2Log) ? readFileSync(pm2Log, "utf8") : "";
     const second = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 5000 });
-    if (second.status === 0) {
-      console.error("second process unexpectedly succeeded");
+    const stageDirsAfter = listStageDirs();
+    const pm2LogAfter = existsSync(pm2Log) ? readFileSync(pm2Log, "utf8") : "";
+    const pm2Delta = pm2LogAfter.slice(pm2LogBefore.length);
+    const createdStageDirs = stageDirsAfter.filter((name) => !stageDirsBefore.includes(name));
+    if (second.status !== 1) {
+      console.error("second process expected status 1:", JSON.stringify({ status: second.status, signal: second.signal, stderr: second.stderr }));
       process.exitCode = 3;
+    } else if (!second.stderr.includes("already running")) {
+      console.error("second process stderr missing already running:", JSON.stringify(second.stderr));
+      process.exitCode = 5;
+    } else if (createdStageDirs.length > 0) {
+      console.error("second process created stage dirs:", JSON.stringify(createdStageDirs));
+      process.exitCode = 6;
+    } else if (/^(stop|restart)\\s/m.test(pm2Delta) || /^(stop|restart)\\s/m.test(pm2LogAfter)) {
+      console.error("pm2 stop or restart called while locked:", JSON.stringify({ pm2Delta, pm2LogAfter }));
+      process.exitCode = 7;
     } else {
-      first.kill("SIGKILL");
+      if (first.pid > 1 && matchesCmdline(first.pid, script)) {
+        process.kill(first.pid, "SIGKILL");
+      }
       await firstClosed;
       const third = spawnSync("bash", [script, ...args], { encoding: "utf8", timeout: 10000, env: { ...process.env, TEST_RELEASE: "1" } });
       if (third.status !== 0) {
         console.error("third process failed after SIGKILL:", third.status, third.stderr);
         process.exitCode = 4;
       } else {
-        console.log(JSON.stringify({ secondStderr: second.stderr }));
+        console.log(JSON.stringify({ secondStatus: second.status, secondStderr: second.stderr, createdStageDirs, pm2Delta }));
       }
     }
   }
@@ -1836,10 +1873,15 @@ try {
 
     const res = spawnSync(
       process.execPath,
-      [runner, updateScript, f.source, f.target, f.tickets, readyFile, releaseFile, npmPidFile],
+      [runner, updateScript, f.source, f.target, f.tickets, readyFile, releaseFile, npmPidFile, f.pm2Log, fakeNpm],
       { encoding: "utf8", env: { ...process.env, ...f.env }, timeout: 25000 },
     );
     assert.equal(res.status, 0, res.stderr || res.stdout);
+    const out = JSON.parse(res.stdout.trim());
+    assert.equal(out.secondStatus, 1);
+    assert.match(out.secondStderr, /already running/);
+    assert.deepEqual(out.createdStageDirs, []);
+    assert.doesNotMatch(out.pm2Delta, /^(stop|restart)\s/m);
     assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v2\n");
   });
 });
