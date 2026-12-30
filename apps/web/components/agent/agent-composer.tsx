@@ -15,7 +15,7 @@ import { Loader2, SendHorizonal, Square } from "lucide-react";
  *   * 提交失败/忙碌时错误提示贴在输入框上方，草稿留在输入框里可直接重试。
  */
 export function AgentComposer({
-  value, onChange, onSubmit, onStop, busy, canStop, disabled, sendDisabled, phaseLabel, notice, onRetryNotice, onDismissNotice, inputRef,
+  value, onChange, onSubmit, onStop, busy, canStop, disabled, sendDisabled, placeholder, phaseLabel, notice, onRetryNotice, onDismissNotice, inputRef,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -28,6 +28,7 @@ export function AgentComposer({
   /** 会话还没就绪（初次加载）时禁止输入。 */
   disabled?: boolean;
   sendDisabled?: boolean;
+  placeholder?: string;
   phaseLabel: string;
   notice: string | null;
   onRetryNotice?: () => void;
@@ -71,7 +72,7 @@ export function AgentComposer({
           value={value}
           rows={1}
           aria-label={t("inputLabel")}
-          placeholder={t("inputPlaceholder")}
+          placeholder={placeholder ?? t("inputPlaceholder")}
           disabled={disabled}
           onChange={(event) => { onChange(event.target.value); resize(event.target); }}
           onKeyDown={handleKeyDown}

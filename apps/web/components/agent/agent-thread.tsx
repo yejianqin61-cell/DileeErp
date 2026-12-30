@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { MessageVersions } from "../../features/agent-chat/chat/branches";
 import type { AgentTurn } from "../../lib/agent-chat";
+import type { TicketDraftTicketInfo } from "../../lib/business-query-state";
 import { AgentAssistantMessage, AgentUserMessage } from "./agent-message";
 import { AgentWelcome } from "./agent-welcome";
 
@@ -18,7 +19,20 @@ import { AgentWelcome } from "./agent-welcome";
  * 滚动写在 rAF 里：同一次回答可能一帧内收到多个 answer_delta，
  * 合并成一次 scrollTop 赋值，避免滚动动画抖动。
  */
-export function AgentThread({ turns, onPickSuggestion, onRetryTurn, scrollSignal, versions, locked, onEditTurn, onSelectVersion }: {
+export function AgentThread({
+  turns,
+  onPickSuggestion,
+  onRetryTurn,
+  scrollSignal,
+  versions,
+  locked,
+  onEditTurn,
+  onSelectVersion,
+  ticketEnabled = false,
+  draftContextByRunId,
+  ticketUpdates,
+  onDraftSubmitted,
+}: {
   turns: AgentTurn[];
   versions: ReadonlyMap<string, MessageVersions>;
   locked: boolean;
@@ -28,6 +42,10 @@ export function AgentThread({ turns, onPickSuggestion, onRetryTurn, scrollSignal
   onRetryTurn: (question: string) => void;
   /** 每次用户发问自增：强制贴底（即使他刚才在看历史）。 */
   scrollSignal: number;
+  ticketEnabled?: boolean;
+  draftContextByRunId?: ReadonlyMap<string, string[]>;
+  ticketUpdates?: Readonly<Record<string, { ticket_no: string | null; display_status: string }>>;
+  onDraftSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
 }) {
   const t = useTranslate();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -61,15 +79,33 @@ export function AgentThread({ turns, onPickSuggestion, onRetryTurn, scrollSignal
     return () => clearTimeout(timer);
   }, [scrollSignal, stickToBottom]);
 
+  const latestDraftIndex = turns.reduce(
+    (latest, turn, idx) => (turn.ticketDraft ? idx : latest),
+    -1,
+  );
+
   return <div className="agent-thread-wrap">
     <div ref={scrollRef} className={`agent-scroll${empty ? " agent-scroll-empty" : ""}`} onScroll={handleScroll} data-testid="agent-scroll">
       {empty
         ? <AgentWelcome onPickSuggestion={onPickSuggestion} />
         : <div className="agent-thread" data-testid="agent-thread">
-          {turns.map((turn) => <div className="agent-turn" key={turn.runId}>
-            <AgentUserMessage text={turn.question} versions={versions.get(turn.runId)} disabled={locked} onEdit={(question) => onEditTurn(turn.runId, question)} onSelectVersion={onSelectVersion} />
-            <AgentAssistantMessage turn={turn} onRetry={onRetryTurn} />
-          </div>)}
+          {turns.map((turn, index) => {
+            const ticketId = turn.ticketDraft?.ticket?.id ?? null;
+            const liveTicket = ticketId && ticketUpdates ? ticketUpdates[ticketId] ?? null : null;
+            const draftSuperseded = Boolean(turn.ticketDraft) && index < latestDraftIndex && turn.ticketDraft?.status !== "submitted";
+            return <div className="agent-turn" key={turn.runId}>
+              <AgentUserMessage text={turn.question} versions={versions.get(turn.runId)} disabled={locked} onEdit={(question) => onEditTurn(turn.runId, question)} onSelectVersion={onSelectVersion} />
+              <AgentAssistantMessage
+                turn={turn}
+                onRetry={onRetryTurn}
+                ticketEnabled={ticketEnabled}
+                draftSuperseded={draftSuperseded}
+                draftContextRunIds={draftContextByRunId?.get(turn.runId) ?? []}
+                draftLiveTicket={liveTicket}
+                onDraftSubmitted={onDraftSubmitted}
+              />
+            </div>;
+          })}
         </div>}
     </div>
     {!empty && !following && <button type="button" className="agent-scroll-bottom" onClick={() => { setFollowing(true); stickToBottom(); }} title={t("scrollToBottom")} aria-label={t("scrollToBottom")} data-testid="agent-scroll-bottom">

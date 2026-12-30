@@ -10,7 +10,66 @@
  *   SSE  /business-query/runs/:id/events     → 由 lib/business-query-state.ts 的 reducer 收敛
  * 这里不新增任何后端字段，也不推断后端没说的事实。
  */
-import type { BusinessQueryPhase, BusinessQueryState, QuerySourceView, ToolStepView } from "./business-query-state";
+import type { BusinessQueryPhase, BusinessQueryState, QuerySourceView, TicketDraftSimilarItem, TicketDraftStatus, TicketDraftTicketInfo, TicketDraftView, ToolStepView } from "./business-query-state";
+
+const DRAFT_STATUSES: ReadonlySet<string> = new Set(["open", "submitted", "superseded", "unknown"]);
+
+function normalizeDraft(raw: unknown): TicketDraftView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const title = typeof record.title === "string" ? record.title.trim() : "";
+  const goal = typeof record.goal === "string" ? record.goal.trim() : "";
+  const acceptance = Array.isArray(record.acceptance)
+    ? record.acceptance.filter((item): item is string => typeof item === "string")
+    : [];
+  if (!title || !goal || acceptance.length === 0) return null;
+  const openQuestions = Array.isArray(record.open_questions)
+    ? record.open_questions.filter((item): item is string => typeof item === "string")
+    : [];
+  const similar = Array.isArray(record.similar)
+    ? record.similar.flatMap((entry): TicketDraftSimilarItem[] => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        if (typeof item.id !== "string" || !item.id) return [];
+        return [{
+          id: item.id,
+          ticket_no: typeof item.ticket_no === "string" ? item.ticket_no : null,
+          title: typeof item.title === "string" ? item.title : "",
+          display_status: typeof item.display_status === "string" ? item.display_status : "unknown",
+        }];
+      })
+    : [];
+  const rawTicket = record.ticket;
+  const ticket: TicketDraftTicketInfo | null =
+    rawTicket && typeof rawTicket === "object" && typeof (rawTicket as Record<string, unknown>).id === "string"
+      ? {
+          id: String((rawTicket as Record<string, unknown>).id),
+          ticket_no: typeof (rawTicket as Record<string, unknown>).ticket_no === "string"
+            ? String((rawTicket as Record<string, unknown>).ticket_no)
+            : null,
+          display_status: typeof (rawTicket as Record<string, unknown>).display_status === "string"
+            ? String((rawTicket as Record<string, unknown>).display_status)
+            : "unknown",
+        }
+      : null;
+  const status: TicketDraftStatus =
+    typeof record.status === "string" && DRAFT_STATUSES.has(record.status)
+      ? (record.status as TicketDraftStatus)
+      : "open";
+  return {
+    title,
+    goal,
+    acceptance,
+    module: typeof record.module === "string" && record.module.length > 0 ? record.module : null,
+    page_path: typeof record.page_path === "string" && record.page_path.length > 0 ? record.page_path : null,
+    finance_related: Boolean(record.finance_related),
+    open_questions: openQuestions,
+    original_text: typeof record.original_text === "string" ? record.original_text : "",
+    similar,
+    status,
+    ticket,
+  };
+}
 
 /** 一轮问答在界面上的终态/进行态。`streaming` 覆盖 submitting / connecting / disconnected。 */
 export type AgentTurnStatus = "streaming" | "done" | "error" | "cancelled";
@@ -23,6 +82,7 @@ export type AgentTurn = {
   answer: string;
   sources: QuerySourceView[];
   toolSteps: ToolStepView[];
+  ticketDraft?: TicketDraftView | null;
   status: AgentTurnStatus;
   error: AgentTurnError | null;
 };
@@ -34,6 +94,7 @@ export type AgentSnapshotRun = {
   question: string;
   answer: string;
   sources: QuerySourceView[];
+  ticket_draft?: Record<string, unknown> | null;
   latest_seq: number;
   error_code: string | null;
   access_level: string;
@@ -97,6 +158,7 @@ export function turnFromSnapshotRun(run: AgentSnapshotRun): AgentTurn {
     sources: run.sources ?? [],
     // 快照不持久化 tool_status（后端只存 answer/sources），历史轮没有执行步骤可展示。
     toolSteps: [],
+    ticketDraft: normalizeDraft(run.ticket_draft),
     status,
     error: status === "error" ? { code: run.error_code ?? "RUN_FAILED", message: "本次查询未完成" } : null,
   };
@@ -116,6 +178,7 @@ export function turnFromActiveState(state: BusinessQueryState): AgentTurn | null
     answer: state.answer,
     sources: state.sources,
     toolSteps: state.toolSteps,
+    ticketDraft: state.ticketDraft,
     status: turnStatusFromPhase(state.phase),
     error: state.error,
   };

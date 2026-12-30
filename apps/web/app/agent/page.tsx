@@ -13,10 +13,12 @@ import { AgentSettingsContext, useAgentSettingsState } from "../../features/agen
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import { cacheAccessLevel, clearCachedSession, readCachedSession, writeCachedSession } from "../../lib/agent-cache";
 import { openAgentCacheStore } from "../../lib/agent-cache-idb";
+import { followTicketsStream } from "../../lib/agent-tickets-stream";
 import { ApiClientError, apiDelete, apiGet, apiPatch, apiPost } from "../../lib/api-client";
-import { initialBusinessQueryState, isBusyPhase, reduce, type QuerySourceView } from "../../lib/business-query-state";
+import { initialBusinessQueryState, isBusyPhase, normalizeTicketDraft, reduce, type QuerySourceView, type TicketDraftTicketInfo } from "../../lib/business-query-state";
 import { followRunStream } from "../../lib/business-query-stream";
 import { useSessionProfile } from "../../lib/session-context";
+import { useTicketSummary } from "../../lib/ticket-summary-context";
 import {
   createClientMessageId,
   isTerminalRunState,
@@ -64,6 +66,15 @@ export default function AgentPage() {
   const [syncing, setSyncing] = useState(false);
   const epoch = useRef(0);
   const profile = useSessionProfile();
+  const ticketSummary = useTicketSummary();
+  const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
+  const [ticketIntent, setTicketIntent] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("intent") === "ticket",
+  );
+  const ticketIntentRef = useRef(ticketIntent);
+  ticketIntentRef.current = ticketIntent;
+  const [submittedTickets, setSubmittedTickets] = useState<Record<string, TicketDraftTicketInfo>>({});
+  const [ticketUpdates, setTicketUpdates] = useState<Record<string, { ticket_no: string | null; display_status: string }>>({});
   const userId = profile?.id ?? null;
   const level = cacheAccessLevel(profile?.role_keys ?? []);
   const cache = useMemo(() => {
@@ -145,6 +156,7 @@ export default function AgentPage() {
         question: lastRun.question,
         answer: lastRun.answer,
         sources: lastRun.sources as QuerySourceView[],
+        ticketDraft: normalizeTicketDraft(lastRun.ticket_draft),
         latestSeq: lastRun.latest_seq,
         errorCode: lastRun.error_code,
       },
@@ -171,6 +183,18 @@ export default function AgentPage() {
       answered = true;
       return true;
     };
+    if (ticketIntentRef.current) {
+      accept();
+      setSyncing(false);
+      setSessionId(null);
+      setHistory([]);
+      draftFor(null);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+        streamAbort.current?.abort();
+      };
+    }
     if (cache) {
       setSyncing(true);
       void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
@@ -319,6 +343,7 @@ export default function AgentPage() {
     if (isBusyPhase(state.phase)) return;
     epoch.current += 1;
     setSyncing(false);
+    setTicketIntent(false);
     streamAbort.current?.abort();
     setNotice(null);
     setHistory([]);
@@ -402,16 +427,50 @@ export default function AgentPage() {
 
   const themed = { "data-agent-theme": appearance.theme };
 
+  const allTurns = useMemo(() => mergeTurns(history, turnFromActiveState(state)), [history, state]);
+  const ids = useMemo(() => allTurns.map((turn) => turn.runId), [allTurns]);
+  const tracked = useMemo(() => (ids.includes("pending") ? addBranch(branches, "pending", pendingParent) : branches), [branches, ids, pendingParent]);
+  const shownBranches = busy && state.runId ? revealing(ids, tracked, state.runId) : tracked;
+  const byId = useMemo(() => new Map(allTurns.map((turn) => [turn.runId, turn])), [allTurns]);
+  const turns = useMemo(() => visiblePath(ids, shownBranches).flatMap((id) => byId.get(id) ?? []), [byId, ids, shownBranches]);
+  const versions = useMemo(() => new Map(turns.map((turn) => [turn.runId, versionsOf(ids, shownBranches, turn.runId)])), [ids, shownBranches, turns]);
+  const draftContextByRunId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const turn of turns) {
+      if (!turn.ticketDraft) continue;
+      map.set(turn.runId, ancestryOf(ids, shownBranches, parentOf(ids, shownBranches, turn.runId)).filter((id) => id !== "pending"));
+    }
+    return map;
+  }, [ids, shownBranches, turns]);
+  const hasSubmittedDraft = ticketEnabled && turns.some(
+    (turn) => (turn.ticketDraft?.status === "submitted" && turn.ticketDraft.ticket?.id) || submittedTickets[turn.runId],
+  );
+  useEffect(() => {
+    if (!hasSubmittedDraft) return;
+    const controller = new AbortController();
+    void followTicketsStream({
+      signal: controller.signal,
+      onEvent: (event) => {
+        setTicketUpdates((prev) => ({
+          ...prev,
+          [event.ticket_id]: {
+            ticket_no: event.ticket_no,
+            display_status: event.display_status,
+          },
+        }));
+      },
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [hasSubmittedDraft]);
+  const handleDraftSubmitted = useCallback((runId: string, ticket: TicketDraftTicketInfo) => {
+    setSubmittedTickets((prev) => ({ ...prev, [runId]: ticket }));
+  }, []);
+
   if (loading) return <div className={`agent-loading ${themeStyles.root}`} {...themed}><LoadingState label={t("preparing")} /></div>;
   if (loadError) return <div className={`agent-loading ${themeStyles.root}`} {...themed}><ErrorState message={loadError} onRetry={() => window.location.reload()} /></div>;
 
-  const allTurns = mergeTurns(history, turnFromActiveState(state));
-  const ids = allTurns.map((turn) => turn.runId);
-  const tracked = ids.includes("pending") ? addBranch(branches, "pending", pendingParent) : branches;
-  const shownBranches = busy && state.runId ? revealing(ids, tracked, state.runId) : tracked;
-  const byId = new Map(allTurns.map((turn) => [turn.runId, turn]));
-  const turns = visiblePath(ids, shownBranches).flatMap((id) => byId.get(id) ?? []);
-  const versions = new Map(turns.map((turn) => [turn.runId, versionsOf(ids, shownBranches, turn.runId)]));
   const editTurn = (runId: string, question: string) => { void submit(undefined, { question, parent: parentOf(ids, branches, runId) }); };
   const chooseVersion = (runId: string) => { if (sessionId) keepBranches(sessionId, selectVersion(ids, branches, runId)); };
   const retryNotice = notice?.action === "submit" ? () => { void submit(undefined, notice.resend); } : notice?.action === "reload" ? () => window.location.reload() : undefined;
@@ -423,7 +482,20 @@ export default function AgentPage() {
         onNewConversation={startNewConversation}
         onOpenHistory={() => { setHistoryOpen(true); void loadHistory(); }}
       />
-      <AgentThread turns={turns} versions={versions} locked={busy || syncing} onEditTurn={editTurn} onSelectVersion={chooseVersion} onPickSuggestion={pickSuggestion} onRetryTurn={retryTurn} scrollSignal={scrollSignal} />
+      <AgentThread
+        turns={turns}
+        versions={versions}
+        locked={busy || syncing}
+        onEditTurn={editTurn}
+        onSelectVersion={chooseVersion}
+        onPickSuggestion={pickSuggestion}
+        onRetryTurn={retryTurn}
+        scrollSignal={scrollSignal}
+        ticketEnabled={ticketEnabled}
+        draftContextByRunId={draftContextByRunId}
+        ticketUpdates={ticketUpdates}
+        onDraftSubmitted={handleDraftSubmitted}
+      />
       <AgentComposer
         value={input}
         onChange={edit}
@@ -432,6 +504,7 @@ export default function AgentPage() {
         busy={busy}
         canStop={Boolean(state.runId)}
         sendDisabled={syncing}
+        placeholder={ticketIntent ? t("ticketPlaceholder") : undefined}
         phaseLabel={state.phase === "idle" ? "" : t(PHASE_KEYS[state.phase])}
         notice={notice?.message ?? null}
         onRetryNotice={retryNotice}

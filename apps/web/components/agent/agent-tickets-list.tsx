@@ -385,12 +385,17 @@ export function AgentTicketsList() {
           )}
         </div>
         {summary?.enabled && summary?.can_create && (
-          <Button asChild size="sm" className={styles.createLink} data-testid="ticket-create-link">
-            <Link href="/agent/tickets/new">
-              <Plus size={14} aria-hidden="true" />
-              <span>提需求</span>
+          <div className={styles.headerMain}>
+            <Button asChild size="sm" className={styles.createLink} data-testid="ticket-create-link">
+              <Link href="/agent?intent=ticket">
+                <Plus size={14} aria-hidden="true" />
+                <span>和 AI 说需求</span>
+              </Link>
+            </Button>
+            <Link href="/agent/tickets/new" className={styles.backLink} data-testid="ticket-manual-link">
+              手动填写
             </Link>
-          </Button>
+          </div>
         )}
       </header>
 

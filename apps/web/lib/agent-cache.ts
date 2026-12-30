@@ -64,7 +64,8 @@ function isStoredRun(value: unknown): value is AgentSnapshotRun {
     && ["run_id", "state", "question", "answer", "access_level"].every((field) => typeof value[field] === "string")
     && typeof value.latest_seq === "number"
     && Array.isArray(value.sources)
-    && value.sources.every(isRecord);
+    && value.sources.every(isRecord)
+    && (value.ticket_draft === undefined || value.ticket_draft === null || isRecord(value.ticket_draft));
 }
 
 function isStoredSession(value: unknown): value is CachedSession & { v: number } {

@@ -13,6 +13,94 @@ export type BusinessQueryPhase = "idle" | "submitting" | "connecting" | "streami
 export type QuerySourceView = { business_type: string; business_no: string; queried_at?: string };
 export type ToolStepView = { tool: string; operation: string; status: string; code?: string };
 
+export type TicketDraftSimilarItem = {
+  id: string;
+  ticket_no: string | null;
+  title: string;
+  display_status: string;
+};
+
+export type TicketDraftTicketInfo = {
+  id: string;
+  ticket_no: string | null;
+  display_status: string;
+};
+
+export type TicketDraftStatus = "open" | "submitted" | "superseded" | "unknown";
+
+export type TicketDraftView = {
+  title: string;
+  goal: string;
+  acceptance: string[];
+  module: string | null;
+  page_path: string | null;
+  finance_related: boolean;
+  open_questions: string[];
+  original_text: string;
+  similar: TicketDraftSimilarItem[];
+  status: TicketDraftStatus;
+  ticket: TicketDraftTicketInfo | null;
+};
+
+const DRAFT_STATUSES: ReadonlySet<string> = new Set(["open", "submitted", "superseded", "unknown"]);
+
+export function normalizeTicketDraft(raw: unknown): TicketDraftView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const title = typeof record.title === "string" ? record.title.trim() : "";
+  const goal = typeof record.goal === "string" ? record.goal.trim() : "";
+  const acceptance = Array.isArray(record.acceptance)
+    ? record.acceptance.filter((item): item is string => typeof item === "string")
+    : [];
+  if (!title || !goal || acceptance.length === 0) return null;
+  const openQuestions = Array.isArray(record.open_questions)
+    ? record.open_questions.filter((item): item is string => typeof item === "string")
+    : [];
+  const similar = Array.isArray(record.similar)
+    ? record.similar.flatMap((entry): TicketDraftSimilarItem[] => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        if (typeof item.id !== "string" || !item.id) return [];
+        return [{
+          id: item.id,
+          ticket_no: typeof item.ticket_no === "string" ? item.ticket_no : null,
+          title: typeof item.title === "string" ? item.title : "",
+          display_status: typeof item.display_status === "string" ? item.display_status : "unknown",
+        }];
+      })
+    : [];
+  const rawTicket = record.ticket;
+  const ticket: TicketDraftTicketInfo | null =
+    rawTicket && typeof rawTicket === "object" && typeof (rawTicket as Record<string, unknown>).id === "string"
+      ? {
+          id: String((rawTicket as Record<string, unknown>).id),
+          ticket_no: typeof (rawTicket as Record<string, unknown>).ticket_no === "string"
+            ? String((rawTicket as Record<string, unknown>).ticket_no)
+            : null,
+          display_status: typeof (rawTicket as Record<string, unknown>).display_status === "string"
+            ? String((rawTicket as Record<string, unknown>).display_status)
+            : "unknown",
+        }
+      : null;
+  const status: TicketDraftStatus =
+    typeof record.status === "string" && DRAFT_STATUSES.has(record.status)
+      ? (record.status as TicketDraftStatus)
+      : "open";
+  return {
+    title,
+    goal,
+    acceptance,
+    module: typeof record.module === "string" && record.module.length > 0 ? record.module : null,
+    page_path: typeof record.page_path === "string" && record.page_path.length > 0 ? record.page_path : null,
+    finance_related: Boolean(record.finance_related),
+    open_questions: openQuestions,
+    original_text: typeof record.original_text === "string" ? record.original_text : "",
+    similar,
+    status,
+    ticket,
+  };
+}
+
 export type BusinessQueryState = {
   phase: BusinessQueryPhase;
   sessionId: string | null;
@@ -21,6 +109,7 @@ export type BusinessQueryState = {
   answer: string;
   sources: QuerySourceView[];
   toolSteps: ToolStepView[];
+  ticketDraft: TicketDraftView | null;
   error: { code: string; message: string } | null;
   /** 最后**已应用**的事件序号：去重基准，也是断线续接（Last-Event-ID）的起点。 */
   lastSeq: number;
@@ -34,6 +123,7 @@ export const initialBusinessQueryState: BusinessQueryState = {
   answer: "",
   sources: [],
   toolSteps: [],
+  ticketDraft: null,
   error: null,
   lastSeq: 0,
 };
@@ -46,7 +136,7 @@ export type BusinessQueryAction =
   | { type: "CONNECTED" }
   | { type: "EVENT"; event: BusinessQueryEvent }
   | { type: "DISCONNECTED" }
-  | { type: "SNAPSHOT_RESTORED"; snapshot: { runId: string; state: string; question: string; answer: string; sources: QuerySourceView[]; latestSeq: number; errorCode?: string | null } }
+  | { type: "SNAPSHOT_RESTORED"; snapshot: { runId: string; state: string; question: string; answer: string; sources: QuerySourceView[]; ticketDraft?: TicketDraftView | null; latestSeq: number; errorCode?: string | null } }
   | { type: "RESET" };
 
 const ACTIVE_PHASES: ReadonlySet<BusinessQueryPhase> = new Set(["idle", "submitting", "connecting", "streaming", "disconnected"]);
@@ -83,7 +173,7 @@ function reduceEvent(state: BusinessQueryState, event: BusinessQueryEvent): Busi
   // ACCESS_REVOKED 是服务端专用的 seq=0 控制帧，必须绕过重放去重与终态锁；
   // 已在授权时渲染的字节无法收回，但本地缓存不能再被新档位续接或复用。
   if (event.type === "error" && event.data.code === "ACCESS_REVOKED") {
-    return { ...state, phase: "error", answer: "", sources: [], toolSteps: [], error: { code: "ACCESS_REVOKED", message: String(event.data.message ?? "当前档位已无法读取该回答") } };
+    return { ...state, phase: "error", answer: "", sources: [], toolSteps: [], ticketDraft: null, error: { code: "ACCESS_REVOKED", message: String(event.data.message ?? "当前档位已无法读取该回答") } };
   }
   // 终态锁死 + seq 去重：迟到的重复事件整个忽略（不产生新对象，渲染也不抖动）。
   if (TERMINAL_PHASES.has(state.phase)) return state;
@@ -119,6 +209,10 @@ function reduceEvent(state: BusinessQueryState, event: BusinessQueryEvent): Busi
       }
       return { ...next, sources };
     }
+    case "ticket_draft": {
+      const ticketDraft = normalizeTicketDraft(event.data);
+      return ticketDraft ? { ...next, ticketDraft } : next;
+    }
     case "completed": {
       const answer = typeof event.data.answer === "string" ? event.data.answer : next.answer;
       const sources = Array.isArray(event.data.sources) ? event.data.sources as QuerySourceView[] : next.sources;
@@ -133,7 +227,7 @@ function reduceEvent(state: BusinessQueryState, event: BusinessQueryEvent): Busi
   }
 }
 
-function reduceSnapshot(state: BusinessQueryState, snapshot: { runId: string; state: string; question: string; answer: string; sources: QuerySourceView[]; latestSeq: number; errorCode?: string | null }): BusinessQueryState {
+function reduceSnapshot(state: BusinessQueryState, snapshot: { runId: string; state: string; question: string; answer: string; sources: QuerySourceView[]; ticketDraft?: TicketDraftView | null; latestSeq: number; errorCode?: string | null }): BusinessQueryState {
   // 活动中的运行才可能被快照"接管"（刷新恢复）；本地已经在终态时不动，避免把 done 冲回 streaming。
   if (TERMINAL_PHASES.has(state.phase)) return state;
   const phase: BusinessQueryPhase = snapshot.state === "completed" ? "done"
@@ -147,6 +241,7 @@ function reduceSnapshot(state: BusinessQueryState, snapshot: { runId: string; st
     question: snapshot.question,
     answer: snapshot.answer,
     sources: snapshot.sources,
+    ticketDraft: snapshot.ticketDraft ?? null,
     error: phase === "error" ? { code: snapshot.errorCode ?? "RUN_FAILED", message: "本次查询未完成" } : null,
     // lastSeq 取较大者：快照里已有的内容不会再被重放的增量拼一次。
     lastSeq: Math.max(state.lastSeq, snapshot.latestSeq),

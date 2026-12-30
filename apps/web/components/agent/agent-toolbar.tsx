@@ -35,7 +35,7 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy:
     </div>
     <div className="agent-toolbar-actions">
       {canCreateTicket && (
-        <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link"><Link href="/agent/tickets/new"><Plus size={14} />{createTicketLabel}</Link></Button>
+        <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link"><Link href="/agent?intent=ticket"><Plus size={14} />{createTicketLabel}</Link></Button>
       )}
       <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets"><ClipboardList size={14} />{ticketsLabel}</Link></Button>
       <Button variant="ghost" size="sm" onClick={onOpenHistory} disabled={busy} title={blockedHint ?? t("historyHint")} data-testid="agent-history-open"><History size={14} />{t("history")}</Button>
