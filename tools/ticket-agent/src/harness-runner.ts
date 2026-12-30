@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { getPriority, setPriority } from 'node:os'
 
+import { buildChildEnv } from './child-env.ts'
 import { RUN_TAG_ENV, sweepRun } from './run-janitor.ts'
 import {
   describeVerdict,
@@ -418,9 +419,7 @@ export async function runHarness(options: HarnessRunOptions): Promise<HarnessRes
     const child = spawn(options.nodePath, [options.dshBin, ...buildArgs(options)], {
       cwd: options.cwd,
       env: {
-        VITEST_MAX_WORKERS: '1',
-        ...process.env,
-        ...options.env,
+        ...buildChildEnv(process.env, options.env),
         [RUN_TAG_ENV]: runId,
       },
       stdio: ['pipe', 'pipe', 'pipe'],

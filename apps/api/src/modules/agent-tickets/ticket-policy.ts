@@ -51,6 +51,9 @@ export type TicketPermissions = {
   acceptanceKind: TicketAcceptanceKind | null;
 };
 
+export const UNSETTLED_COMMAND_STATES = ["pending", "leased"] as const;
+export const FEEDBACK_COMMAND_TYPES = ["append", "retry"] as const;
+
 const FULL_FINANCE_ROLES = new Set(["laoban", "caiwu"]);
 const OPERATOR_ROLES = new Set(["laoban", "administrator"]);
 

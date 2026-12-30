@@ -1,15 +1,19 @@
 import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { PrismaService } from "../../platform/database/prisma.service";
-import { TicketEventsService } from "./ticket-events.service";
+import { resolveDisplayStatus } from "./display-status";
 import { TICKET_CLOCK } from "./ticket-clock";
+import { TicketEventsService } from "./ticket-events.service";
+import { FEEDBACK_COMMAND_TYPES, UNSETTLED_COMMAND_STATES } from "./ticket-policy";
 import { TicketProjectionService } from "./ticket-projection.service";
 
+const AUTO_COMPLETE_INITIAL_DELAY_MS = 60 * 1000;
 const AUTO_COMPLETE_INTERVAL_MS = 60 * 60 * 1000;
 const AUTO_COMPLETE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy {
   private readonly clock: () => Date;
+  private initialTimer: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -22,6 +26,12 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
   }
 
   onModuleInit(): void {
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null;
+      void this.runOnce().catch(() => {});
+    }, AUTO_COMPLETE_INITIAL_DELAY_MS);
+    this.initialTimer.unref?.();
+
     this.timer = setInterval(() => {
       void this.runOnce().catch(() => {});
     }, AUTO_COMPLETE_INTERVAL_MS);
@@ -29,6 +39,10 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
   }
 
   onModuleDestroy(): void {
+    if (this.initialTimer) {
+      clearTimeout(this.initialTimer);
+      this.initialTimer = null;
+    }
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -45,6 +59,7 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
           execState: "done",
           acceptedAt: null,
           cancelledAt: null,
+          revertedByTicketNo: null,
           liveAt: { not: null, lt: cutoff },
         },
         orderBy: { id: "asc" },
@@ -55,26 +70,66 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
       const ids = candidates.map((row) => row.id);
       await this.projection.lockTickets(tx, ids);
 
-      const eligible = await tx.agentTicket.findMany({
+      const lockedRows = await tx.agentTicket.findMany({
         where: {
           id: { in: ids },
           execState: "done",
           acceptedAt: null,
           cancelledAt: null,
+          revertedByTicketNo: null,
           liveAt: { not: null, lt: cutoff },
         },
-        select: { id: true },
+        select: {
+          id: true,
+          execState: true,
+          execSnapshot: true,
+          cancelledAt: true,
+          acceptedAt: true,
+          revertedByTicketNo: true,
+        },
       });
-      if (eligible.length === 0) return 0;
+      const awaitingIds = lockedRows
+        .filter((row) => {
+          if (row.revertedByTicketNo !== null) return false;
+          return (
+            resolveDisplayStatus({
+              execState: row.execState,
+              execSnapshot: row.execSnapshot,
+              cancelledAt: row.cancelledAt,
+              acceptedAt: row.acceptedAt,
+              revertedByTicketNo: row.revertedByTicketNo,
+            }).display_status === "awaiting_acceptance"
+          );
+        })
+        .map((row) => row.id);
+      if (awaitingIds.length === 0) return 0;
 
-      const eligibleIds = eligible.map((row) => row.id);
+      const pendingFeedbackRows = await tx.agentTicketCommand.findMany({
+        where: {
+          ticketId: { in: awaitingIds },
+          type: { in: [...FEEDBACK_COMMAND_TYPES] },
+          state: { in: [...UNSETTLED_COMMAND_STATES] },
+        },
+        select: { ticketId: true },
+      });
+      const blockedIds = new Set(pendingFeedbackRows.map((row) => row.ticketId));
+      const eligibleIds = awaitingIds.filter((id) => !blockedIds.has(id));
+      if (eligibleIds.length === 0) return 0;
+
       const result = await tx.agentTicket.updateMany({
         where: {
           id: { in: eligibleIds },
           execState: "done",
           acceptedAt: null,
           cancelledAt: null,
+          revertedByTicketNo: null,
           liveAt: { not: null, lt: cutoff },
+          commands: {
+            none: {
+              type: { in: [...FEEDBACK_COMMAND_TYPES] },
+              state: { in: [...UNSETTLED_COMMAND_STATES] },
+            },
+          },
         },
         data: {
           acceptedAt: now,
@@ -85,14 +140,26 @@ export class TicketAutoCompleteService implements OnModuleInit, OnModuleDestroy 
       });
 
       if (result.count > 0) {
-        await tx.agentNotification.updateMany({
+        const updatedRows = await tx.agentTicket.findMany({
           where: {
-            ticketId: { in: eligibleIds },
-            kind: "awaiting_acceptance",
-            readAt: null,
+            id: { in: eligibleIds },
+            acceptedAt: now,
+            acceptedBy: null,
+            acceptanceKind: "timeout",
           },
-          data: { readAt: now },
+          select: { id: true },
         });
+        const updatedIds = updatedRows.map((row) => row.id);
+        if (updatedIds.length > 0) {
+          await tx.agentNotification.updateMany({
+            where: {
+              ticketId: { in: updatedIds },
+              kind: "awaiting_acceptance",
+              readAt: null,
+            },
+            data: { readAt: now },
+          });
+        }
       }
 
       return result.count;
