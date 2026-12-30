@@ -646,7 +646,7 @@ export class TicketsService {
       open_questions: dto.open_questions,
     });
     const draftFinanceRelated = payload?.finance_related === true;
-    const financeRelated = dto.finance_related !== undefined ? dto.finance_related : draftFinanceRelated;
+    const financeRelated = dto.finance_related != null ? dto.finance_related : draftFinanceRelated;
     const financeDowngraded = draftFinanceRelated && dto.finance_related === false;
     const visibility = resolveTicketVisibility({
       financeRelated,
@@ -1783,7 +1783,8 @@ export class TicketsService {
     if (hasTitle && !nextTitle) {
       throw new BadRequestException({ code: "VALIDATION_ERROR", message: "标题不能为空" });
     }
-    if (hasBrief && dto.brief!.trim().length === 0) {
+    const nextBrief = hasBrief ? dto.brief!.replaceAll("\r\n", "\n") : undefined;
+    if (hasBrief && nextBrief!.trim().length === 0) {
       throw new BadRequestException({ code: "VALIDATION_ERROR", message: "整理稿不能为空" });
     }
     const expected = dto.expected;
@@ -1835,17 +1836,24 @@ export class TicketsService {
         throw new ConflictException({ code: "INVALID_STATE", message: "当前状态不能编辑工单" });
       }
 
+      const expectedTitle = hasTitle ? expected.title!.trim() : undefined;
+      const latestTitle = latest.title.trim();
+      const expectedBrief = hasBrief
+        ? (expected.brief === null ? null : expected.brief!.replaceAll("\r\n", "\n"))
+        : undefined;
+      const latestBrief = latest.brief === null ? null : latest.brief.replaceAll("\r\n", "\n");
+
       if (
-        (hasTitle && latest.title !== expected.title) ||
+        (hasTitle && latestTitle !== expectedTitle) ||
         (hasModule && (latest.module ?? null) !== (expected.module ?? null)) ||
-        (hasBrief && (latest.brief ?? null) !== (expected.brief ?? null))
+        (hasBrief && latestBrief !== expectedBrief)
       ) {
         throw new ConflictException({ code: "TICKET_CHANGED", message: "工单已被他人修改，请刷新后重试" });
       }
 
-      const titleChanged = hasTitle && nextTitle !== latest.title;
-      const moduleChanged = hasModule && dto.module !== latest.module;
-      const briefChanged = hasBrief && dto.brief !== latest.brief;
+      const titleChanged = hasTitle && nextTitle !== latestTitle;
+      const moduleChanged = hasModule && (dto.module ?? null) !== (latest.module ?? null);
+      const briefChanged = hasBrief && nextBrief !== latestBrief;
       if (!titleChanged && !moduleChanged && !briefChanged) {
         return { changed: false, commandUpdated: false };
       }
@@ -1884,7 +1892,7 @@ export class TicketsService {
             touched = true;
           }
           if (briefChanged) {
-            nextPayload.brief = dto.brief;
+            nextPayload.brief = nextBrief;
             touched = true;
           }
           if (touched) {
@@ -1909,7 +1917,7 @@ export class TicketsService {
       };
       if (titleChanged) data.title = nextTitle;
       if (moduleChanged) data.module = dto.module;
-      if (briefChanged) data.brief = dto.brief;
+      if (briefChanged) data.brief = nextBrief;
       if (visibilityChanged) data.visibility = nextVisibility;
 
       await tx.agentTicket.update({

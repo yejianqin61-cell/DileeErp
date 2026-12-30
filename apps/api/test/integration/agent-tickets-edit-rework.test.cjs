@@ -616,3 +616,251 @@ test("返工4：409 响应不得带出对方改后的内容", async () => {
   assert.equal(serialized.includes(otherBrief), false);
   assert.equal(serialized.includes("finance"), false);
 });
+
+test("返工5：PATCH 的 title/brief 传 null 返回 400 VALIDATION_ERROR，module 传 null 表示未指定", async () => {
+  const created = await createTicketViaApi(users.sales1.cookie, {
+    title: "初始标题",
+    module: "sales",
+  });
+  const detail = await getTicketViaApi(users.sales1.cookie, created.id);
+
+  const nullTitle = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    { title: null, expected: { title: detail.title } },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(nullTitle.status, 400, JSON.stringify(nullTitle.json));
+  assert.equal(nullTitle.json.error.code, "VALIDATION_ERROR");
+
+  const nullBrief = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    { brief: null, expected: { brief: detail.brief } },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(nullBrief.status, 400, JSON.stringify(nullBrief.json));
+  assert.equal(nullBrief.json.error.code, "VALIDATION_ERROR");
+
+  const clearModule = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    { module: null, expected: { module: "sales" } },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(clearModule.status, 200, JSON.stringify(clearModule.json));
+  assert.equal(clearModule.json.data.module, null);
+
+  const noopNullModule = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    { module: null, expected: { module: null } },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(noopNullModule.status, 200, JSON.stringify(noopNullModule.json));
+  assert.equal(noopNullModule.json.data.module, null);
+});
+
+test("返工5：其他写接口可选字段传 null 不得返回 500，from-draft 的 finance_related 为 null 保留草稿值", async () => {
+  const createRes = await req(
+    "POST",
+    "/api/v1/business-query/tickets",
+    {
+      client_request_id: `null_create_${randomUUID().slice(0, 8)}`,
+      text: "测试可选字段为 null",
+      title: null,
+      module: null,
+      page_path: null,
+      finance_related: null,
+      attachment_ids: null,
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(createRes.status, 201, JSON.stringify(createRes.json));
+  assert.equal(createRes.json.data.visibility, "normal");
+  const ticketId = createRes.json.data.id;
+
+  const msgRes = await req(
+    "POST",
+    `/api/v1/business-query/tickets/${ticketId}/messages`,
+    {
+      client_request_id: `null_msg_${randomUUID().slice(0, 8)}`,
+      body: "补充说明",
+      attachment_ids: null,
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(msgRes.status, 201, JSON.stringify(msgRes.json));
+
+  const actionRes = await req(
+    "POST",
+    `/api/v1/business-query/tickets/${ticketId}/actions`,
+    {
+      client_request_id: `null_act_${randomUUID().slice(0, 8)}`,
+      action: "cancel",
+      preview_command_id: null,
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(actionRes.status, 200, JSON.stringify(actionRes.json));
+
+  const acceptTicket = await createTicketViaApi(users.sales1.cookie, { title: "待验收单" });
+  await prisma.agentTicket.update({
+    where: { id: acceptTicket.id },
+    data: { execState: "done", acceptedAt: null },
+  });
+  const acceptRes = await req(
+    "POST",
+    `/api/v1/business-query/tickets/${acceptTicket.id}/acceptance`,
+    {
+      client_request_id: `null_acc_${randomUUID().slice(0, 8)}`,
+      verdict: "ok",
+      body: null,
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(acceptRes.status, 200, JSON.stringify(acceptRes.json));
+
+  const session = await prisma.agentSession.create({
+    data: {
+      userId: users.sales1.id,
+      title: "null draft session",
+    },
+  });
+  let run;
+  try {
+    run = await prisma.agentRun.create({
+      data: {
+        sessionId: session.id,
+        userId: users.sales1.id,
+        clientMessageId: `msg_${randomUUID().slice(0, 12)}`,
+        question: "财务报表单",
+        answer: "请核对草稿并点击确认建单",
+        state: "completed",
+        accessLevel: "operational",
+      },
+    });
+    await prisma.agentRunEvent.create({
+      data: {
+        runId: run.id,
+        seq: 1,
+        type: "ticket_draft",
+        payload: {
+          original_text: "财务报表导出需求",
+          finance_related: true,
+        },
+      },
+    });
+
+    const badCtxRes = await req(
+      "POST",
+      "/api/v1/business-query/tickets/from-draft",
+      {
+        run_id: run.id,
+        title: "财务报表单",
+        goal: "导出月度财务报表",
+        acceptance: ["能导出 CSV"],
+        context_run_ids: null,
+      },
+      { cookie: users.sales1.cookie },
+    );
+    assert.equal(badCtxRes.status, 400, JSON.stringify(badCtxRes.json));
+
+    const fromDraftRes = await req(
+      "POST",
+      "/api/v1/business-query/tickets/from-draft",
+      {
+        run_id: run.id,
+        title: "财务报表单",
+        goal: "导出月度财务报表",
+        acceptance: ["能导出 CSV"],
+        open_questions: null,
+        module: null,
+        page_path: null,
+        finance_related: null,
+        attachment_ids: null,
+      },
+      { cookie: users.sales1.cookie },
+    );
+    assert.equal(fromDraftRes.status, 201, JSON.stringify(fromDraftRes.json));
+    assert.equal(fromDraftRes.json.data.visibility, "finance");
+  } finally {
+    if (run) {
+      await prisma.agentRunEvent.deleteMany({ where: { runId: run.id } });
+    }
+    await prisma.agentRun.deleteMany({ where: { sessionId: session.id } });
+    await prisma.agentSession.deleteMany({ where: { id: session.id } });
+  }
+});
+
+test("返工6：brief 比较与写入统一换行符为 LF；title 旧值比较去首尾空白", async () => {
+  const created = await createTicketViaApi(users.sales1.cookie, {
+    title: "初始标题",
+    module: "sales",
+  });
+  await prisma.agentTicket.update({
+    where: { id: created.id },
+    data: { title: "  原标题  ", brief: "第一行\n第二行" },
+  });
+  await prisma.agentTicketCommand.updateMany({
+    where: { ticketId: created.id, type: "submit" },
+    data: {
+      payload: {
+        text: "原始需求文本内容",
+        title: "  原标题  ",
+        brief: "第一行\n第二行",
+        page_path: null,
+        attachments: [],
+      },
+    },
+  });
+
+  const editRes = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    {
+      title: "新标题",
+      brief: "新第一行\r\n新第二行",
+      expected: {
+        title: "原标题",
+        brief: "第一行\r\n第二行",
+      },
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(editRes.status, 200, JSON.stringify(editRes.json));
+  assert.equal(editRes.json.data.title, "新标题");
+  assert.equal(editRes.json.data.brief, "新第一行\n新第二行");
+
+  const dbCmd = await prisma.agentTicketCommand.findFirst({
+    where: { ticketId: created.id, type: "submit" },
+  });
+  assert.equal(dbCmd.payload.title, "新标题");
+  assert.equal(dbCmd.payload.brief, "新第一行\n新第二行");
+
+  await prisma.agentTicket.update({
+    where: { id: created.id },
+    data: { brief: "甲\r\n乙" },
+  });
+  const editFromCrlf = await req(
+    "PATCH",
+    `/api/v1/business-query/tickets/${created.id}`,
+    {
+      title: "新标题2",
+      brief: "甲\n乙",
+      expected: {
+        title: "  新标题  ",
+        brief: "甲\n乙",
+      },
+    },
+    { cookie: users.sales1.cookie },
+  );
+  assert.equal(editFromCrlf.status, 200, JSON.stringify(editFromCrlf.json));
+  assert.equal(editFromCrlf.json.data.title, "新标题2");
+  const auditsAfterCrlf = await prisma.auditEvent.findMany({
+    where: { entityType: "agent_ticket", entityId: created.id, action: "agent_ticket.edit" },
+    orderBy: { createdAt: "desc" },
+    take: 1,
+  });
+  assert.deepEqual(auditsAfterCrlf[0].details.fields, ["title"]);
+});

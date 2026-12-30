@@ -220,16 +220,16 @@ export class EditTicketExpectedDto {
 }
 
 export class EditTicketDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(120)
   title?: string;
 
   @IsOptional()
   @IsIn(TICKET_MODULES)
-  module?: (typeof TICKET_MODULES)[number];
+  module?: (typeof TICKET_MODULES)[number] | null;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(8000)
   brief?: string;
