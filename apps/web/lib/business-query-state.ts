@@ -14,7 +14,7 @@ export type QuerySourceView = { business_type: string; business_no: string; quer
 export type ToolStepView = { tool: string; operation: string; status: string; code?: string };
 
 export type TicketDraftSimilarItem = {
-  id: string;
+  ticket_id: string;
   ticket_no: string | null;
   title: string;
   display_status: string;
@@ -23,6 +23,7 @@ export type TicketDraftSimilarItem = {
 export type TicketDraftTicketInfo = {
   id: string;
   ticket_no: string | null;
+  title: string | null;
   display_status: string;
 };
 
@@ -60,9 +61,9 @@ export function normalizeTicketDraft(raw: unknown): TicketDraftView | null {
     ? record.similar.flatMap((entry): TicketDraftSimilarItem[] => {
         if (!entry || typeof entry !== "object") return [];
         const item = entry as Record<string, unknown>;
-        if (typeof item.id !== "string" || !item.id) return [];
+        if (typeof item.ticket_id !== "string" || !item.ticket_id) return [];
         return [{
-          id: item.id,
+          ticket_id: item.ticket_id,
           ticket_no: typeof item.ticket_no === "string" ? item.ticket_no : null,
           title: typeof item.title === "string" ? item.title : "",
           display_status: typeof item.display_status === "string" ? item.display_status : "unknown",
@@ -76,6 +77,9 @@ export function normalizeTicketDraft(raw: unknown): TicketDraftView | null {
           id: String((rawTicket as Record<string, unknown>).id),
           ticket_no: typeof (rawTicket as Record<string, unknown>).ticket_no === "string"
             ? String((rawTicket as Record<string, unknown>).ticket_no)
+            : null,
+          title: typeof (rawTicket as Record<string, unknown>).title === "string"
+            ? String((rawTicket as Record<string, unknown>).title)
             : null,
           display_status: typeof (rawTicket as Record<string, unknown>).display_status === "string"
             ? String((rawTicket as Record<string, unknown>).display_status)

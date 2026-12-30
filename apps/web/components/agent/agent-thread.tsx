@@ -30,6 +30,7 @@ export function AgentThread({
   onSelectVersion,
   ticketEnabled = false,
   draftContextByRunId,
+  submittedTickets,
   ticketUpdates,
   onDraftSubmitted,
 }: {
@@ -44,6 +45,7 @@ export function AgentThread({
   scrollSignal: number;
   ticketEnabled?: boolean;
   draftContextByRunId?: ReadonlyMap<string, string[]>;
+  submittedTickets?: Readonly<Record<string, TicketDraftTicketInfo>>;
   ticketUpdates?: Readonly<Record<string, { ticket_no: string | null; display_status: string }>>;
   onDraftSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
 }) {
@@ -90,9 +92,10 @@ export function AgentThread({
         ? <AgentWelcome onPickSuggestion={onPickSuggestion} />
         : <div className="agent-thread" data-testid="agent-thread">
           {turns.map((turn, index) => {
-            const ticketId = turn.ticketDraft?.ticket?.id ?? null;
+            const ticketId = turn.ticketDraft?.ticket?.id ?? submittedTickets?.[turn.runId]?.id ?? null;
             const liveTicket = ticketId && ticketUpdates ? ticketUpdates[ticketId] ?? null : null;
-            const draftSuperseded = Boolean(turn.ticketDraft) && index < latestDraftIndex && turn.ticketDraft?.status !== "submitted";
+            const draftHasNewerInBranch = Boolean(turn.ticketDraft) && index < latestDraftIndex;
+            const draftSuperseded = draftHasNewerInBranch && turn.ticketDraft?.status !== "submitted";
             return <div className="agent-turn" key={turn.runId}>
               <AgentUserMessage text={turn.question} versions={versions.get(turn.runId)} disabled={locked} onEdit={(question) => onEditTurn(turn.runId, question)} onSelectVersion={onSelectVersion} />
               <AgentAssistantMessage
@@ -100,6 +103,7 @@ export function AgentThread({
                 onRetry={onRetryTurn}
                 ticketEnabled={ticketEnabled}
                 draftSuperseded={draftSuperseded}
+                draftHasNewerInBranch={draftHasNewerInBranch}
                 draftContextRunIds={draftContextByRunId?.get(turn.runId) ?? []}
                 draftLiveTicket={liveTicket}
                 onDraftSubmitted={onDraftSubmitted}

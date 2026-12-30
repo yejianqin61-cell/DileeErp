@@ -373,6 +373,8 @@ export const TICKET_ERROR_MESSAGES: Record<string, string> = {
   INVALID_STATE: "当前工单状态不允许此操作，请刷新后查看最新状态",
   AGENT_TICKETS_DISABLED: "工单功能当前已关闭，暂时无法提交新操作",
   AGENT_TICKETS_FORBIDDEN: "当前账号没有可用角色，无法访问工单",
+  CONTEXT_INVALID: "当前对话上下文无效，请刷新页面后重试",
+  DRAFT_NOT_FOUND: "草稿不存在或已无法访问",
   FORBIDDEN: "你没有权限执行此操作",
   TICKET_NOT_FOUND: "工单不存在或无权查看",
   COMMAND_NOT_FOUND: "未找到对应的操作记录",

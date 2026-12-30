@@ -7,6 +7,7 @@ import AgentPage from "../app/agent/page";
 import { AgentTicketNewForm } from "../components/agent/agent-ticket-new-form";
 import { AgentTicketsList } from "../components/agent/agent-tickets-list";
 import { AgentToolbar } from "../components/agent/agent-toolbar";
+import { browserSessionStore, clearPrivateData } from "../features/agent-chat/chat/drafts";
 import type { TicketSummary } from "../lib/agent-tickets";
 import type { SessionProfile } from "../lib/session";
 import { SessionContext } from "../lib/session-context";
@@ -40,7 +41,7 @@ const sampleDraft = (overrides: Record<string, unknown> = {}) => ({
   original_text: "导出报表能不能加个日期筛选",
   similar: [
     {
-      id: "t-sim-1",
+      ticket_id: "t-sim-1",
       ticket_no: "T-0012",
       title: "采购报表日期筛选",
       display_status: "completed",
@@ -153,13 +154,24 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     window.sessionStorage.setItem(
       "dilee:ticket-draft:r-snap",
       JSON.stringify({
-        title: "用户改过的标题",
-        goal: "在销售报表导出前可以按起止日期过滤。",
-        acceptance: ["支持选择起止日期"],
-        openQuestions: [],
-        module: "sales",
-        pagePath: "/sales/reports",
-        financeRelated: false,
+        base: {
+          title: "导出报表增加日期筛选",
+          goal: "在销售报表导出前可以按起止日期过滤。",
+          acceptance: ["支持选择起止日期", "导出结果只包含范围内记录"],
+          openQuestions: ["默认是否带出本月？"],
+          module: "sales",
+          pagePath: "/sales/reports",
+          financeRelated: false,
+        },
+        edit: {
+          title: "用户改过的标题",
+          goal: "在销售报表导出前可以按起止日期过滤。",
+          acceptance: ["支持选择起止日期"],
+          openQuestions: [],
+          module: "sales",
+          pagePath: "/sales/reports",
+          financeRelated: false,
+        },
       }),
     );
     server.use(
@@ -246,6 +258,18 @@ describe("T14 对话中的草稿卡与入口调整", () => {
                 access_level: "operational",
                 created_at: "2026-12-30T10:00:00.000Z",
               },
+              {
+                run_id: "r-after",
+                state: "completed",
+                question: "追问一下",
+                answer: "好的",
+                sources: [],
+                ticket_draft: null,
+                latest_seq: 2,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:01:00.000Z",
+              },
             ],
           },
           meta: {},
@@ -289,7 +313,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
       title: "新标题",
       acceptance: ["支持选择起止日期"],
       finance_related: false,
-      context_run_ids: ["r-prev"],
+      context_run_ids: ["r-prev", "r-draft", "r-after"],
     });
     expect(submittedBody).not.toHaveProperty("original_text");
   });
@@ -350,7 +374,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     expect(screen.getByTestId("ticket-draft-ticket-no")).toHaveTextContent("T-0100");
   });
 
-  it("用例5：提交后工单状态随实时推送更新，且多张已建单卡片只开 1 条 SSE 连接", async () => {
+  it("用例5：从点确认开始建单，随后推送实时状态卡片随之更新，且只开 1 条 SSE 连接", async () => {
     let sseConnections = 0;
     let sseController: ReadableStreamDefaultController<Uint8Array> | null = null;
     const encoder = new TextEncoder();
@@ -368,21 +392,6 @@ describe("T14 对话中的草稿卡与入口调整", () => {
             session_id: "s-1",
             runs: [
               {
-                run_id: "r-s1",
-                state: "completed",
-                question: "q1",
-                answer: "a1",
-                sources: [],
-                ticket_draft: sampleDraft({
-                  status: "submitted",
-                  ticket: { id: "tk-1", ticket_no: "T-0001", display_status: "queued" },
-                }),
-                latest_seq: 3,
-                error_code: null,
-                access_level: "operational",
-                created_at: "2026-12-30T09:50:00.000Z",
-              },
-              {
                 run_id: "r-s2",
                 state: "completed",
                 question: "q2",
@@ -390,7 +399,22 @@ describe("T14 对话中的草稿卡与入口调整", () => {
                 sources: [],
                 ticket_draft: sampleDraft({
                   status: "submitted",
-                  ticket: { id: "tk-2", ticket_no: "T-0002", display_status: "building" },
+                  ticket: { id: "tk-2", ticket_no: "T-0002", title: "第二张单", display_status: "building" },
+                }),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T09:50:00.000Z",
+              },
+              {
+                run_id: "r-s1",
+                state: "completed",
+                question: "q1",
+                answer: "a1",
+                sources: [],
+                ticket_draft: sampleDraft({
+                  status: "open",
+                  ticket: null,
                 }),
                 latest_seq: 3,
                 error_code: null,
@@ -399,6 +423,12 @@ describe("T14 对话中的草稿卡与入口调整", () => {
               },
             ],
           },
+          meta: {},
+        }),
+      ),
+      http.post("/api/v1/business-query/tickets/from-draft", () =>
+        HttpResponse.json({
+          data: { id: "tk-1", ticket_no: "T-0001", display_status: "queued", already_submitted: false },
           meta: {},
         }),
       ),
@@ -416,10 +446,13 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     );
 
     renderWithSummary(<AgentPage />);
+    const submitBtn = await screen.findByTestId("ticket-draft-submit");
+    await userEvent.click(submitBtn);
+
     const cards = await screen.findAllByTestId("ticket-draft-submitted");
     expect(cards).toHaveLength(2);
     await waitFor(() => expect(sseConnections).toBe(1));
-    expect(cards[0]).toHaveTextContent("排队中");
+    expect(cards[1]).toHaveTextContent("排队中");
 
     await act(async () => {
       sseController?.enqueue(
@@ -429,11 +462,11 @@ describe("T14 对话中的草稿卡与入口调整", () => {
       );
     });
 
-    await waitFor(() => expect(cards[0]).toHaveTextContent("修改中"));
+    await waitFor(() => expect(cards[1]).toHaveTextContent("修改中"));
     expect(sseConnections).toBe(1);
   });
 
-  it("用例6：409 DRAFT_SUPERSEDED 时旧卡折叠且提示中文", async () => {
+  it("用例6：409 DRAFT_SUPERSEDED 时旧卡折叠并显示提示（有更新草稿看下方；看不到时提示刷新）", async () => {
     server.use(
       http.get("/api/v1/business-query/sessions", () =>
         HttpResponse.json({
@@ -471,10 +504,286 @@ describe("T14 对话中的草稿卡与入口调整", () => {
       ),
     );
 
-    renderWithSummary(<AgentPage />);
+    const view1 = renderWithSummary(<AgentPage />);
     await userEvent.click(await screen.findByTestId("ticket-draft-submit"));
-    expect(await screen.findByTestId("ticket-draft-superseded")).toHaveTextContent("已被新草稿替代");
+    expect(await screen.findByTestId("ticket-draft-superseded")).toHaveTextContent("草稿已更新，请刷新页面");
     expect(window.sessionStorage.getItem("dilee:ticket-draft:r-old")).toBeNull();
+    view1.unmount();
+
+    server.use(
+      http.get("/api/v1/business-query/sessions/s-1", () =>
+        HttpResponse.json({
+          data: {
+            session_id: "s-1",
+            runs: [
+              {
+                run_id: "r-old-2",
+                state: "completed",
+                question: "q1",
+                answer: "a1",
+                sources: [],
+                ticket_draft: sampleDraft({ status: "open" }),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+              {
+                run_id: "r-new-2",
+                state: "completed",
+                question: "q2",
+                answer: "a2",
+                sources: [],
+                ticket_draft: sampleDraft({ title: "更新后的草稿", status: "open" }),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:01:00.000Z",
+              },
+            ],
+          },
+          meta: {},
+        }),
+      ),
+    );
+    renderWithSummary(<AgentPage />);
+    const superseded = await screen.findByTestId("ticket-draft-superseded");
+    expect(superseded).toHaveTextContent("已被新草稿替代");
+  });
+
+  it("400 CONTEXT_INVALID 与 404 DRAFT_NOT_FOUND 显示中文提示并保留已填内容", async () => {
+    let call = 0;
+    server.use(
+      http.get("/api/v1/business-query/sessions", () =>
+        HttpResponse.json({
+          data: { sessions: [{ session_id: "s-1", created_at: "2026-12-30T10:00:00.000Z", updated_at: "2026-12-30T10:00:00.000Z" }] },
+          meta: {},
+        }),
+      ),
+      http.get("/api/v1/business-query/sessions/s-1", () =>
+        HttpResponse.json({
+          data: {
+            session_id: "s-1",
+            runs: [
+              {
+                run_id: "r-err",
+                state: "completed",
+                question: "q",
+                answer: "a",
+                sources: [],
+                ticket_draft: sampleDraft(),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+            ],
+          },
+          meta: {},
+        }),
+      ),
+      http.post("/api/v1/business-query/tickets/from-draft", () => {
+        call += 1;
+        if (call === 1) {
+          return HttpResponse.json(
+            { error: { code: "CONTEXT_INVALID", message: "上下文轮次无效", details: [] } },
+            { status: 400 },
+          );
+        }
+        return HttpResponse.json(
+          { error: { code: "DRAFT_NOT_FOUND", message: "草稿不存在", details: [] } },
+          { status: 404 },
+        );
+      }),
+    );
+
+    renderWithSummary(<AgentPage />);
+    const titleInput = await screen.findByTestId("ticket-draft-title");
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "我的标题");
+
+    await userEvent.click(screen.getByTestId("ticket-draft-submit"));
+    expect(await screen.findByTestId("ticket-draft-error")).toHaveTextContent("当前对话上下文无效，请刷新页面后重试");
+    expect(screen.getByTestId("ticket-draft-title")).toHaveValue("我的标题");
+
+    await userEvent.click(screen.getByTestId("ticket-draft-submit"));
+    await waitFor(() =>
+      expect(screen.getByTestId("ticket-draft-error")).toHaveTextContent("草稿不存在或已无法访问"),
+    );
+    expect(screen.getByTestId("ticket-draft-title")).toHaveValue("我的标题");
+  });
+
+  it("已建单卡片刷新后只显示工单标题、编号、状态和查看工单链接", async () => {
+    server.use(
+      http.get("/api/v1/business-query/sessions", () =>
+        HttpResponse.json({
+          data: { sessions: [{ session_id: "s-1", created_at: "2026-12-30T10:00:00.000Z", updated_at: "2026-12-30T10:00:00.000Z" }] },
+          meta: {},
+        }),
+      ),
+      http.get("/api/v1/business-query/sessions/s-1", () =>
+        HttpResponse.json({
+          data: {
+            session_id: "s-1",
+            runs: [
+              {
+                run_id: "r-done",
+                state: "completed",
+                question: "q",
+                answer: "a",
+                sources: [],
+                ticket_draft: sampleDraft({
+                  title: "AI 原始标题",
+                  goal: "不应展示的目标正文",
+                  acceptance: ["不应展示的验收项"],
+                  status: "submitted",
+                  ticket: {
+                    id: "tk-done",
+                    ticket_no: "T-0088",
+                    title: "用户改后提交的标题",
+                    display_status: "building",
+                  },
+                }),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+            ],
+          },
+          meta: {},
+        }),
+      ),
+      http.get("/api/v1/business-query/tickets/events", () =>
+        new HttpResponse(new ReadableStream({ start() {} }), {
+          headers: { "content-type": "text/event-stream" },
+        }),
+      ),
+    );
+
+    renderWithSummary(<AgentPage />);
+    const card = await screen.findByTestId("ticket-draft-submitted");
+    expect(card).toHaveTextContent("用户改后提交的标题");
+    expect(card).not.toHaveTextContent("AI 原始标题");
+    expect(card).not.toHaveTextContent("不应展示的目标正文");
+    expect(card).not.toHaveTextContent("不应展示的验收项");
+    expect(card).toHaveTextContent("T-0088");
+    expect(card).toHaveTextContent("修改中");
+    expect(screen.getByTestId("ticket-draft-view-link")).toHaveAttribute("href", "/agent/tickets/tk-done");
+  });
+
+  it("已在 /agent 时连续点击工具栏提需求两次都能开启新对话聚焦并清理地址回 /agent", async () => {
+    server.use(
+      http.get("/api/v1/business-query/sessions", () =>
+        HttpResponse.json({
+          data: { sessions: [{ session_id: "s-1", created_at: "2026-12-30T10:00:00.000Z", updated_at: "2026-12-30T10:00:00.000Z" }] },
+          meta: {},
+        }),
+      ),
+      http.get("/api/v1/business-query/sessions/s-1", () =>
+        HttpResponse.json({
+          data: {
+            session_id: "s-1",
+            runs: [
+              {
+                run_id: "r-prev",
+                state: "completed",
+                question: "旧问题",
+                answer: "旧回答",
+                sources: [],
+                ticket_draft: null,
+                latest_seq: 2,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+            ],
+          },
+          meta: {},
+        }),
+      ),
+    );
+
+    renderWithSummary(<AgentPage />);
+    expect(await screen.findByText("旧回答")).toBeVisible();
+
+    const newTicketBtn = screen.getByTestId("agent-tickets-new-link");
+    await userEvent.click(newTicketBtn);
+    await waitFor(() => expect(screen.getByTestId("agent-welcome")).toBeVisible());
+    expect(window.location.pathname + window.location.search).toBe("/agent");
+    const input = screen.getByLabelText("业务问题");
+    expect(input).toHaveAttribute(
+      "placeholder",
+      "说说遇到的问题或想要的改动，AI 会问清楚后帮你建单",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(input));
+
+    (input as HTMLTextAreaElement).blur();
+    await userEvent.click(newTicketBtn);
+    expect(window.location.pathname + window.location.search).toBe("/agent");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("本地编辑内容对应的 AI 草稿变化时以 AI 草稿为准，退出登录清除本地草稿", async () => {
+    window.sessionStorage.setItem(
+      "dilee:ticket-draft:r-stale",
+      JSON.stringify({
+        base: {
+          title: "旧 AI 标题",
+          goal: "旧 AI 目标",
+          acceptance: ["旧验收"],
+          openQuestions: [],
+          module: "sales",
+          pagePath: "/sales/reports",
+          financeRelated: false,
+        },
+        edit: {
+          title: "过期本地标题",
+          goal: "过期本地目标",
+          acceptance: ["过期本地验收"],
+          openQuestions: [],
+          module: "sales",
+          pagePath: "/sales/reports",
+          financeRelated: false,
+        },
+      }),
+    );
+    server.use(
+      http.get("/api/v1/business-query/sessions", () =>
+        HttpResponse.json({
+          data: { sessions: [{ session_id: "s-1", created_at: "2026-12-30T10:00:00.000Z", updated_at: "2026-12-30T10:00:00.000Z" }] },
+          meta: {},
+        }),
+      ),
+      http.get("/api/v1/business-query/sessions/s-1", () =>
+        HttpResponse.json({
+          data: {
+            session_id: "s-1",
+            runs: [
+              {
+                run_id: "r-stale",
+                state: "completed",
+                question: "q",
+                answer: "a",
+                sources: [],
+                ticket_draft: sampleDraft({ title: "新 AI 标题" }),
+                latest_seq: 3,
+                error_code: null,
+                access_level: "operational",
+                created_at: "2026-12-30T10:00:00.000Z",
+              },
+            ],
+          },
+          meta: {},
+        }),
+      ),
+    );
+
+    renderWithSummary(<AgentPage />);
+    expect(await screen.findByTestId("ticket-draft-title")).toHaveValue("新 AI 标题");
+
+    await clearPrivateData(null, browserSessionStore());
+    expect(window.sessionStorage.getItem("dilee:ticket-draft:r-stale")).toBeNull();
   });
 
   it("用例7：网络失败时保留已填内容并可重试", async () => {
@@ -606,6 +915,7 @@ describe("T14 对话中的草稿卡与入口调整", () => {
     const agentView = renderWithSummary(<AgentPage />);
     const input = await screen.findByLabelText("业务问题");
     expect(screen.getByTestId("agent-welcome")).toBeVisible();
+    expect(window.location.pathname + window.location.search).toBe("/agent");
     expect(input).toHaveAttribute(
       "placeholder",
       "说说遇到的问题或想要的改动，AI 会问清楚后帮你建单",

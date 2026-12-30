@@ -116,6 +116,7 @@ export const zh = {
   draftViewTicket: "查看工单",
   draftSupersededLine: "已被新草稿替代",
   draftSupersededError: "AI 已给出更新的草稿，请看下方",
+  draftSupersededRefresh: "草稿已更新，请刷新页面",
   draftUnknownNotice: "暂时查不到是否已建单，请稍后刷新",
   draftTitleRequired: "请填写标题",
   draftGoalRequired: "请填写目标",

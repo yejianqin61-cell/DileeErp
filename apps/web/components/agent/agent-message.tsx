@@ -64,6 +64,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
   onRetry,
   ticketEnabled = false,
   draftSuperseded = false,
+  draftHasNewerInBranch = false,
   draftContextRunIds = [],
   draftLiveTicket = null,
   onDraftSubmitted,
@@ -72,6 +73,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
   onRetry?: (question: string) => void;
   ticketEnabled?: boolean;
   draftSuperseded?: boolean;
+  draftHasNewerInBranch?: boolean;
   draftContextRunIds?: string[];
   draftLiveTicket?: { ticket_no: string | null; display_status: string } | null;
   onDraftSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
@@ -108,6 +110,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({
           draft={turn.ticketDraft}
           contextRunIds={draftContextRunIds}
           superseded={draftSuperseded}
+          hasNewerDraftInBranch={draftHasNewerInBranch}
           turnStreaming={streaming}
           liveTicket={draftLiveTicket}
           onSubmitted={onDraftSubmitted}

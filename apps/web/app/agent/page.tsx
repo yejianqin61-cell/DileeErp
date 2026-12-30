@@ -20,6 +20,7 @@ import { followRunStream } from "../../lib/business-query-stream";
 import { useSessionProfile } from "../../lib/session-context";
 import { useTicketSummary } from "../../lib/ticket-summary-context";
 import {
+  buildDraftContextRunIds,
   createClientMessageId,
   isTerminalRunState,
   mergeTurns,
@@ -185,6 +186,9 @@ export default function AgentPage() {
     };
     if (ticketIntentRef.current) {
       accept();
+      if (typeof window !== "undefined" && window.location.search) {
+        window.history.replaceState(window.history.state, "", "/agent");
+      }
       setSyncing(false);
       setSessionId(null);
       setHistory([]);
@@ -353,6 +357,23 @@ export default function AgentPage() {
     setTimeout(() => inputRef.current?.focus(), 0);
   }, [showDraft, state.phase]);
 
+  const startTicketConversation = useCallback(() => {
+    if (isBusyPhase(state.phase)) return;
+    epoch.current += 1;
+    setSyncing(false);
+    setTicketIntent(true);
+    if (typeof window !== "undefined" && window.location.search) {
+      window.history.replaceState(window.history.state, "", "/agent");
+    }
+    streamAbort.current?.abort();
+    setNotice(null);
+    setHistory([]);
+    setSessionId(null);
+    showDraft(null);
+    dispatch({ type: "RESET" });
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, [showDraft, state.phase]);
+
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     setHistoryError("");
@@ -435,13 +456,14 @@ export default function AgentPage() {
   const turns = useMemo(() => visiblePath(ids, shownBranches).flatMap((id) => byId.get(id) ?? []), [byId, ids, shownBranches]);
   const versions = useMemo(() => new Map(turns.map((turn) => [turn.runId, versionsOf(ids, shownBranches, turn.runId)])), [ids, shownBranches, turns]);
   const draftContextByRunId = useMemo(() => {
+    const branchRunIds = turns.map((turn) => turn.runId);
     const map = new Map<string, string[]>();
     for (const turn of turns) {
       if (!turn.ticketDraft) continue;
-      map.set(turn.runId, ancestryOf(ids, shownBranches, parentOf(ids, shownBranches, turn.runId)).filter((id) => id !== "pending"));
+      map.set(turn.runId, buildDraftContextRunIds(branchRunIds, turn.runId));
     }
     return map;
-  }, [ids, shownBranches, turns]);
+  }, [turns]);
   const hasSubmittedDraft = ticketEnabled && turns.some(
     (turn) => (turn.ticketDraft?.status === "submitted" && turn.ticketDraft.ticket?.id) || submittedTickets[turn.runId],
   );
@@ -481,6 +503,7 @@ export default function AgentPage() {
         busy={busy}
         onNewConversation={startNewConversation}
         onOpenHistory={() => { setHistoryOpen(true); void loadHistory(); }}
+        onTicketIntent={startTicketConversation}
       />
       <AgentThread
         turns={turns}
@@ -493,6 +516,7 @@ export default function AgentPage() {
         scrollSignal={scrollSignal}
         ticketEnabled={ticketEnabled}
         draftContextByRunId={draftContextByRunId}
+        submittedTickets={submittedTickets}
         ticketUpdates={ticketUpdates}
         onDraftSubmitted={handleDraftSubmitted}
       />

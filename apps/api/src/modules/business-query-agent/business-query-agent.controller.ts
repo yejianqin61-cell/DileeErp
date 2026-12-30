@@ -119,6 +119,7 @@ export class BusinessQueryAgentController {
             ? {
                 id: matched.id,
                 ticket_no: matched.ticketNo,
+                title: matched.title,
                 display_status: resolveDisplayStatus({
                   execState: matched.execState,
                   execSnapshot: matched.execSnapshot,

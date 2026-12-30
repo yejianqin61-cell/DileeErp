@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { useTranslate } from "../../features/agent-chat/i18n";
 import {
-  formatModuleLabel,
   formatTicketNo,
   getTicketErrorMessage,
   MODULE_FILTER_OPTIONS,
@@ -36,57 +35,15 @@ type SubmitFromDraftResponse = {
   already_submitted?: boolean;
 };
 
+type StoredDraftState = {
+  base: DraftEditState;
+  edit: DraftEditState;
+};
+
 const STORAGE_PREFIX = "dilee:ticket-draft:";
 
 function storageKey(runId: string): string {
   return `${STORAGE_PREFIX}${runId}`;
-}
-
-function loadEditState(runId: string): DraftEditState | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(storageKey(runId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DraftEditState>;
-    if (
-      typeof parsed.title !== "string" ||
-      typeof parsed.goal !== "string" ||
-      !Array.isArray(parsed.acceptance)
-    ) {
-      return null;
-    }
-    return {
-      title: parsed.title,
-      goal: parsed.goal,
-      acceptance: parsed.acceptance.filter((item): item is string => typeof item === "string"),
-      openQuestions: Array.isArray(parsed.openQuestions)
-        ? parsed.openQuestions.filter((item): item is string => typeof item === "string")
-        : [],
-      module: typeof parsed.module === "string" ? parsed.module : "",
-      pagePath: typeof parsed.pagePath === "string" ? parsed.pagePath : "",
-      financeRelated: Boolean(parsed.financeRelated),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveEditState(runId: string, state: DraftEditState): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(storageKey(runId), JSON.stringify(state));
-  } catch {
-    return;
-  }
-}
-
-function clearEditState(runId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(storageKey(runId));
-  } catch {
-    return;
-  }
 }
 
 function initialEditState(draft: TicketDraftView): DraftEditState {
@@ -101,11 +58,89 @@ function initialEditState(draft: TicketDraftView): DraftEditState {
   };
 }
 
+function isSameDraftState(a: Partial<DraftEditState> | undefined, b: DraftEditState): boolean {
+  if (!a) return false;
+  if (
+    a.title !== b.title ||
+    a.goal !== b.goal ||
+    (a.module ?? "") !== b.module ||
+    (a.pagePath ?? "") !== b.pagePath ||
+    Boolean(a.financeRelated) !== b.financeRelated
+  ) {
+    return false;
+  }
+  const aAcc = Array.isArray(a.acceptance) ? a.acceptance : [];
+  if (aAcc.length !== b.acceptance.length || aAcc.some((item, i) => item !== b.acceptance[i])) {
+    return false;
+  }
+  const aQ = Array.isArray(a.openQuestions) ? a.openQuestions : [];
+  if (aQ.length !== b.openQuestions.length || aQ.some((item, i) => item !== b.openQuestions[i])) {
+    return false;
+  }
+  return true;
+}
+
+function loadEditState(runId: string, draft: TicketDraftView): DraftEditState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(storageKey(runId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDraftState>;
+    const expectedBase = initialEditState(draft);
+    if (!parsed.base || !isSameDraftState(parsed.base, expectedBase)) {
+      window.sessionStorage.removeItem(storageKey(runId));
+      return null;
+    }
+    const edit = parsed.edit;
+    if (
+      !edit ||
+      typeof edit.title !== "string" ||
+      typeof edit.goal !== "string" ||
+      !Array.isArray(edit.acceptance)
+    ) {
+      return null;
+    }
+    return {
+      title: edit.title,
+      goal: edit.goal,
+      acceptance: edit.acceptance.filter((item): item is string => typeof item === "string"),
+      openQuestions: Array.isArray(edit.openQuestions)
+        ? edit.openQuestions.filter((item): item is string => typeof item === "string")
+        : [],
+      module: typeof edit.module === "string" ? edit.module : "",
+      pagePath: typeof edit.pagePath === "string" ? edit.pagePath : "",
+      financeRelated: Boolean(edit.financeRelated),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveEditState(runId: string, draft: TicketDraftView, edit: DraftEditState): void {
+  if (typeof window === "undefined") return;
+  try {
+    const payload: StoredDraftState = { base: initialEditState(draft), edit };
+    window.sessionStorage.setItem(storageKey(runId), JSON.stringify(payload));
+  } catch {
+    return;
+  }
+}
+
+function clearEditState(runId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(storageKey(runId));
+  } catch {
+    return;
+  }
+}
+
 export function AgentTicketDraftCard({
   runId,
   draft,
   contextRunIds,
   superseded,
+  hasNewerDraftInBranch = false,
   turnStreaming,
   liveTicket,
   onSubmitted,
@@ -114,6 +149,7 @@ export function AgentTicketDraftCard({
   draft: TicketDraftView;
   contextRunIds: string[];
   superseded: boolean;
+  hasNewerDraftInBranch?: boolean;
   turnStreaming: boolean;
   liveTicket?: { ticket_no: string | null; display_status: string } | null;
   onSubmitted?: (runId: string, ticket: TicketDraftTicketInfo) => void;
@@ -123,10 +159,11 @@ export function AgentTicketDraftCard({
     draft.status,
   );
   const [localTicket, setLocalTicket] = useState<TicketDraftTicketInfo | null>(draft.ticket);
-  const [edit, setEdit] = useState<DraftEditState>(() => loadEditState(runId) ?? initialEditState(draft));
+  const [edit, setEdit] = useState<DraftEditState>(() => loadEditState(runId, draft) ?? initialEditState(draft));
   const [uploads, setUploads] = useState<TicketUploadItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [supersededNotice, setSupersededNotice] = useState("");
   const [financeUncheckWarning, setFinanceUncheckWarning] = useState(false);
   const submitLockRef = useRef(false);
   const mountedRef = useRef(true);
@@ -159,8 +196,8 @@ export function AgentTicketDraftCard({
 
   useEffect(() => {
     if (effectiveStatus !== "open") return;
-    saveEditState(runId, edit);
-  }, [edit, effectiveStatus, runId]);
+    saveEditState(runId, draft, edit);
+  }, [draft, edit, effectiveStatus, runId]);
 
   const activeTicket = localTicket ?? draft.ticket;
   const displayTicketNo = liveTicket ? liveTicket.ticket_no : activeTicket?.ticket_no ?? null;
@@ -171,7 +208,7 @@ export function AgentTicketDraftCard({
   if (effectiveStatus === "superseded") {
     return (
       <div className={styles.superseded} data-testid="ticket-draft-superseded">
-        {t("draftSupersededLine")}
+        {supersededNotice || t("draftSupersededLine")}
       </div>
     );
   }
@@ -189,30 +226,9 @@ export function AgentTicketDraftCard({
           </div>
         </div>
         <div className={styles.field}>
-          <span className={styles.label}>{t("draftTitleLabel")}</span>
-          <p className={styles.readonlyValue}>{edit.title || draft.title}</p>
-        </div>
-        <div className={styles.field}>
-          <span className={styles.label}>{t("draftGoalLabel")}</span>
-          <p className={styles.readonlyValue}>{edit.goal || draft.goal}</p>
-        </div>
-        <div className={styles.field}>
-          <span className={styles.label}>{t("draftAcceptanceLabel")}</span>
-          <ul className={styles.readonlyList}>
-            {(edit.acceptance.length > 0 ? edit.acceptance : draft.acceptance).map((item, idx) => (
-              <li key={idx}>{item}</li>
-            ))}
-          </ul>
-        </div>
-        <div className={styles.fieldGrid}>
-          <div className={styles.field}>
-            <span className={styles.label}>{t("draftModuleLabel")}</span>
-            <p className={styles.readonlyValue}>{formatModuleLabel(edit.module || draft.module)}</p>
-          </div>
-          <div className={styles.field}>
-            <span className={styles.label}>{t("draftPagePathLabel")}</span>
-            <p className={styles.readonlyValue}>{edit.pagePath || draft.page_path || "—"}</p>
-          </div>
+          <p className={styles.readonlyValue} data-testid="ticket-draft-submitted-title">
+            {activeTicket.title || edit.title || draft.title}
+          </p>
         </div>
         <div className={styles.footer}>
           <Button asChild size="sm" variant="secondary" data-testid="ticket-draft-view-link">
@@ -274,6 +290,7 @@ export function AgentTicketDraftCard({
       const ticket: TicketDraftTicketInfo = {
         id: response.data.id,
         ticket_no: response.data.ticket_no ?? null,
+        title,
         display_status: response.data.display_status ?? "queued",
       };
       clearEditState(runId);
@@ -284,8 +301,10 @@ export function AgentTicketDraftCard({
       if (!mountedRef.current) return;
       if (cause instanceof ApiClientError && cause.code === "DRAFT_SUPERSEDED") {
         clearEditState(runId);
+        const notice = hasNewerDraftInBranch ? t("draftSupersededError") : t("draftSupersededRefresh");
+        setSupersededNotice(notice);
         setLocalStatus("superseded");
-        setError(t("draftSupersededError"));
+        setError(notice);
       } else if (cause instanceof ApiClientError) {
         setError(getTicketErrorMessage(cause, cause.message || t("draftSubmitFailed")));
       } else {
@@ -505,9 +524,9 @@ export function AgentTicketDraftCard({
           <span className={styles.label}>{t("draftSimilarLabel")}</span>
           <ul className={styles.similarList}>
             {draft.similar.map((item) => (
-              <li key={item.id}>
+              <li key={item.ticket_id}>
                 <a
-                  href={`/agent/tickets/${encodeURIComponent(item.id)}`}
+                  href={`/agent/tickets/${encodeURIComponent(item.ticket_id)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className={styles.similarLink}

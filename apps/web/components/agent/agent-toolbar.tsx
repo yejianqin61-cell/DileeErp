@@ -13,7 +13,7 @@ import { AgentSettingsMenu } from "./agent-settings-menu";
  * Agent 工作区顶部工具栏：固定不滚动，只放身份与两个**真的能用**的动作。
  * 没有面包屑、没有说明段落 —— 那是 ERP 表单页的语言，不是对话页的。
  */
-export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy: boolean; onNewConversation: () => void; onOpenHistory: () => void }) {
+export function AgentToolbar({ busy, onNewConversation, onOpenHistory, onTicketIntent }: { busy: boolean; onNewConversation: () => void; onOpenHistory: () => void; onTicketIntent?: () => void }) {
   const t = useTranslate();
   const { settings } = useContext(AgentSettingsContext);
   const ticketSummary = useTicketSummary();
@@ -35,7 +35,18 @@ export function AgentToolbar({ busy, onNewConversation, onOpenHistory }: { busy:
     </div>
     <div className="agent-toolbar-actions">
       {canCreateTicket && (
-        <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link"><Link href="/agent?intent=ticket"><Plus size={14} />{createTicketLabel}</Link></Button>
+        <Button asChild variant="ghost" size="sm" title={createTicketLabel} data-testid="agent-tickets-new-link">
+          <Link
+            href="/agent?intent=ticket"
+            onClick={(event) => {
+              if (!onTicketIntent) return;
+              event.preventDefault();
+              onTicketIntent();
+            }}
+          >
+            <Plus size={14} />{createTicketLabel}
+          </Link>
+        </Button>
       )}
       <Button asChild variant="ghost" size="sm" title={ticketsTitle} data-testid="agent-tickets-link"><Link href="/agent/tickets"><ClipboardList size={14} />{ticketsLabel}</Link></Button>
       <Button variant="ghost" size="sm" onClick={onOpenHistory} disabled={busy} title={blockedHint ?? t("historyHint")} data-testid="agent-history-open"><History size={14} />{t("history")}</Button>

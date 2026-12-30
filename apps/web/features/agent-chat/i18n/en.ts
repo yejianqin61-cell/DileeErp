@@ -118,6 +118,7 @@ export const en: Record<keyof typeof zh, string> = {
   draftViewTicket: "View ticket",
   draftSupersededLine: "Replaced by a newer draft",
   draftSupersededError: "AI has provided a newer draft below",
+  draftSupersededRefresh: "This draft has been updated. Please refresh the page",
   draftUnknownNotice: "Cannot verify ticket status right now, please refresh later",
   draftTitleRequired: "Please enter a title",
   draftGoalRequired: "Please enter a goal",
