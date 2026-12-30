@@ -1289,3 +1289,236 @@ exec "${realMv}" "$@"
     assert.equal(readFileSync(join(liveDir, "live.json"), "utf8"), '{"real":true}\n');
   });
 });
+
+const updateScript = join(root, "scripts/deploy/ticket-bot/update-bot.sh");
+
+function setupUpdateFixture(tmp, opts = {}) {
+  const source = join(tmp, "source");
+  const target = join(tmp, "target");
+  const tickets = opts.ticketsDir ?? join(tmp, "tickets");
+  const fakeBin = join(tmp, "fake-bin");
+  const pm2Log = join(tmp, "pm2.log");
+  const npmLog = join(tmp, "npm.log");
+  const pm2State = join(tmp, "pm2-state.json");
+
+  mkdirSync(join(source, "src"), { recursive: true });
+  mkdirSync(join(source, "node_modules", "leftover"), { recursive: true });
+  mkdirSync(join(source, "test"), { recursive: true });
+  writeFileSync(join(source, "package.json"), '{"name":"fake-bot"}\n', "utf8");
+  writeFileSync(join(source, "package-lock.json"), '{"lockfileVersion":3}\n', "utf8");
+  writeFileSync(join(source, "VERSION"), "v2\n", "utf8");
+  writeFileSync(join(source, "src", "main.ts"), "export const v = 2;\n", "utf8");
+  writeFileSync(join(source, ".env"), "SOURCE_ENV=SHOULD_NOT_COPY\n", "utf8");
+  writeFileSync(join(source, ".env.local"), "SOURCE_LOCAL=NO\n", "utf8");
+  writeFileSync(join(source, "node_modules", "leftover", "index.js"), "bad\n", "utf8");
+  writeFileSync(join(source, "test", "dummy.test.ts"), "test\n", "utf8");
+
+  mkdirSync(join(target, "src"), { recursive: true });
+  writeFileSync(join(target, "VERSION"), "v1\n", "utf8");
+  writeFileSync(join(target, "src", "main.ts"), "export const v = 1;\n", "utf8");
+  writeFileSync(join(target, ".env"), "BOT_SECRET=TARGET_KEEP\n", "utf8");
+  writeFileSync(join(target, ".env.bridge"), "BRIDGE_KEEP=1\n", "utf8");
+
+  mkdirSync(tickets, { recursive: true });
+  if (opts.ticket) {
+    writeFileSync(join(tickets, "tk_1.json"), JSON.stringify(opts.ticket), "utf8");
+  }
+
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(pm2State, JSON.stringify({ status: "online", restarts: 0, restartCount: 0 }), "utf8");
+
+  const failFirstStart = opts.failFirstStart ? "1" : "0";
+  const injectBuildingOnStop = opts.injectBuildingOnStop ? "1" : "0";
+  const fakePm2 = join(fakeBin, "pm2");
+  writeFileSync(
+    fakePm2,
+    `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${pm2Log}"
+cmd="\${1:-}"
+case "$cmd" in
+  stop)
+    if [ "${injectBuildingOnStop}" = "1" ]; then
+      printf '%s\n' '{"id":"tk_new","no":"T-0099","state":"building"}' > "${tickets}/tk_new.json"
+    fi
+    node -e 'const fs=require("fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));s.status="stopped";fs.writeFileSync(process.argv[1],JSON.stringify(s));' "${pm2State}"
+    ;;
+  restart)
+    restart_rc="$(node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      s.restartCount=(s.restartCount||0)+1;
+      if (process.argv[2]==="1" && s.restartCount===1) {
+        s.status="errored";
+        fs.writeFileSync(process.argv[1],JSON.stringify(s));
+        console.log("0");
+      } else {
+        s.status="online";
+        fs.writeFileSync(process.argv[1],JSON.stringify(s));
+        console.log("0");
+      }
+    ' "${pm2State}" "${failFirstStart}")"
+    exit "$restart_rc"
+    ;;
+  jlist)
+    node -e '
+      const fs=require("fs");
+      const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+      console.log(JSON.stringify([{name:process.argv[2],pm2_env:{status:s.status,restart_time:s.restarts}}]));
+    ' "${pm2State}" "${opts.pm2Name ?? "dilee-ticket-bot"}"
+    ;;
+  delete)
+    echo "DELETE_CALLED" >> "${pm2Log}"
+    exit 99
+    ;;
+esac
+`,
+    "utf8",
+  );
+  chmodSync(fakePm2, 0o755);
+
+  const fakeNpm = join(fakeBin, "npm");
+  writeFileSync(
+    fakeNpm,
+    `#!/usr/bin/env bash
+set -euo pipefail
+echo "$PWD :: $*" >> "${npmLog}"
+if [ "\${1:-}" = "ci" ]; then
+  mkdir -p node_modules
+  echo "installed-by-npm-ci" > node_modules/.marker
+fi
+`,
+    "utf8",
+  );
+  chmodSync(fakeNpm, 0o755);
+
+  return {
+    source,
+    target,
+    tickets,
+    fakeBin,
+    pm2Log,
+    npmLog,
+    env: {
+      PATH: `${fakeBin}:${process.env.PATH}`,
+      UPDATE_BOT_HEALTH_WAIT_SEC: "1",
+      UPDATE_BOT_POLL_SEC: "0.1",
+    },
+  };
+}
+
+test("用例5: 有 building 工单时更新非 0 且旧版未停", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "building" },
+    });
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.notEqual(r.status, 0);
+    assert.equal(existsSync(f.pm2Log), false);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n");
+  });
+});
+
+test("用例6: 新版启动失败时旧版回到原位并重新启动", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "done" },
+      failFirstStart: true,
+    });
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.notEqual(r.status, 0);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n");
+    const log = readFileSync(f.pm2Log, "utf8");
+    const restarts = log.split("\n").filter((l) => l.startsWith("restart ")).length;
+    assert.ok(restarts >= 2, `expected rollback restart, pm2 log:\n${log}`);
+    assert.doesNotMatch(log, /DELETE_CALLED/);
+  });
+});
+
+test("用例7: 更新成功时保留目标 .env*、不复制源目录 node_modules/.env*/test、运行 npm ci 且存在 .previous", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "gated", deploy: { ok: false } },
+    });
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v2\n");
+    assert.equal(readFileSync(join(f.target, ".env"), "utf8"), "BOT_SECRET=TARGET_KEEP\n");
+    assert.equal(readFileSync(join(f.target, ".env.bridge"), "utf8"), "BRIDGE_KEEP=1\n");
+    assert.equal(existsSync(join(f.target, ".env.local")), false);
+    assert.equal(existsSync(join(f.target, "node_modules", "leftover")), false);
+    assert.equal(existsSync(join(f.target, "node_modules", ".marker")), true);
+    assert.equal(existsSync(join(f.target, "test")), false);
+    assert.equal(readFileSync(join(`${f.target}.previous`, "VERSION"), "utf8"), "v1\n");
+
+    const npmLog = readFileSync(f.npmLog, "utf8");
+    assert.match(npmLog, /:: ci$/m);
+    assert.match(npmLog, /:: run typecheck$/m);
+
+    const pm2Log = readFileSync(f.pm2Log, "utf8");
+    assert.match(pm2Log, /stop dilee-ticket-bot/);
+    assert.match(pm2Log, /restart dilee-ticket-bot --update-env/);
+    assert.doesNotMatch(pm2Log, /DELETE_CALLED/);
+  });
+});
+
+test("用例8: 停机后出现新占用时放弃切换并重启旧版", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp, {
+      ticket: { id: "tk_1", no: "T-0001", state: "done" },
+      injectBuildingOnStop: true,
+    });
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.notEqual(r.status, 0);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n");
+    const pm2Log = readFileSync(f.pm2Log, "utf8");
+    assert.match(pm2Log, /stop dilee-ticket-bot/);
+    assert.match(pm2Log, /restart dilee-ticket-bot --update-env/);
+    assert.doesNotMatch(pm2Log, /DELETE_CALLED/);
+  });
+});
+
+test("更新拒绝损坏的工单 JSON 文件且不停止旧版", () => {
+  withTempDir((tmp) => {
+    const f = setupUpdateFixture(tmp);
+    writeFileSync(join(f.tickets, "tk_bad.json"), "{broken json", "utf8");
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.notEqual(r.status, 0);
+    assert.equal(existsSync(f.pm2Log), false);
+    assert.equal(readFileSync(join(f.target, "VERSION"), "utf8"), "v1\n");
+  });
+});
+
+test("更新拒绝位于目标目录内的 --tickets 目录", () => {
+  withTempDir((tmp) => {
+    const innerTickets = join(tmp, "target", "tickets");
+    const f = setupUpdateFixture(tmp, { ticketsDir: innerTickets });
+    const r = runBash(
+      updateScript,
+      ["--source", f.source, "--target", f.target, "--tickets", f.tickets, "--pm2-name", "dilee-ticket-bot"],
+      f.env,
+    );
+    assert.notEqual(r.status, 0);
+    assert.equal(existsSync(f.pm2Log), false);
+  });
+});

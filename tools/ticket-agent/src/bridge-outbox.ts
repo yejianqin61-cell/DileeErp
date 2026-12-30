@@ -258,10 +258,33 @@ export class BridgeOutbox {
           }
         }
       }
+      const tickets: Record<string, number> = {}
+      const invalidTicketIds = new Set<string>()
+      for (const [k, v] of Object.entries(rec.tickets)) {
+        if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) {
+          tickets[k] = v
+        } else {
+          invalidTicketIds.add(k)
+        }
+      }
       const state: OutboxSeqState = {
         nextOrder: rec.nextOrder,
-        tickets: { ...rec.tickets },
+        tickets,
         signatures,
+      }
+      if (invalidTicketIds.size > 0) {
+        const scanned: OutboxSeqState = { nextOrder: state.nextOrder, tickets: {}, signatures: {} }
+        this.scanDirForMax(this.outboxDir, scanned)
+        this.scanDirForMax(this.deadDir, scanned)
+        if (scanned.nextOrder > state.nextOrder) {
+          state.nextOrder = scanned.nextOrder
+        }
+        for (const ticketId of invalidTicketIds) {
+          const fromScan = scanned.tickets[ticketId] ?? 0
+          const fromStore = this.store.get(ticketId)?.eventSeq ?? 0
+          const safeStore = Number.isSafeInteger(fromStore) && fromStore >= 0 ? fromStore : 0
+          state.tickets[ticketId] = Math.max(fromScan, safeStore)
+        }
       }
       this.seqState = state
       return state

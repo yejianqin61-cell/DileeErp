@@ -58,7 +58,7 @@ export class BridgeWorker {
   private readonly sleepWakers = new Set<() => void>()
   private readonly claimSleepWakers = new Set<() => void>()
   private readonly lastProgressPhase = new Map<string, string>()
-  private readonly behindResyncKeys = new Set<string>()
+  private readonly pendingResyncSeqs = new Map<string, number>()
 
   constructor(options: BridgeWorkerOptions) {
     this.client = options.client
@@ -286,8 +286,10 @@ export class BridgeWorker {
       try {
         const result = await this.client.sendEvents([entry.event])
         if (result.ok) {
-          const eventKey = `${entry.event.bot_ticket_id}:${entry.event.seq}`
-          const isResyncEvent = this.behindResyncKeys.delete(eventKey)
+          const isResyncEvent = this.pendingResyncSeqs.get(entry.event.bot_ticket_id) === entry.event.seq
+          if (isResyncEvent) {
+            this.pendingResyncSeqs.delete(entry.event.bot_ticket_id)
+          }
           if (result.behind.length > 0) {
             const handled = new Set<string>()
             for (const item of result.behind) {
@@ -300,11 +302,14 @@ export class BridgeWorker {
                 )
                 continue
               }
+              if (this.pendingResyncSeqs.has(item.bot_ticket_id)) {
+                continue
+              }
               const ticket = this.store.get(item.bot_ticket_id)
               if (ticket !== null) {
                 const resync = this.outbox.enqueueSnapshot(ticket, { force: true })
                 if (resync !== null) {
-                  this.behindResyncKeys.add(`${resync.bot_ticket_id}:${resync.seq}`)
+                  this.pendingResyncSeqs.set(resync.bot_ticket_id, resync.seq)
                 }
               }
             }
@@ -324,6 +329,9 @@ export class BridgeWorker {
           result.status !== 408 &&
           result.status !== 429
         if (isPermanentEventError) {
+          if (this.pendingResyncSeqs.get(entry.event.bot_ticket_id) === entry.event.seq) {
+            this.pendingResyncSeqs.delete(entry.event.bot_ticket_id)
+          }
           this.outbox.moveToDead(entry.fileName, `${result.status}:${result.code ?? 'rejected'}`)
           failureAttempt = 0
           continue

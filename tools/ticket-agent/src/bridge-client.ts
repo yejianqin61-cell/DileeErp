@@ -32,6 +32,24 @@ export interface EventsErrorResult {
   readonly message: string
 }
 
+export interface ImportTicketItem {
+  readonly bot_ticket_id: string
+  readonly ticket_no: string
+  readonly last_seq: number
+  readonly turns: ReadonlyArray<{
+    readonly text: string
+    readonly at: string
+    readonly kind: 'create' | 'append'
+  }>
+  readonly snapshot: Record<string, unknown>
+}
+
+export interface ImportTicketsResult {
+  readonly created: number
+  readonly updated: number
+  readonly skipped: number
+}
+
 export class BridgeHttpError extends Error {
   readonly status: number
   readonly code: string | null
@@ -279,6 +297,28 @@ export class BridgeClient {
     if (res.status < 200 || res.status >= 300) {
       const info = extractErrorInfo(res.json, `HTTP ${res.status}`)
       throw new BridgeHttpError(res.status, info.code, info.message)
+    }
+  }
+
+  async importTickets(tickets: readonly ImportTicketItem[]): Promise<ImportTicketsResult> {
+    const res = await this.post('/internal/ticket-worker/import', { tickets }, this.timeoutMs)
+    if (res.status < 200 || res.status >= 300) {
+      const info = extractErrorInfo(res.json, `HTTP ${res.status}`)
+      throw new BridgeHttpError(res.status, info.code, info.message)
+    }
+    const raw = (
+      res.json as {
+        data?: { created?: unknown; updated?: unknown; skipped?: unknown }
+        created?: unknown
+        updated?: unknown
+        skipped?: unknown
+      } | null
+    )
+    const data = raw?.data ?? raw
+    return {
+      created: typeof data?.created === 'number' && Number.isSafeInteger(data.created) ? data.created : -1,
+      updated: typeof data?.updated === 'number' && Number.isSafeInteger(data.updated) ? data.updated : -1,
+      skipped: typeof data?.skipped === 'number' && Number.isSafeInteger(data.skipped) ? data.skipped : -1,
     }
   }
 }

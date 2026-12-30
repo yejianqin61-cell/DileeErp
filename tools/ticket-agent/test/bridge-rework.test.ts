@@ -735,4 +735,66 @@ describe('Bridge rework regressions', () => {
     assert.ok('missing' in cfgCreds)
     assert.ok(cfgCreds.missing.some((m) => m.includes('TICKET_API_URL')))
   })
+
+  it('9. does not enqueue duplicate resync snapshot when behind arrives again while one is pending', async () => {
+    const dir = makeTempDir()
+    const store = new TicketStore(dir)
+    const ticket = store.create({
+      messageId: 'web:behind-dedup-1',
+      chatId: 'web:22222222-2222-4222-8222-222222222222',
+      text: 'behind dedup',
+      at: '2026-12-30T10:00:00.000Z',
+      state: 'queued',
+      webTicketId: '22222222-2222-4222-8222-222222222222',
+    })
+    const outbox = new BridgeOutbox({ ticketsDir: dir, store, log: () => {} })
+    const e1 = outbox.enqueueSnapshot(ticket, { at: '2026-12-30T10:00:01.000Z' })
+    const e2 = outbox.enqueueSnapshot(store.setState(ticket.id, 'building', '2026-12-30T10:00:02.000Z'), {
+      at: '2026-12-30T10:00:02.000Z',
+    })
+    assert.ok(e1 !== null && e2 !== null)
+
+    const receivedSeqs: Array<{ seq: number; type: string }> = []
+    const api = await startFakeApi({
+      onEvents: (events, _req, res) => {
+        const ev = events[0]!
+        receivedSeqs.push({ seq: ev.seq, type: ev.type })
+        if (ev.seq <= 2) {
+          sendJson(res, 200, {
+            data: {
+              accepted: 1,
+              duplicates: 0,
+              behind: [{ bot_ticket_id: ticket.id, last_seq: 10 }],
+            },
+          })
+          return
+        }
+        sendJson(res, 200, { data: { accepted: 1, duplicates: 0, behind: [] } })
+      },
+    })
+
+    const worker = new BridgeWorker({
+      client: new BridgeClient({ baseUrl: api.baseUrl, workerKey: WORKER_KEY, timeoutMs: 2_000 }),
+      outbox,
+      store,
+      coordinator: { executeCommand: async () => ({ status: 'accepted' }) },
+      workerId: 'test-behind-dedup',
+      version: '0.1.0',
+      waitMs: 0,
+      idlePollMs: 20,
+      heartbeatIntervalMs: 60_000,
+      log: () => {},
+    })
+    worker.start()
+    cleanupFns.push(() => worker.stop())
+
+    await waitFor(() => receivedSeqs.length >= 3)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    assert.deepEqual(
+      receivedSeqs.map((item) => item.seq),
+      [1, 2, 11],
+    )
+    assert.equal(outbox.listPending().length, 0)
+  })
 })

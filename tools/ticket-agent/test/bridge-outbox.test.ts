@@ -225,4 +225,58 @@ describe('BridgeOutbox', () => {
     assert.equal(pending.length, 1)
     assert.equal(pending[0]!.event.seq, 2)
   })
+
+  it('recovers ticket seq without NaN when outbox-seq.json has invalid ticket values', () => {
+    const dir = makeTempDir()
+    const store = new TicketStore(dir)
+    const t1 = store.create({
+      messageId: 'web:bad-seq-1',
+      chatId: 'web:00000000-0000-4000-8000-000000000011',
+      text: 't1',
+      at: '2026-12-30T10:00:00.000Z',
+      state: 'queued',
+      webTicketId: '00000000-0000-4000-8000-000000000011',
+    })
+    const t2 = store.create({
+      messageId: 'web:bad-seq-2',
+      chatId: 'web:00000000-0000-4000-8000-000000000012',
+      text: 't2',
+      at: '2026-12-30T10:00:00.000Z',
+      state: 'queued',
+      webTicketId: '00000000-0000-4000-8000-000000000012',
+    })
+    const t3 = store.create({
+      messageId: 'web:bad-seq-3',
+      chatId: 'web:00000000-0000-4000-8000-000000000013',
+      text: 't3',
+      at: '2026-12-30T10:00:00.000Z',
+      state: 'queued',
+      webTicketId: '00000000-0000-4000-8000-000000000013',
+    })
+
+    store.setEventSeq(t1.id, 4)
+    store.setEventSeq(t2.id, 2)
+    writeFileSync(
+      join(dir, 'outbox-seq.json'),
+      JSON.stringify({
+        nextOrder: 10,
+        tickets: {
+          [t1.id]: 'corrupt',
+          [t2.id]: -5,
+          [t3.id]: 1.5,
+        },
+        signatures: {},
+      }),
+      'utf8',
+    )
+
+    const outbox = new BridgeOutbox({ ticketsDir: dir, store, log: () => {} })
+    const e1 = outbox.enqueueSnapshot(store.get(t1.id)!, { force: true, at: '2026-12-30T10:00:01.000Z' })
+    const e2 = outbox.enqueueSnapshot(store.get(t2.id)!, { force: true, at: '2026-12-30T10:00:01.000Z' })
+    const e3 = outbox.enqueueSnapshot(store.get(t3.id)!, { force: true, at: '2026-12-30T10:00:01.000Z' })
+
+    assert.ok(e1 !== null && Number.isSafeInteger(e1.seq) && e1.seq === 5, `got ${e1?.seq}`)
+    assert.ok(e2 !== null && Number.isSafeInteger(e2.seq) && e2.seq === 3, `got ${e2?.seq}`)
+    assert.ok(e3 !== null && Number.isSafeInteger(e3.seq) && e3.seq === 1, `got ${e3?.seq}`)
+  })
 })
