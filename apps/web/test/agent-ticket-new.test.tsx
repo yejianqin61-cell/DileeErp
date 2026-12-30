@@ -8,6 +8,7 @@ import { AgentTicketsList } from "../components/agent/agent-tickets-list";
 import { clearPrivateData } from "../features/agent-chat/chat/drafts";
 import type { SessionProfile } from "../lib/session";
 import { SessionContext } from "../lib/session-context";
+import { TestTicketSummaryProvider } from "./helpers/ticket-summary-provider";
 
 const navMock = vi.hoisted(() => ({
   push: vi.fn(),
@@ -71,7 +72,9 @@ function summaryResponse(overrides?: { enabled?: boolean; can_create?: boolean; 
 function renderNewForm(profile: SessionProfile = profileA) {
   return render(
     <SessionContext.Provider value={profile}>
-      <AgentTicketNewForm />
+      <TestTicketSummaryProvider>
+        <AgentTicketNewForm />
+      </TestTicketSummaryProvider>
     </SessionContext.Provider>,
   );
 }
@@ -329,7 +332,9 @@ describe("T11 提单表单与附件", () => {
 
     const listView = render(
       <SessionContext.Provider value={profileA}>
-        <AgentTicketsList />
+        <TestTicketSummaryProvider>
+          <AgentTicketsList />
+        </TestTicketSummaryProvider>
       </SessionContext.Provider>,
     );
     expect(await screen.findByText(/提单功能暂未开放/)).toBeVisible();
@@ -353,7 +358,9 @@ describe("T11 提单表单与附件", () => {
 
     view.rerender(
       <SessionContext.Provider value={profileB}>
-        <AgentTicketNewForm />
+        <TestTicketSummaryProvider>
+          <AgentTicketNewForm />
+        </TestTicketSummaryProvider>
       </SessionContext.Provider>,
     );
     await waitFor(() => {

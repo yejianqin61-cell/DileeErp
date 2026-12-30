@@ -5,6 +5,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import AgentTicketsPage from "../app/agent/tickets/page";
 import { SessionContext } from "../lib/session-context";
+import { TestTicketSummaryProvider } from "./helpers/ticket-summary-provider";
 import type { SessionProfile } from "../lib/session";
 
 const streamMock = vi.hoisted(() => ({
@@ -91,7 +92,9 @@ function makeItem(overrides: Record<string, unknown> = {}) {
 function renderList() {
   return render(
     <SessionContext.Provider value={profile}>
-      <AgentTicketsPage />
+      <TestTicketSummaryProvider>
+        <AgentTicketsPage />
+      </TestTicketSummaryProvider>
     </SessionContext.Provider>,
   );
 }

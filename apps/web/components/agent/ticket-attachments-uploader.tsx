@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Paperclip, RotateCcw, X } from "lucide-react";
 import {
   MAX_TICKET_ATTACHMENTS,
@@ -23,14 +23,14 @@ export type TicketUploadItem = {
   error?: string;
 };
 
-async function uploadTicketAttachment(file: File): Promise<string> {
+async function uploadTicketAttachment(file: File, signal: AbortSignal): Promise<string> {
   const body = new FormData();
   body.append("file", file);
   const response = await fetch("/api/v1/attachments", {
     method: "POST",
     body,
     credentials: "include",
-    signal: AbortSignal.timeout(120000),
+    signal,
   });
   const result = (await response.json().catch(() => null)) as {
     data?: { id?: string };
@@ -39,7 +39,7 @@ async function uploadTicketAttachment(file: File): Promise<string> {
   if (!response.ok || !result?.data?.id) {
     throw new ApiClientError(
       result?.error?.code ?? "REQUEST_ERROR",
-      result?.error?.message ?? `附件上传失败（HTTP ${response.status}）`,
+      result?.error?.message ?? `附件上传失败（状态码 ${response.status}）`,
     );
   }
   return result.data.id;
@@ -58,10 +58,26 @@ export function TicketAttachmentsUploader({
 }) {
   const [validationError, setValidationError] = useState("");
   const seqRef = useRef(0);
+  const controllersRef = useRef(new Map<string, AbortController>());
+
+  useEffect(() => {
+    const controllers = controllersRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   async function runUpload(localId: string, file: File) {
+    controllersRef.current.get(localId)?.abort();
+    const controller = new AbortController();
+    controllersRef.current.set(localId, controller);
+    const timer = setTimeout(() => controller.abort(), 120000);
     try {
-      const attachmentId = await uploadTicketAttachment(file);
+      const attachmentId = await uploadTicketAttachment(file, controller.signal);
+      if (controller.signal.aborted) return;
       onChange((prev) =>
         prev.map((item) =>
           item.localId === localId
@@ -70,6 +86,7 @@ export function TicketAttachmentsUploader({
         ),
       );
     } catch (cause) {
+      if (controller.signal.aborted) return;
       const message =
         cause instanceof ApiClientError ? cause.message : "上传失败，请重试";
       onChange((prev) =>
@@ -79,6 +96,11 @@ export function TicketAttachmentsUploader({
             : item,
         ),
       );
+    } finally {
+      clearTimeout(timer);
+      if (controllersRef.current.get(localId) === controller) {
+        controllersRef.current.delete(localId);
+      }
     }
   }
 
@@ -134,6 +156,11 @@ export function TicketAttachmentsUploader({
   }
 
   function handleRemove(localId: string) {
+    const controller = controllersRef.current.get(localId);
+    if (controller) {
+      controller.abort();
+      controllersRef.current.delete(localId);
+    }
     onChange((prev) => prev.filter((item) => item.localId !== localId));
   }
 

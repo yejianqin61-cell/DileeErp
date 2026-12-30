@@ -11,18 +11,17 @@ import {
   getTicketErrorMessage,
   MODULE_FILTER_OPTIONS,
   normalizeTicketListResponse,
-  normalizeTicketSummary,
   SCOPE_OPTIONS,
   STATUS_FILTER_OPTIONS,
   type TicketListItem,
   type TicketListResponse,
   type TicketScope,
-  type TicketSummary,
 } from "../../lib/agent-tickets";
 import { followTicketsStream } from "../../lib/agent-tickets-stream";
 import { apiGet } from "../../lib/api-client";
 import { formatBeijingShort } from "../../lib/audit-time";
 import { SessionContext } from "../../lib/session-context";
+import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { EmptyState, ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -46,6 +45,8 @@ function dedupeById(rows: TicketListItem[]): TicketListItem[] {
 
 export function AgentTicketsList() {
   const session = useContext(SessionContext);
+  const ticketSummaryCtx = useTicketSummary();
+  const summary = ticketSummaryCtx?.summary ?? null;
   const [scope, setScope] = useState<TicketScope>("action_required");
   const [statusFilter, setStatusFilter] = useState("");
   const [moduleFilter, setModuleFilter] = useState("");
@@ -53,7 +54,6 @@ export function AgentTicketsList() {
   const [searchQuery, setSearchQuery] = useState("");
   const [items, setItems] = useState<TicketListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [summary, setSummary] = useState<TicketSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
@@ -69,16 +69,10 @@ export function AgentTicketsList() {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadSummary = useCallback(async () => {
-    try {
-      const response = await apiGet<TicketSummary>("/business-query/tickets/summary");
-      if (mountedRef.current) {
-        setSummary(normalizeTicketSummary(response.data));
-      }
-    } catch {
-      return;
-    }
-  }, []);
+  const loadSummary = useCallback(() => {
+    if (!ticketSummaryCtx) return;
+    void ticketSummaryCtx.refresh();
+  }, [ticketSummaryCtx]);
 
   const loadInitial = useCallback(async () => {
     const epoch = ++filterEpochRef.current;
@@ -285,10 +279,6 @@ export function AgentTicketsList() {
       }
     };
   }, []);
-
-  useEffect(() => {
-    void loadSummary();
-  }, [loadSummary]);
 
   useEffect(() => {
     void loadInitial();

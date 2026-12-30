@@ -8,6 +8,7 @@ import { AppShell } from "../components/layout/app-shell";
 import type { SessionProfile } from "../lib/session";
 import { SessionContext } from "../lib/session-context";
 import { apiErr, apiOk, callsTo, stubApi } from "./helpers/api-stub";
+import { TestTicketSummaryProvider } from "./helpers/ticket-summary-provider";
 
 const navMock = vi.hoisted(() => ({
   push: vi.fn(),
@@ -64,7 +65,9 @@ function summaryOk(actionRequired = 0) {
 function renderNewForm() {
   return render(
     <SessionContext.Provider value={profileA}>
-      <AgentTicketNewForm />
+      <TestTicketSummaryProvider>
+        <AgentTicketNewForm />
+      </TestTicketSummaryProvider>
     </SessionContext.Provider>,
   );
 }
@@ -167,7 +170,7 @@ describe("T11 对抗性回归测试", () => {
     await userEvent.click(screen.getByRole("button", { name: "提交需求" }));
     await waitFor(() => expect(navMock.push).toHaveBeenCalledWith("/agent/tickets/tk-order"));
 
-    expect(lastSubmitted?.attachment_ids).toEqual(["att-a.pdf", "att-b.png", "att-c.jpg"]);
+    expect((lastSubmitted as Record<string, unknown> | null)?.attachment_ids).toEqual(["att-a.pdf", "att-b.png", "att-c.jpg"]);
     expect(attempts.get("a.pdf")).toBe(1);
     expect(attempts.get("b.png")).toBe(2);
     expect(attempts.get("c.jpg")).toBe(1);

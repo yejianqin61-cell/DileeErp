@@ -722,38 +722,49 @@ export function normalizeTicketDetail(
 
 export const MAX_TICKET_ATTACHMENTS = 5;
 export const MAX_TICKET_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const MAX_TICKET_PAGE_PATH_LENGTH = 300;
 export const TICKET_ATTACHMENT_ACCEPT = "application/pdf,image/jpeg,image/png,.xls,.xlsx";
 export const TICKET_ATTACHMENT_HINT = "附件供人查看，请同时用文字说明需求";
 
-const ALLOWED_ATTACHMENT_EXTS = new Set([".pdf", ".jpg", ".jpeg", ".png", ".xls", ".xlsx"]);
-const ALLOWED_ATTACHMENT_MIMES = new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-]);
+const EXT_TO_ALLOWED_MIMES: Record<string, ReadonlySet<string>> = {
+  ".pdf": new Set(["application/pdf"]),
+  ".jpg": new Set(["image/jpeg"]),
+  ".jpeg": new Set(["image/jpeg"]),
+  ".png": new Set(["image/png"]),
+  ".xls": new Set(["application/vnd.ms-excel"]),
+  ".xlsx": new Set(["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]),
+};
 
 export function sanitizeFromPath(raw: string | null | undefined): string {
   if (!raw) return "";
-  const trimmed = raw.trim();
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return "";
+  }
+  const trimmed = decoded.trim();
+  if (!trimmed || trimmed.length > MAX_TICKET_PAGE_PATH_LENGTH) return "";
   if (!trimmed.startsWith("/")) return "";
-  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return "";
+  if (trimmed.includes("//") || trimmed.includes("\\")) return "";
   if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return "";
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return "";
+  if (/[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return "";
   return trimmed;
 }
 
 export function validateTicketAttachmentFile(file: File): string | null {
-  if (file.size >= MAX_TICKET_ATTACHMENT_BYTES) {
-    return `${file.name}：文件需小于 20 MB`;
+  if (file.size > MAX_TICKET_ATTACHMENT_BYTES) {
+    return `${file.name}：文件不能超过 20 MB`;
   }
   const lowerName = file.name.toLowerCase();
   const dotIndex = lowerName.lastIndexOf(".");
   const ext = dotIndex >= 0 ? lowerName.slice(dotIndex) : "";
-  const hasAllowedExt = ALLOWED_ATTACHMENT_EXTS.has(ext);
-  const hasAllowedMime = !file.type || ALLOWED_ATTACHMENT_MIMES.has(file.type);
-  if (!hasAllowedExt || !hasAllowedMime) {
+  const allowedMimes = EXT_TO_ALLOWED_MIMES[ext];
+  if (!allowedMimes) {
+    return `${file.name}：不支持的文件类型，仅支持 PDF、JPG、PNG、Excel`;
+  }
+  const mime = file.type.trim().toLowerCase();
+  if (mime && mime !== "application/octet-stream" && !allowedMimes.has(mime)) {
     return `${file.name}：不支持的文件类型，仅支持 PDF、JPG、PNG、Excel`;
   }
   return null;

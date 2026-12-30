@@ -2,22 +2,22 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type FormEvent, useContext, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useContext, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
 import {
   clearTicketDraft,
   getTicketErrorMessage,
   isIdempotencyConflict,
   loadTicketDraft,
+  MAX_TICKET_PAGE_PATH_LENGTH,
   MODULE_FILTER_OPTIONS,
-  normalizeTicketSummary,
   RequestIdTracker,
   sanitizeFromPath,
   saveTicketDraft,
-  type TicketSummary,
 } from "../../lib/agent-tickets";
-import { apiGet, apiPost } from "../../lib/api-client";
+import { apiPost } from "../../lib/api-client";
 import { SessionContext } from "../../lib/session-context";
+import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { ErrorState, LoadingState } from "../feedback/states";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -32,12 +32,13 @@ export function AgentTicketNewForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const session = useContext(SessionContext);
+  const ticketSummaryCtx = useTicketSummary();
   const userId = session?.id ?? null;
   const fromParam = sanitizeFromPath(searchParams.get("from"));
 
-  const [summary, setSummary] = useState<TicketSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const summary = ticketSummaryCtx?.summary ?? null;
+  const loading = ticketSummaryCtx ? !ticketSummaryCtx.loaded && !ticketSummaryCtx.summary : false;
+  const loadError = ticketSummaryCtx && !ticketSummaryCtx.summary ? ticketSummaryCtx.error : "";
 
   const [text, setText] = useState("");
   const [moduleKey, setModuleKey] = useState("");
@@ -60,29 +61,6 @@ export function AgentTicketNewForm() {
       mountedRef.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setLoadError("");
-    apiGet<TicketSummary>("/business-query/tickets/summary")
-      .then((response) => {
-        if (cancelled || !mountedRef.current) return;
-        setSummary(normalizeTicketSummary(response.data));
-      })
-      .catch((err) => {
-        if (cancelled || !mountedRef.current) return;
-        setLoadError(getTicketErrorMessage(err, "加载提单状态失败"));
-      })
-      .finally(() => {
-        if (!cancelled && mountedRef.current) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [userId]);
 
   useEffect(() => {
     if (draftLoadedForRef.current === userId) return;
@@ -116,6 +94,8 @@ export function AgentTicketNewForm() {
   }, [userId, text, moduleKey, pagePath, financeRelated]);
 
   const uploading = uploads.some((item) => item.status === "uploading");
+  const isFinanceTicket =
+    financeRelated || moduleKey === "finance" || pagePath.trim().startsWith("/finance");
   const uploadedIds = uploads
     .filter((item) => item.status === "uploaded" && item.attachmentId)
     .map((item) => item.attachmentId as string);
@@ -178,6 +158,12 @@ export function AgentTicketNewForm() {
     void submitTicket(conflictPending);
   }
 
+  function handleFormKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+      event.preventDefault();
+    }
+  }
+
   if (loading) {
     return (
       <main className={styles.page}>
@@ -193,7 +179,7 @@ export function AgentTicketNewForm() {
           <ArrowLeft size={14} aria-hidden="true" />
           <span>返回工单列表</span>
         </Link>
-        <ErrorState message={loadError} onRetry={() => window.location.reload()} />
+        <ErrorState message={loadError} onRetry={() => void ticketSummaryCtx?.refresh()} />
       </main>
     );
   }
@@ -236,7 +222,7 @@ export function AgentTicketNewForm() {
         </div>
       )}
 
-      <form className={styles.formCard} onSubmit={handleSubmit}>
+      <form className={styles.formCard} onSubmit={handleSubmit} onKeyDown={handleFormKeyDown}>
         <div className={styles.field}>
           <label htmlFor="ticket-new-text" className="ui-label">
             需求描述
@@ -286,6 +272,7 @@ export function AgentTicketNewForm() {
             </label>
             <Input
               id="ticket-new-page-path"
+              maxLength={MAX_TICKET_PAGE_PATH_LENGTH}
               placeholder="例如 /sales/orders"
               value={pagePath}
               disabled={submitting}
@@ -309,6 +296,12 @@ export function AgentTicketNewForm() {
           />
           <span>涉及金额或财务数据</span>
         </label>
+
+        {isFinanceTicket && (
+          <div className={`${styles.banner} ${styles.bannerInfo}`} role="status">
+            <span>将按财务工单处理，正文只有你、老板和财务能看到</span>
+          </div>
+        )}
 
         <div className={styles.field}>
           <span className="ui-label">附件</span>
