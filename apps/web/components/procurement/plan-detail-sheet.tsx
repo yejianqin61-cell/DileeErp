@@ -370,6 +370,14 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
   );
 
   function updateRow(index: number, patch: Partial<PlanDraftRow>) { setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row))); }
+  /** 勾「补料」：标记记在行的 `extension_data` 上。BOM 外的行顺手带出新增原因（已经写了就不动）。 */
+  function toggleReplenishment(index: number, checked: boolean) {
+    const row = rows[index];
+    if (!row) return;
+    const { replenishment: _previous, ...rest } = row.extensionData ?? {};
+    updateRow(index, { extensionData: checked ? { ...rest, replenishment: true } : rest });
+    if (checked && !row.bomItemId && !outsideBomReason.trim()) setOutsideBomReason("车间补料");
+  }
   /**
    * 「导入 BOM 参考单价」：只填空的未下单行 —— 手填过的价与已下单的行一律不动。
    *
@@ -751,6 +759,15 @@ export function PlanDetailSheet({ planId, materials, units, onClose, onSaved, on
                     <td className="plan-col-model"><Input value={row.model} disabled={row.ordered} title={row.ordered ? lockedHint : undefined} onChange={(event) => updateRow(index, { model: event.target.value })} /></td>
                     <td className="plan-col-order">
                       {orderStatusCell(row)}
+                      {/* 补料标记：随下单带到采购明细，财务毛利按这些行的实际采购金额加进订单成本。
+                          已下单的行服务端不再改 `extension_data`，所以只显示、不给勾。 */}
+                      {row.ordered ? (
+                        row.extensionData?.replenishment === true ? <div className="panel-note" data-testid={`plan-replenishment-tag-${index}`}>补料</div> : null
+                      ) : (
+                        <label className="panel-note" title="车间补料：这一行的采购金额会额外计入订单成本">
+                          <input type="checkbox" data-testid={`plan-replenishment-${index}`} aria-label={`第 ${index + 1} 行是补料`} checked={row.extensionData?.replenishment === true} onChange={(event) => toggleReplenishment(index, event.target.checked)} /> 补料
+                        </label>
+                      )}
                       {orderedCell(row) ? <div>{orderedCell(row)}</div> : null}
                       {/* 已下单但单价还是 0 —— 2026-10-11 起新单不会再出现这一档，但 10-09~10-11
                           之间按「价格待定」下过的单还在库里，它们的补价入口就在这里，所以标记留着。 */}

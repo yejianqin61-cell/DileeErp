@@ -6,7 +6,10 @@ import { materialCostOf, unitUsagePerUnit } from "./finance-report.domain";
 /**
  * 销售利润报表(毛利)的成本口径：**BOM 原料成本**（用户 R5 确认）。
  *
- * 成本金额 = Σ(单件用量 × 销售单数量 × 物料采购单价)
+ * 成本金额 = Σ(单件用量 × 销售单数量 × 物料采购单价) + 补料采购金额
+ *
+ * 补料 = 采购计划里勾了「补料」的行（标记随下单写在采购明细的 `extension_data.replenishment`）。
+ * BOM 用量算的是"本来该用多少"，车间没料了再买的那部分不在里面，按**实际采购金额**另加。
  *
  * 两条必须写清楚的取舍：
  *
@@ -17,12 +20,14 @@ import { materialCostOf, unitUsagePerUnit } from "./finance-report.domain";
  */
 export type OrderMaterialCost = {
   salesOrderId: string;
-  /** 该销售单的 BOM 原料成本；没有 BOM 或 BOM 无明细时为 0 */
+  /** 该销售单的原料成本：BOM 原料成本 + 补料采购金额 */
   cost: Prisma.Decimal;
   /** 是否有可用的 BOM 明细（BOM 存在但明细为空按「没有 BOM」处理） */
   hasBom: boolean;
   /** 缺采购价的物料（已按物料去重） */
   missingPrice: Array<{ materialCode: string; materialName: string }>;
+  /** 已经含在 `cost` 里的补料采购金额（按采购币种分列），给表尾说明用 */
+  replenishment: Array<{ currency: string; amount: Prisma.Decimal }>;
 };
 
 type CostOrder = { salesOrderId: string; quantity: Prisma.Decimal | string | number | null };
@@ -41,7 +46,7 @@ export class BomMaterialCostService {
     const result = new Map<string, OrderMaterialCost>();
     const quantityOf = new Map<string, CostOrder>();
     for (const order of orders) {
-      result.set(order.salesOrderId, { salesOrderId: order.salesOrderId, cost: new Prisma.Decimal(0), hasBom: false, missingPrice: [] });
+      result.set(order.salesOrderId, { salesOrderId: order.salesOrderId, cost: new Prisma.Decimal(0), hasBom: false, missingPrice: [], replenishment: [] });
       quantityOf.set(order.salesOrderId, order);
     }
     if (!orders.length) return result;
@@ -90,7 +95,31 @@ export class BomMaterialCostService {
       target.missingPrice = [...missing.values()];
     }
 
+    await this.addReplenishment(result);
+
     return result;
+  }
+
+  /** 补料：草稿（还没买）与已取消的采购单不算；退回的明细是软删的，自然排除。 */
+  private async addReplenishment(result: Map<string, OrderMaterialCost>): Promise<void> {
+    const rows = await this.prisma.purchaseOrderItem.findMany({
+      where: {
+        deletedAt: null,
+        extensionData: { path: ["replenishment"], equals: true },
+        purchaseOrder: { salesOrderId: { in: [...result.keys()] }, deletedAt: null, status: { notIn: ["draft", "cancelled"] } },
+      },
+      select: { amount: true, extensionData: true, purchaseOrder: { select: { salesOrderId: true, currency: true } } },
+    });
+    for (const row of rows) {
+      if ((row.extensionData as { replenishment?: unknown } | null)?.replenishment !== true) continue;
+      const target = result.get(row.purchaseOrder.salesOrderId);
+      if (!target || !row.amount) continue;
+      target.cost = target.cost.plus(row.amount);
+      const currency = row.purchaseOrder.currency ?? "CNY";
+      const entry = target.replenishment.find((item) => item.currency === currency);
+      if (entry) entry.amount = entry.amount.plus(row.amount);
+      else target.replenishment.push({ currency, amount: new Prisma.Decimal(row.amount) });
+    }
   }
 
   /**

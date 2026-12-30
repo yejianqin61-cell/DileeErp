@@ -159,7 +159,8 @@ test("finance-report.cost：一批订单一共只查两次库（避免逐单 N+1
     { salesOrderId: "so-3", quantity: dec("1") },
   ]);
   assert.equal(calls.bom.length, 1);
-  assert.equal(calls.purchaseOrderItem.length, 1);
+  // 一次取最近价、一次取补料：都是整批查，不随订单数增加。
+  assert.equal(calls.purchaseOrderItem.length, 2);
   assert.equal(costs.get("so-3").cost.toString(), "10");
 });
 
@@ -178,4 +179,28 @@ test("finance-report.cost：没有订单时不查库", async () => {
   assert.equal(costs.size, 0);
   assert.equal(calls.bom.length, 0);
   assert.equal(calls.purchaseOrderItem.length, 0);
+});
+
+test("finance-report.cost：补料行的实际采购金额加进成本，未勾补料的采购不重复计", async () => {
+  const replenishment = (amount, flag = true) => ({
+    amount: dec(amount),
+    extensionData: flag ? { replenishment: true } : {},
+    purchaseOrder: { salesOrderId: "so-1", currency: "CNY" },
+  });
+  const calls = [];
+  const prisma = {
+    bom: { findMany: async () => [{ salesOrderId: "so-1", items: [bomItem({ approvedUsage: dec("2") })] }] },
+    purchaseOrderItem: {
+      findMany: async (args) => {
+        calls.push(args);
+        return args.where.extensionData
+          ? [replenishment("300"), replenishment("50"), replenishment("999", false)]
+          : [price("m-1", "5", "2026-09-01")];
+      },
+    },
+  };
+  const costs = await new BomMaterialCostService(prisma).materialCosts([{ salesOrderId: "so-1", quantity: dec("100") }]);
+  assert.equal(costs.get("so-1").cost.toString(), "1350");
+  assert.deepEqual(costs.get("so-1").replenishment.map((item) => [item.currency, item.amount.toString()]), [["CNY", "350"]]);
+  assert.deepEqual(calls[1].where.purchaseOrder.status, { notIn: ["draft", "cancelled"] });
 });

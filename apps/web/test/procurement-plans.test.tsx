@@ -199,6 +199,31 @@ describe("采购计划明细：保存与冲突（口径 7）", () => {
   });
 });
 
+describe("采购计划明细：补料标记", () => {
+  it("勾「补料」后下单：标记先随保存写进计划行", async () => {
+    const calls = renderSheet({ items: [planItem({ supplierId: "s-1" })] });
+    await screen.findByRole("button", { name: "保存计划" });
+    await userEvent.click(screen.getByTestId("plan-replenishment-0"));
+    await userEvent.click(screen.getByTestId("plan-order"));
+
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/order"))).toBe(true));
+    const patch = calls.find((call) => call.method === "PATCH");
+    const body = JSON.parse(String(patch?.body)) as { items: Array<{ extension_data: Record<string, unknown> }> };
+    expect(body.items[0].extension_data).toEqual({ replenishment: true });
+  });
+
+  it("BOM 外的新行勾「补料」自动带出新增原因；已下单的补料行只显示标签", async () => {
+    renderSheet({ items: [planItem({ purchaseOrderItemId: "poi-1", purchaseOrderNo: "PO-1", extensionData: { replenishment: true } })] });
+    await screen.findByRole("button", { name: "保存计划" });
+    expect(screen.getByTestId("plan-replenishment-tag-0")).toHaveTextContent("补料");
+    expect(screen.queryByTestId("plan-replenishment-0")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "添加行" }));
+    await userEvent.click(screen.getByTestId("plan-replenishment-1"));
+    expect((screen.getByLabelText("BOM 外新增原因") as HTMLInputElement).value).toBe("车间补料");
+  });
+});
+
 describe("采购计划明细：已下单行（口径 6 + 设计文档 §4.1）", () => {
   const orderedItems = [
     planItem({ id: "i-1", supplierId: "s-1", purchaseOrderItemId: "poi-1", purchaseOrderNo: "PO-20260927-1" }),

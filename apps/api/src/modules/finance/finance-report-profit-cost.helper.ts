@@ -189,12 +189,26 @@ export async function querySalesGrossProfit(
   const footnotes = [
     ...scope.footnotes,
     ...footnoteLines("缺采购价物料（成本按 0 计入，毛利偏高）", [...missing.values()]),
+    ...replenishmentFootnotes(shipped, costs),
     ...footnoteLines(
       "没有 BOM 或 BOM 无明细的销售单（成本按 0 计入，毛利偏高）",
       shipped.filter((order) => !costs.get(order.id)?.hasBom).map((order) => order.orderNo),
     ),
   ];
   return { rows, footnotes };
+}
+
+/** 哪些单的成本里含补料、各多少：成本比 BOM 高出的部分要在表上说得清来历。 */
+function replenishmentFootnotes(
+  orders: ReadonlyArray<{ id: string; orderNo: string }>,
+  costs: Awaited<ReturnType<BomMaterialCostService["materialCosts"]>>,
+): string[] {
+  return footnoteLines(
+    "含补料采购金额的销售单（已计入成本；若补料用量又改进了 BOM，会重复计算）",
+    orders.flatMap((order) =>
+      (costs.get(order.id)?.replenishment ?? []).map((item) => `${order.orderNo} ${item.currency} ${item.amount.toFixed(2)}`),
+    ),
+  );
 }
 
 /** 核算表取数：一个已出货销售单一行，费用 = 原材料（BOM）+ 计件人工（日报）+ 月度管理费分摊。 */
@@ -316,6 +330,7 @@ export async function queryCostAccounting(
     "本表金额列一律为人民币本位币口径（老表没有币种列）：收入金额取销售单上的本币金额，外币订单没有本币金额时该行收入与利润留空。",
     ...footnoteLines("本币收入缺失的订单（收入金额与利润留空）", missingRevenue),
     ...footnoteLines("缺采购价物料（成本按 0 计入，毛利偏高）", [...missing.values()]),
+    ...replenishmentFootnotes(shipped, costs),
     ...footnoteLines(
       "没有 BOM 或 BOM 无明细的销售单（成本按 0 计入，毛利偏高）",
       shipped.filter((order) => !costs.get(order.id)?.hasBom).map((order) => order.orderNo),
