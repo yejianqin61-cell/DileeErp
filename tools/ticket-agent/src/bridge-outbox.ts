@@ -31,6 +31,7 @@ export interface PendingOutboxEntry {
 interface OutboxSeqState {
   nextOrder: number
   tickets: Record<string, number>
+  signatures: Record<string, string>
 }
 
 export interface BridgeOutboxOptions {
@@ -38,6 +39,7 @@ export interface BridgeOutboxOptions {
   readonly store: TicketStore
   readonly log?: (line: string) => void
   readonly now?: () => Date
+  readonly logThrottleMs?: number
   readonly writeEventFile?: (targetPath: string, event: BridgeEvent) => void
 }
 
@@ -51,6 +53,7 @@ const MAX_RELEASE = 200
 const MAX_REF = 200
 const MAX_PHASE = 80
 const MAX_NOTICE = 4_000
+const DEFAULT_LOG_THROTTLE_MS = 30_000
 
 function truncateString(value: string, maxLen: number): string {
   if (value.length <= maxLen) return value
@@ -155,8 +158,10 @@ export class BridgeOutbox {
   private readonly store: TicketStore
   private readonly log: (line: string) => void
   private readonly now: () => Date
+  private readonly logThrottleMs: number
   private readonly writeEventFile: (targetPath: string, event: BridgeEvent) => void
   private readonly lastSnapshotSignatures = new Map<string, string>()
+  private readonly lastErrorLogAt = new Map<string, number>()
   private readonly dirtySnapshots = new Set<string>()
   private seqState: OutboxSeqState | null = null
 
@@ -167,9 +172,20 @@ export class BridgeOutbox {
     this.store = options.store
     this.log = options.log ?? ((line) => console.log(line))
     this.now = options.now ?? (() => new Date())
+    this.logThrottleMs = options.logThrottleMs ?? DEFAULT_LOG_THROTTLE_MS
     this.writeEventFile =
       options.writeEventFile ?? ((targetPath, event) => writeJsonAtomic(targetPath, event))
     this.ensureDirs()
+  }
+
+  private logThrottled(key: string, line: string): void {
+    const nowMs = this.now().getTime()
+    const prev = this.lastErrorLogAt.get(key)
+    if (prev !== undefined && nowMs - prev < this.logThrottleMs) {
+      return
+    }
+    this.lastErrorLogAt.set(key, nowMs)
+    this.log(line)
   }
 
   private ensureDirs(): void {
@@ -222,16 +238,36 @@ export class BridgeOutbox {
       (raw as Record<string, unknown>).tickets !== null &&
       !Array.isArray((raw as Record<string, unknown>).tickets)
     ) {
-      const rec = raw as { nextOrder: number; tickets: Record<string, number> }
+      const rec = raw as {
+        nextOrder: number
+        tickets: Record<string, number>
+        signatures?: Record<string, unknown>
+      }
+      const signatures: Record<string, string> = {}
+      if (
+        typeof rec.signatures === 'object' &&
+        rec.signatures !== null &&
+        !Array.isArray(rec.signatures)
+      ) {
+        for (const [k, v] of Object.entries(rec.signatures)) {
+          if (typeof v === 'string') {
+            signatures[k] = v
+            if (!this.lastSnapshotSignatures.has(k)) {
+              this.lastSnapshotSignatures.set(k, v)
+            }
+          }
+        }
+      }
       const state: OutboxSeqState = {
         nextOrder: rec.nextOrder,
         tickets: { ...rec.tickets },
+        signatures,
       }
       this.seqState = state
       return state
     }
 
-    const recovered: OutboxSeqState = { nextOrder: 1, tickets: {} }
+    const recovered: OutboxSeqState = { nextOrder: 1, tickets: {}, signatures: {} }
     this.scanDirForMax(this.outboxDir, recovered)
     this.scanDirForMax(this.deadDir, recovered)
     for (const ticket of this.store.all()) {
@@ -264,6 +300,46 @@ export class BridgeOutbox {
     return { order, seq }
   }
 
+  advanceSeqTo(botTicketId: string, minSeq: number): void {
+    if (!Number.isSafeInteger(minSeq) || minSeq <= 0) return
+    try {
+      const state = this.loadSeqState()
+      const current = Math.max(
+        state.tickets[botTicketId] ?? 0,
+        this.store.get(botTicketId)?.eventSeq ?? 0,
+      )
+      if (minSeq <= current) return
+      state.tickets[botTicketId] = minSeq
+      writeJsonAtomic(this.seqPath, state)
+      try {
+        this.store.setEventSeq(botTicketId, minSeq)
+      } catch (error) {
+        this.logThrottled(
+          `event-seq:${botTicketId}`,
+          `[outbox] persist eventSeq failed ticket=${botTicketId}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    } catch (error) {
+      this.logThrottled(
+        `advance-seq:${botTicketId}`,
+        `[outbox] advance seq failed ticket=${botTicketId}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  private persistSignature(botTicketId: string, sig: string): void {
+    try {
+      const state = this.loadSeqState()
+      state.signatures[botTicketId] = sig
+      writeJsonAtomic(this.seqPath, state)
+    } catch (error) {
+      this.logThrottled(
+        `persist-sig:${botTicketId}`,
+        `[outbox] persist signature failed ticket=${botTicketId}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
   private enqueueEvent(
     ticket: StoredTicket,
     type: BridgeEventType,
@@ -286,7 +362,8 @@ export class BridgeOutbox {
       this.writeEventFile(join(this.outboxDir, fileName), event)
       return event
     } catch (error) {
-      this.log(
+      this.logThrottled(
+        `enqueue:${type}:${ticket.id}`,
         `[outbox] enqueue ${type} failed ticket=${ticket.no}: ${error instanceof Error ? error.message : String(error)}`,
       )
       return null
@@ -297,6 +374,7 @@ export class BridgeOutbox {
     ticket: StoredTicket,
     options?: { force?: boolean; at?: string },
   ): BridgeEvent | null {
+    this.loadSeqState()
     const data = buildSnapshotData(ticket)
     const sig = snapshotSignature(data)
     if (!options?.force && this.lastSnapshotSignatures.get(ticket.id) === sig) {
@@ -309,6 +387,7 @@ export class BridgeOutbox {
     }
     this.dirtySnapshots.delete(ticket.id)
     this.lastSnapshotSignatures.set(ticket.id, sig)
+    this.persistSignature(ticket.id, sig)
     return event
   }
 
@@ -360,6 +439,32 @@ export class BridgeOutbox {
       }
     }
     return flushed
+  }
+
+  peekFirst(): PendingOutboxEntry | null {
+    if (!existsSync(this.outboxDir)) return null
+    let names: string[]
+    try {
+      names = readdirSync(this.outboxDir)
+        .filter((name) => name.endsWith('.json') && !name.includes('.tmp-'))
+        .sort()
+    } catch (error) {
+      this.logThrottled(
+        'list',
+        `[outbox] list failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return null
+    }
+    for (const fileName of names) {
+      const fullPath = join(this.outboxDir, fileName)
+      const parsed = readJson(fullPath)
+      if (!isValidEvent(parsed)) {
+        this.moveToDead(fileName, 'corrupt-json')
+        continue
+      }
+      return { fileName, event: parsed }
+    }
+    return null
   }
 
   listPending(): PendingOutboxEntry[] {

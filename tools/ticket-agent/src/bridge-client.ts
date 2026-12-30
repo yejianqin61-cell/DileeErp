@@ -5,6 +5,7 @@ export interface BridgeClientOptions {
   readonly baseUrl: string
   readonly workerKey: string
   readonly fetchImpl?: typeof fetch
+  readonly timeoutMs?: number
 }
 
 export interface ClaimedWorkerCommand extends WorkerCommand {
@@ -12,10 +13,16 @@ export interface ClaimedWorkerCommand extends WorkerCommand {
   readonly leaseUntil: string
 }
 
+export interface BehindEntry {
+  readonly bot_ticket_id: string
+  readonly last_seq: number
+}
+
 export interface EventsSendResult {
   readonly ok: true
   readonly accepted: number
   readonly duplicates: number
+  readonly behind: readonly BehindEntry[]
 }
 
 export interface EventsErrorResult {
@@ -39,6 +46,7 @@ export class BridgeHttpError extends Error {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const MAX_ACK_MESSAGE = 2_000
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
 export function isLoopbackApiUrl(rawUrl: string): boolean {
   let parsed: URL
@@ -48,6 +56,9 @@ export function isLoopbackApiUrl(rawUrl: string): boolean {
     return false
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
     return false
   }
   return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
@@ -108,37 +119,59 @@ export class BridgeClient {
   private readonly baseUrl: string
   private readonly workerKey: string
   private readonly fetchImpl: typeof fetch
+  private readonly timeoutMs: number
 
   constructor(options: BridgeClientOptions) {
     this.baseUrl = trimTrailingSlash(options.baseUrl)
     this.workerKey = options.workerKey
     this.fetchImpl = options.fetchImpl ?? fetch
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   }
 
   private async post(
     path: string,
     body: unknown,
-    signal?: AbortSignal,
+    timeoutMs: number,
+    externalSignal?: AbortSignal,
   ): Promise<{ status: number; json: unknown }> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-worker-key': this.workerKey,
-      },
-      body: JSON.stringify(body),
-      ...(signal === undefined ? {} : { signal }),
-    })
-    const text = await response.text()
-    let json: unknown = null
-    if (text.length > 0) {
-      try {
-        json = JSON.parse(text)
-      } catch {
-        json = null
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error(`request timeout after ${timeoutMs}ms`)), timeoutMs)
+    const onExternalAbort = (): void => {
+      controller.abort(externalSignal?.reason)
+    }
+    if (externalSignal !== undefined) {
+      if (externalSignal.aborted) {
+        onExternalAbort()
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true })
       }
     }
-    return { status: response.status, json }
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-worker-key': this.workerKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+      const text = await response.text()
+      let json: unknown = null
+      if (text.length > 0) {
+        try {
+          json = JSON.parse(text)
+        } catch {
+          json = null
+        }
+      }
+      return { status: response.status, json }
+    } finally {
+      clearTimeout(timer)
+      if (externalSignal !== undefined) {
+        externalSignal.removeEventListener('abort', onExternalAbort)
+      }
+    }
   }
 
   async claim(input: {
@@ -147,13 +180,15 @@ export class BridgeClient {
     waitMs: number
     signal?: AbortSignal
   }): Promise<ClaimedWorkerCommand | null> {
+    const clampedWaitMs = Math.min(Math.max(Math.round(input.waitMs), 0), 20_000)
     const res = await this.post(
       '/internal/ticket-worker/claim',
       {
         worker_id: input.workerId,
         version: input.version,
-        wait_ms: Math.min(Math.max(Math.round(input.waitMs), 0), 20_000),
+        wait_ms: clampedWaitMs,
       },
+      clampedWaitMs + this.timeoutMs,
       input.signal,
     )
     if (res.status < 200 || res.status >= 300) {
@@ -176,7 +211,11 @@ export class BridgeClient {
     }
     if (outcome.data !== undefined) body.data = outcome.data
 
-    const res = await this.post(`/internal/ticket-worker/commands/${encodeURIComponent(commandId)}/ack`, body)
+    const res = await this.post(
+      `/internal/ticket-worker/commands/${encodeURIComponent(commandId)}/ack`,
+      body,
+      this.timeoutMs,
+    )
     if (res.status < 200 || res.status >= 300) {
       const info = extractErrorInfo(res.json, `HTTP ${res.status}`)
       throw new BridgeHttpError(res.status, info.code, info.message)
@@ -184,7 +223,7 @@ export class BridgeClient {
   }
 
   async sendEvents(events: readonly BridgeEvent[]): Promise<EventsSendResult | EventsErrorResult> {
-    const res = await this.post('/internal/ticket-worker/events', { events })
+    const res = await this.post('/internal/ticket-worker/events', { events }, this.timeoutMs)
     if (res.status < 200 || res.status >= 300) {
       const info = extractErrorInfo(res.json, `HTTP ${res.status}`)
       return {
@@ -194,11 +233,30 @@ export class BridgeClient {
         message: info.message,
       }
     }
-    const data = (res.json as { data?: { accepted?: unknown; duplicates?: unknown } } | null)?.data
+    const data = (
+      res.json as { data?: { accepted?: unknown; duplicates?: unknown; behind?: unknown } } | null
+    )?.data
+    const behind: BehindEntry[] = []
+    if (Array.isArray(data?.behind)) {
+      for (const item of data.behind) {
+        if (typeof item === 'object' && item !== null) {
+          const rec = item as Record<string, unknown>
+          if (
+            typeof rec.bot_ticket_id === 'string' &&
+            typeof rec.last_seq === 'number' &&
+            Number.isSafeInteger(rec.last_seq) &&
+            rec.last_seq >= 0
+          ) {
+            behind.push({ bot_ticket_id: rec.bot_ticket_id, last_seq: rec.last_seq })
+          }
+        }
+      }
+    }
     return {
       ok: true,
       accepted: typeof data?.accepted === 'number' ? data.accepted : events.length,
       duplicates: typeof data?.duplicates === 'number' ? data.duplicates : 0,
+      behind,
     }
   }
 
@@ -208,12 +266,16 @@ export class BridgeClient {
     queueLength: number
     currentTicketNo: string | null
   }): Promise<void> {
-    const res = await this.post('/internal/ticket-worker/heartbeat', {
-      worker_id: input.workerId,
-      version: input.version,
-      queue_length: Math.max(0, Math.round(input.queueLength)),
-      current_ticket_no: input.currentTicketNo,
-    })
+    const res = await this.post(
+      '/internal/ticket-worker/heartbeat',
+      {
+        worker_id: input.workerId,
+        version: input.version,
+        queue_length: Math.max(0, Math.round(input.queueLength)),
+        current_ticket_no: input.currentTicketNo,
+      },
+      this.timeoutMs,
+    )
     if (res.status < 200 || res.status >= 300) {
       const info = extractErrorInfo(res.json, `HTTP ${res.status}`)
       throw new BridgeHttpError(res.status, info.code, info.message)

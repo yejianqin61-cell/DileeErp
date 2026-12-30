@@ -31,10 +31,6 @@ const DEFAULT_BACKOFF_MAX_MS = 30_000
 const DEFAULT_AUTH_RETRY_MS = 30_000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError'
-}
-
 export class BridgeWorker {
   private readonly client: BridgeClient
   private readonly outbox: BridgeOutbox
@@ -52,6 +48,7 @@ export class BridgeWorker {
   private readonly log: (line: string) => void
 
   private stopping = false
+  private claimStopping = false
   private started = false
   private unsubscribeStore: (() => void) | null = null
   private claimAbort: AbortController | null = null
@@ -59,6 +56,9 @@ export class BridgeWorker {
   private outboxLoopPromise: Promise<void> | null = null
   private heartbeatLoopPromise: Promise<void> | null = null
   private readonly sleepWakers = new Set<() => void>()
+  private readonly claimSleepWakers = new Set<() => void>()
+  private readonly lastProgressPhase = new Map<string, string>()
+  private readonly behindResyncKeys = new Set<string>()
 
   constructor(options: BridgeWorkerOptions) {
     this.client = options.client
@@ -96,17 +96,52 @@ export class BridgeWorker {
     })
   }
 
+  private sleepClaim(ms: number): Promise<void> {
+    if (this.stopping || this.claimStopping || ms <= 0) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        this.claimSleepWakers.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      this.claimSleepWakers.add(done)
+    })
+  }
+
   private wakeAllSleeps(): void {
     for (const wake of [...this.sleepWakers]) {
       wake()
+    }
+    this.wakeClaimSleeps()
+  }
+
+  private wakeClaimSleeps(): void {
+    for (const wake of [...this.claimSleepWakers]) {
+      wake()
+    }
+  }
+
+  private handleTicketChange(ticket: ReturnType<TicketStore['all']>[number]): void {
+    this.outbox.enqueueSnapshot(ticket)
+    if (ticket.state === 'building' && ticket.progress != null) {
+      const phase = ticket.progress.phase
+      if (phase !== this.lastProgressPhase.get(ticket.id)) {
+        this.lastProgressPhase.set(ticket.id, phase)
+        this.outbox.enqueueProgress(ticket, phase, ticket.progress.filesChanged)
+      }
+    } else {
+      this.lastProgressPhase.delete(ticket.id)
     }
   }
 
   private enqueueStartupSnapshots(): void {
     const tickets = this.store.all()
     for (const ticket of tickets) {
-      if (typeof ticket.webTicketId === 'string' && ticket.webTicketId.length > 0) {
-        this.outbox.enqueueSnapshot(ticket, { force: true })
+      const isWeb = typeof ticket.webTicketId === 'string' && ticket.webTicketId.length > 0
+      const hasSeq = typeof ticket.eventSeq === 'number' && ticket.eventSeq > 0
+      if (isWeb || hasSeq) {
+        this.outbox.enqueueSnapshot(ticket)
       }
     }
   }
@@ -115,9 +150,10 @@ export class BridgeWorker {
     if (this.started) return
     this.started = true
     this.stopping = false
+    this.claimStopping = false
 
     this.unsubscribeStore = this.store.onChange((ticket) => {
-      this.outbox.enqueueSnapshot(ticket)
+      this.handleTicketChange(ticket)
     })
     this.enqueueStartupSnapshots()
 
@@ -126,19 +162,45 @@ export class BridgeWorker {
     this.heartbeatLoopPromise = this.runHeartbeatLoop()
   }
 
-  async stop(): Promise<void> {
+  async stopClaiming(): Promise<void> {
     if (!this.started) return
-    this.stopping = true
+    this.claimStopping = true
     this.claimAbort?.abort()
-    this.wakeAllSleeps()
+    this.wakeClaimSleeps()
     if (this.claimLoopPromise !== null) {
       await this.claimLoopPromise
+      this.claimLoopPromise = null
     }
+  }
+
+  async flushOutbox(timeoutMs = 5_000): Promise<void> {
+    if (!this.started) return
+    const deadline = Date.now() + Math.max(0, timeoutMs)
+    while (!this.stopping && Date.now() < deadline) {
+      if (this.outbox.dirtySnapshotCount() > 0) {
+        this.outbox.flushDirtySnapshots()
+      }
+      if (this.outbox.peekFirst() === null && this.outbox.dirtySnapshotCount() === 0) {
+        return
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      await this.sleep(Math.min(50, remaining))
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (!this.started) return
+    await this.stopClaiming()
+    this.stopping = true
+    this.wakeAllSleeps()
     if (this.outboxLoopPromise !== null) {
       await this.outboxLoopPromise
+      this.outboxLoopPromise = null
     }
     if (this.heartbeatLoopPromise !== null) {
       await this.heartbeatLoopPromise
+      this.heartbeatLoopPromise = null
     }
     this.unsubscribeStore?.()
     this.unsubscribeStore = null
@@ -147,7 +209,7 @@ export class BridgeWorker {
 
   private async runClaimLoop(): Promise<void> {
     let failureAttempt = 0
-    while (!this.stopping) {
+    while (!this.stopping && !this.claimStopping) {
       const controller = new AbortController()
       this.claimAbort = controller
       try {
@@ -158,9 +220,9 @@ export class BridgeWorker {
           signal: controller.signal,
         })
         failureAttempt = 0
-        if (this.stopping) break
+        if (this.stopping || this.claimStopping) break
         if (command === null) {
-          await this.sleep(this.idlePollMs)
+          await this.sleepClaim(this.idlePollMs)
           continue
         }
         const outcome = await this.coordinator.executeCommand(command)
@@ -176,10 +238,10 @@ export class BridgeWorker {
           }
         }
       } catch (error) {
-        if (this.stopping || isAbortError(error)) break
+        if (this.stopping || this.claimStopping) break
         if (error instanceof BridgeHttpError && (error.status === 401 || error.status === 404)) {
           this.log(`[bridge] claim 密钥或开关不匹配 status=${error.status}`)
-          await this.sleep(this.authRetryMs)
+          await this.sleepClaim(this.authRetryMs)
           continue
         }
         const delay = this.computeBackoff(failureAttempt)
@@ -187,7 +249,7 @@ export class BridgeWorker {
         this.log(
           `[bridge] claim failed (retry in ${delay}ms): ${error instanceof Error ? error.message : String(error)}`,
         )
-        await this.sleep(delay)
+        await this.sleepClaim(delay)
       } finally {
         if (this.claimAbort === controller) {
           this.claimAbort = null
@@ -198,18 +260,55 @@ export class BridgeWorker {
 
   private async runOutboxLoop(): Promise<void> {
     let failureAttempt = 0
+    let dirtyFailureAttempt = 0
+    let nextDirtyFlushAt = 0
     while (!this.stopping) {
-      this.outbox.flushDirtySnapshots()
-      const pending = this.outbox.listPending()
-      if (pending.length === 0) {
+      if (this.outbox.dirtySnapshotCount() > 0 && Date.now() >= nextDirtyFlushAt) {
+        const prevDirty = this.outbox.dirtySnapshotCount()
+        this.outbox.flushDirtySnapshots()
+        const remainingDirty = this.outbox.dirtySnapshotCount()
+        if (remainingDirty > 0 && remainingDirty >= prevDirty) {
+          const delay = this.computeBackoff(dirtyFailureAttempt)
+          dirtyFailureAttempt += 1
+          nextDirtyFlushAt = Date.now() + delay
+        } else {
+          dirtyFailureAttempt = 0
+          nextDirtyFlushAt = 0
+        }
+      }
+
+      const entry = this.outbox.peekFirst()
+      if (entry === null) {
         await this.sleep(this.idlePollMs)
         continue
       }
 
-      const entry = pending[0]!
       try {
         const result = await this.client.sendEvents([entry.event])
         if (result.ok) {
+          const eventKey = `${entry.event.bot_ticket_id}:${entry.event.seq}`
+          const isResyncEvent = this.behindResyncKeys.delete(eventKey)
+          if (result.behind.length > 0) {
+            const handled = new Set<string>()
+            for (const item of result.behind) {
+              if (handled.has(item.bot_ticket_id)) continue
+              handled.add(item.bot_ticket_id)
+              this.outbox.advanceSeqTo(item.bot_ticket_id, item.last_seq)
+              if (isResyncEvent) {
+                this.log(
+                  `[bridge] behind reported on resync snapshot ticket=${item.bot_ticket_id} last_seq=${item.last_seq}`,
+                )
+                continue
+              }
+              const ticket = this.store.get(item.bot_ticket_id)
+              if (ticket !== null) {
+                const resync = this.outbox.enqueueSnapshot(ticket, { force: true })
+                if (resync !== null) {
+                  this.behindResyncKeys.add(`${resync.bot_ticket_id}:${resync.seq}`)
+                }
+              }
+            }
+          }
           this.outbox.remove(entry.fileName)
           failureAttempt = 0
           continue
@@ -219,7 +318,12 @@ export class BridgeWorker {
           await this.sleep(this.authRetryMs)
           continue
         }
-        if (result.status === 400 || (result.status === 409 && result.code === 'TICKET_UNKNOWN')) {
+        const isPermanentEventError =
+          result.status >= 400 &&
+          result.status < 500 &&
+          result.status !== 408 &&
+          result.status !== 429
+        if (isPermanentEventError) {
           this.outbox.moveToDead(entry.fileName, `${result.status}:${result.code ?? 'rejected'}`)
           failureAttempt = 0
           continue
@@ -231,6 +335,7 @@ export class BridgeWorker {
         )
         await this.sleep(delay)
       } catch (error) {
+        if (this.stopping) break
         const delay = this.computeBackoff(failureAttempt)
         failureAttempt += 1
         this.log(
@@ -241,7 +346,7 @@ export class BridgeWorker {
     }
   }
 
-  private async sendHeartbeatOnce(): Promise<void> {
+  private async sendHeartbeatOnce(): Promise<boolean> {
     const tickets = this.store.all()
     const current = tickets.find((t) => t.state === 'building' || t.state === 'deploying') ?? null
     const queueLength = tickets.filter((t) => t.state === 'queued' || t.state === 'building').length
@@ -252,21 +357,31 @@ export class BridgeWorker {
         queueLength,
         currentTicketNo: current?.no ?? null,
       })
+      return true
     } catch (error) {
       if (error instanceof BridgeHttpError && (error.status === 401 || error.status === 404)) {
         this.log(`[bridge] heartbeat 密钥或开关不匹配 status=${error.status}`)
-        return
+        return false
       }
       this.log(
         `[bridge] heartbeat failed: ${error instanceof Error ? error.message : String(error)}`,
       )
+      return false
     }
   }
 
   private async runHeartbeatLoop(): Promise<void> {
+    let failureAttempt = 0
     while (!this.stopping) {
-      await this.sendHeartbeatOnce()
-      await this.sleep(this.heartbeatIntervalMs)
+      const ok = await this.sendHeartbeatOnce()
+      if (ok) {
+        failureAttempt = 0
+        await this.sleep(this.heartbeatIntervalMs)
+      } else {
+        const delay = Math.min(this.heartbeatIntervalMs, this.computeBackoff(failureAttempt))
+        failureAttempt += 1
+        await this.sleep(delay)
+      }
     }
   }
 }

@@ -138,6 +138,9 @@ export function readConfig(env: NodeJS.ProcessEnv): Config | { missing: string[]
     missing.push('TICKET_WORKER_KEY')
   }
   if (!deepseekKey) missing.push('DEEPSEEK_API_KEY')
+  if (bridgeEnabled && ticketWorkerKey.length < 32) {
+    missing.push('TICKET_WORKER_KEY（至少 32 字符）')
+  }
   if ((bridgeEnabled || env.TICKET_API_URL?.trim()) && !isLoopbackApiUrl(ticketApiUrl)) {
     missing.push('TICKET_API_URL（仅允许 127.0.0.1、localhost、::1）')
   }
@@ -199,6 +202,27 @@ export function readConfig(env: NodeJS.ProcessEnv): Config | { missing: string[]
 
 function log(line: string): void {
   console.log(`${new Date().toISOString()} ${line}`)
+}
+
+export async function runShutdownSequence(deps: {
+  stopFeishu?: () => void
+  bridgeWorker?: {
+    stopClaiming(): Promise<void>
+    flushOutbox(timeoutMs?: number): Promise<void>
+    stop(): Promise<void>
+  } | null
+  coordinator: { drain(): Promise<void> }
+  flushTimeoutMs?: number
+}): Promise<void> {
+  deps.stopFeishu?.()
+  if (deps.bridgeWorker != null) {
+    await deps.bridgeWorker.stopClaiming()
+  }
+  await deps.coordinator.drain()
+  if (deps.bridgeWorker != null) {
+    await deps.bridgeWorker.flushOutbox(deps.flushTimeoutMs ?? 5_000)
+    await deps.bridgeWorker.stop()
+  }
 }
 
 async function main(): Promise<void> {
@@ -276,7 +300,7 @@ async function main(): Promise<void> {
           .all()
           .find((item) => item.chatId === target || item.turns.some((turn) => turn.messageId === target)) ??
         null
-      if (ticket !== null) {
+      if (ticket !== null && ticket.chatId.startsWith('web:')) {
         bridgeOutbox.enqueueNotice(ticket, text)
       }
     },
@@ -409,13 +433,12 @@ async function main(): Promise<void> {
     if (shuttingDown) return
     shuttingDown = true
     log(`[main] 收到 ${signal}，停止接新消息，等待当前 run 结束`)
-    handle?.stop()
-    void (async () => {
-      if (bridgeWorker !== null) {
-        await bridgeWorker.stop()
-      }
-      await coordinator.drain()
-    })()
+    void runShutdownSequence({
+      stopFeishu: () => handle?.stop(),
+      bridgeWorker,
+      coordinator,
+      flushTimeoutMs: 5_000,
+    })
       .then(() => {
         log('[main] 队列已排空，退出')
         process.exit(0)
