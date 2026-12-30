@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
@@ -253,7 +253,7 @@ describe("U4 独立对抗性回归（通过用例）", () => {
       if (ms === 60_000) activeTimers += 1;
       return origSetInterval(fn, ms, ...args);
     }) as typeof setInterval);
-    vi.spyOn(globalThis, "clearInterval").mockImplementation((id: ReturnType<typeof setInterval> | undefined) => {
+    vi.spyOn(globalThis, "clearInterval").mockImplementation((id: Parameters<typeof clearInterval>[0]) => {
       if (id !== undefined) activeTimers = Math.max(0, activeTimers - 1);
       return origClearInterval(id);
     });
@@ -341,5 +341,179 @@ describe("U4 独立对抗性回归（通过用例）", () => {
     await userEvent.click(screen.getByRole("button", { name: "提交需求" }));
     await waitFor(() => expect(navMock.push).toHaveBeenCalledWith("/agent/tickets/tk-ok"));
     expect(Object.keys(bodies[1]).sort()).toEqual(["client_request_id", "text"]);
+  });
+
+  it("CE-A1 翻页在途收推送且翻页 500 时，加载更多失败提示不被静默刷新抹掉", async () => {
+    const page1 = Array.from({ length: 50 }, (_, idx) =>
+      makeItem({
+        id: `todo-${idx + 1}`,
+        ticket_no: `T-${String(idx + 1).padStart(4, "0")}`,
+        title: `待办工单 ${idx + 1}`,
+        display_status: "awaiting_acceptance",
+      }),
+    );
+    let rejectPage2: (() => void) | null = null;
+    let todoPage1Calls = 0;
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary({ action_required: 55 }))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("scope") === "action_required") {
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            todoPage1Calls += 1;
+            return HttpResponse.json({ data: { items: page1, next_cursor: "c-50" }, meta: {} });
+          }
+          return new Promise<Response>((resolve) => {
+            rejectPage2 = () =>
+              resolve(HttpResponse.json({ error: { code: "INTERNAL_ERROR", message: "boom" } }, { status: 500 }));
+          });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+    const section = await screen.findByTestId("ticket-action-required-section");
+    await userEvent.click(within(section).getByRole("button", { name: /查看全部/ }));
+    await userEvent.click(await within(section).findByRole("button", { name: "加载更多" }));
+
+    await waitFor(() => expect(rejectPage2).not.toBeNull());
+    const page1CallsBefore = todoPage1Calls;
+
+    await act(async () => {
+      streamMock.handlers?.onEvent({
+        ticket_id: "todo-1",
+        ticket_no: "T-0001",
+        display_status: "awaiting_acceptance",
+        updated_at: "2026-12-30T10:10:00.000Z",
+      });
+      await new Promise((r) => setTimeout(r, 600));
+    });
+
+    await act(async () => {
+      rejectPage2?.();
+    });
+
+    await waitFor(() => expect(todoPage1Calls).toBeGreaterThan(page1CallsBefore));
+    const loadMoreErr = await within(section).findByTestId("ticket-todo-load-more-error");
+    expect(loadMoreErr).toHaveAttribute("role", "alert");
+    expect(loadMoreErr).toHaveTextContent("没有加载出来");
+    expect(within(loadMoreErr).getByRole("button", { name: "重试" })).toBeVisible();
+    expect(within(section).queryByTestId("ticket-action-required-error")).toBeNull();
+  });
+
+  it("CE-A2 加载更多失败后点击重试应请求失败的那一页并合并到 55 条", async () => {
+    const page1 = Array.from({ length: 50 }, (_, idx) =>
+      makeItem({
+        id: `todo-${idx + 1}`,
+        ticket_no: `T-${String(idx + 1).padStart(4, "0")}`,
+        title: `待办工单 ${idx + 1}`,
+        display_status: "awaiting_acceptance",
+      }),
+    );
+    const page2 = Array.from({ length: 5 }, (_, idx) =>
+      makeItem({
+        id: `todo-${51 + idx}`,
+        ticket_no: `T-${String(51 + idx).padStart(4, "0")}`,
+        title: `待办工单 ${51 + idx}`,
+        display_status: "needs_info",
+      }),
+    );
+    let page2Calls = 0;
+
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary({ action_required: 55 }))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("scope") === "action_required") {
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            return HttpResponse.json({ data: { items: page1, next_cursor: "c-50" }, meta: {} });
+          }
+          page2Calls += 1;
+          if (page2Calls === 1) {
+            return HttpResponse.json({ error: { code: "INTERNAL_ERROR", message: "boom" } }, { status: 500 });
+          }
+          return HttpResponse.json({ data: { items: page2, next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+    const section = await screen.findByTestId("ticket-action-required-section");
+    await userEvent.click(within(section).getByRole("button", { name: /查看全部/ }));
+    await userEvent.click(await within(section).findByRole("button", { name: "加载更多" }));
+
+    const loadMoreErr = await within(section).findByTestId("ticket-todo-load-more-error");
+    expect(loadMoreErr).toHaveTextContent("没有加载出来");
+    await userEvent.click(within(loadMoreErr).getByRole("button", { name: "重试" }));
+
+    await waitFor(() => {
+      expect(within(section).getAllByTestId("ticket-action-required-item")).toHaveLength(55);
+    });
+    expect(page2Calls).toBe(2);
+    expect(within(section).queryByTestId("ticket-todo-load-more-error")).toBeNull();
+    expect(within(section).getByText("待办工单 55")).toBeVisible();
+  });
+
+  it("CE-A3 汇总取不到但已知没有下一页时，标题显示准确条数不加 +", async () => {
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () =>
+        HttpResponse.json({ error: { code: "INTERNAL_ERROR", message: "down" } }, { status: 500 }),
+      ),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({
+            data: {
+              items: [
+                makeItem({ id: "t-1", ticket_no: "T-0001", title: "待办一", display_status: "needs_info" }),
+                makeItem({ id: "t-2", ticket_no: "T-0002", title: "待办二", display_status: "awaiting_acceptance" }),
+              ],
+              next_cursor: null,
+            },
+            meta: {},
+          });
+        }
+        return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+      }),
+    );
+
+    renderList();
+    const section = await screen.findByTestId("ticket-action-required-section");
+    const heading = within(section).getByRole("heading", { name: /等你处理/ });
+    expect(heading).toHaveTextContent("2");
+    expect(heading.textContent).not.toContain("+");
+  });
+
+  it("CE-A7 双击非链接单元格只触发一次跳转", async () => {
+    server.use(
+      http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary({ action_required: 0 }))),
+      http.get("/api/v1/business-query/tickets", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "action_required") {
+          return HttpResponse.json({ data: { items: [], next_cursor: null }, meta: {} });
+        }
+        return HttpResponse.json({
+          data: {
+            items: [makeItem({ id: "row-dbl", ticket_no: "T-0307", title: "双击测试工单" })],
+            next_cursor: null,
+          },
+          meta: {},
+        });
+      }),
+    );
+
+    renderList();
+    const row = await screen.findByTestId("ticket-row");
+    const ticketNoCell = within(row).getByText("T-0307");
+    const link = within(row).getByRole("link", { name: "双击测试工单" });
+    const linkClickSpy = vi.fn((event: MouseEvent) => event.preventDefault());
+    link.addEventListener("click", linkClickSpy);
+
+    fireEvent.click(ticketNoCell, { detail: 1 });
+    fireEvent.click(ticketNoCell, { detail: 2 });
+    expect(linkClickSpy).toHaveBeenCalledTimes(1);
   });
 });

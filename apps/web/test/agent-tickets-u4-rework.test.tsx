@@ -248,11 +248,14 @@ describe("U4 返工项回归", () => {
       ),
     ];
 
+    let todoRequestCount = 0;
+
     server.use(
       http.get("/api/v1/business-query/tickets/summary", () => HttpResponse.json(makeSummary({ action_required: 55 }))),
       http.get("/api/v1/business-query/tickets", ({ request }) => {
         const url = new URL(request.url);
         if (url.searchParams.get("scope") === "action_required") {
+          todoRequestCount += 1;
           const cursor = url.searchParams.get("cursor");
           if (!cursor) {
             return HttpResponse.json({ data: { items: page1, next_cursor: "cursor-50" }, meta: {} });
@@ -277,6 +280,7 @@ describe("U4 返工项回归", () => {
     });
     expect(within(section).getByText("待办工单 55")).toBeVisible();
 
+    const requestsBefore = todoRequestCount;
     await act(async () => {
       streamMock.handlers?.onEvent({
         ticket_id: "todo-55",
@@ -284,8 +288,10 @@ describe("U4 返工项回归", () => {
         display_status: "needs_info",
         updated_at: "2026-12-30T10:10:00.000Z",
       });
+      await new Promise((r) => setTimeout(r, 700));
     });
 
+    await waitFor(() => expect(todoRequestCount).toBeGreaterThanOrEqual(requestsBefore + 2));
     await waitFor(() => {
       expect(within(section).getAllByTestId("ticket-action-required-item")).toHaveLength(55);
     });

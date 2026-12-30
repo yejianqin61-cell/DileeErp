@@ -74,6 +74,7 @@ export function AgentTicketsList() {
   const [todoNextCursor, setTodoNextCursor] = useState<string | null>(null);
   const [todoLoadingMore, setTodoLoadingMore] = useState(false);
   const [todoError, setTodoError] = useState(false);
+  const [todoLoadMoreError, setTodoLoadMoreError] = useState(false);
   const [todoExpanded, setTodoExpanded] = useState(false);
   const [timeNow, setTimeNow] = useState(() => Date.now());
   const [items, setItems] = useState<TicketListItem[]>([]);
@@ -87,6 +88,7 @@ export function AgentTicketsList() {
   const todoSeqRef = useRef(0);
   const todoItemsRef = useRef<TicketListItem[]>([]);
   const todoNextCursorRef = useRef<string | null>(null);
+  const todoFailedFromCountRef = useRef<number | null>(null);
   const todoRefreshInFlightRef = useRef(false);
   const todoLoadMoreInFlightRef = useRef(false);
   const todoPendingRefreshRef = useRef(false);
@@ -166,6 +168,13 @@ export function AgentTicketsList() {
       setTodoItems(collected);
       setTodoNextCursor(finalCursor);
       setTodoError(false);
+      if (
+        !finalCursor ||
+        (todoFailedFromCountRef.current !== null && collected.length > todoFailedFromCountRef.current)
+      ) {
+        todoFailedFromCountRef.current = null;
+        setTodoLoadMoreError(false);
+      }
     } catch {
       if (!mountedRef.current || seq !== todoSeqRef.current) return;
       setTodoError(true);
@@ -195,6 +204,8 @@ export function AgentTicketsList() {
     }
     const cursor = todoNextCursorRef.current;
     if (!cursor) {
+      todoFailedFromCountRef.current = null;
+      setTodoLoadMoreError(false);
       setTodoLoadingMore(false);
       return;
     }
@@ -216,10 +227,12 @@ export function AgentTicketsList() {
       todoNextCursorRef.current = normalized.next_cursor;
       setTodoItems(merged);
       setTodoNextCursor(normalized.next_cursor);
-      setTodoError(false);
+      todoFailedFromCountRef.current = null;
+      setTodoLoadMoreError(false);
     } catch {
       if (!mountedRef.current || seq !== todoSeqRef.current) return;
-      setTodoError(true);
+      todoFailedFromCountRef.current = todoItemsRef.current.length;
+      setTodoLoadMoreError(true);
     } finally {
       if (seq === todoSeqRef.current) {
         todoLoadMoreInFlightRef.current = false;
@@ -562,6 +575,7 @@ export function AgentTicketsList() {
   }
 
   function handleRowClick(event: MouseEvent<HTMLTableRowElement>) {
+    if (event.detail > 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("a, button")) return;
     if (event.button !== 0 || event.altKey) return;
@@ -594,7 +608,12 @@ export function AgentTicketsList() {
   const hasMoreTodos = todoItems.length > TODO_PREVIEW_LIMIT || Boolean(todoNextCursor);
   const todoTotalCount =
     summary !== null ? Math.max(summary.action_required, todoItems.length) : null;
-  const todoCountLabel = todoTotalCount !== null ? String(todoTotalCount) : `${todoItems.length}+`;
+  const todoCountLabel =
+    todoTotalCount !== null
+      ? String(todoTotalCount)
+      : todoNextCursor
+        ? `${todoItems.length}+`
+        : String(todoItems.length);
   const expandButtonLabel = todoNextCursor
     ? todoTotalCount !== null
       ? `查看全部 ${todoTotalCount} 条`
@@ -750,17 +769,37 @@ export function AgentTicketsList() {
                     >
                       收起
                     </button>
-                    {todoNextCursor && (
-                      <button
-                        type="button"
-                        className={styles.todoExpandBtn}
-                        disabled={todoLoadingMore}
-                        onClick={() => void runLoadMoreTodos()}
-                        data-testid="ticket-todo-load-more"
-                      >
-                        {todoLoadingMore ? "加载中..." : "加载更多"}
-                      </button>
-                    )}
+                    {todoNextCursor &&
+                      (todoLoadMoreError ? (
+                        <span
+                          className={styles.todoAlertRow}
+                          role="alert"
+                          data-testid="ticket-todo-load-more-error"
+                        >
+                          <span className={styles.todoAlertMain}>
+                            <AlertTriangle size={14} aria-hidden="true" />
+                            <span>没有加载出来</span>
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.todoRetryBtn}
+                            disabled={todoLoadingMore}
+                            onClick={() => void runLoadMoreTodos()}
+                          >
+                            重试
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.todoExpandBtn}
+                          disabled={todoLoadingMore}
+                          onClick={() => void runLoadMoreTodos()}
+                          data-testid="ticket-todo-load-more"
+                        >
+                          {todoLoadingMore ? "加载中..." : "加载更多"}
+                        </button>
+                      ))}
                   </>
                 )}
               </div>
