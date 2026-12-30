@@ -316,6 +316,7 @@ export function buildInsufficientInventoryError(
       quantity?: string;
       available_before: Prisma.Decimal;
       available_after: Prisma.Decimal;
+      held_by_others?: Array<{ order_no: string; quantity: string }>;
     }>;
   },
   label = "",
@@ -328,9 +329,15 @@ export function buildInsufficientInventoryError(
   const requested = first.quantity;
   const shortfall = first.available_after.negated().toString();
   const more = bad.length > 1 ? `；另有 ${bad.length - 1} 个物料同样不足` : "";
+  // 仓里有料、但在别的订单名下：说清在谁那里、从哪个入口调。
+  const held = first.held_by_others ?? [];
+  const scope = held.length ? "本订单可领" : "当前可领";
+  const heldText = held.length
+    ? `其他订单名下另有 ${held.slice(0, 3).map((row) => `${row.order_no} ${row.quantity}${unit}`).join("、")}${held.length > 3 ? " 等" : ""}，要用请走「从其他生产订单调料」`
+    : "请先补货，或把数量改到可领范围内";
   return new UnprocessableEntityException({
     code: "INSUFFICIENT_INVENTORY",
-    message: `${label}原料库存不足：${material} 当前可领 ${available}${unit}、本次需领 ${requested}${unit}、还差 ${shortfall}${unit}${more}。请先补货，或把数量改到可领范围内`,
+    message: `${label}原料库存不足：${material} ${scope} ${available}${unit}、本次需领 ${requested}${unit}、还差 ${shortfall}${unit}${more}。${heldText}`,
     details: bad.map((line) => ({
       material_id: line.material_id,
       material_name: line.material_name,
@@ -338,6 +345,7 @@ export function buildInsufficientInventoryError(
       available_quantity: line.available_before.toString(),
       requested_quantity: line.quantity,
       shortfall_quantity: line.available_after.negated().toString(),
+      held_by_others: line.held_by_others ?? [],
     })),
   });
 }

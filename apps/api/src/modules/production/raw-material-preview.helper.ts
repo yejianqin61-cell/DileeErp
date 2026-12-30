@@ -3,7 +3,7 @@
  *
  * 从 `raw-material-movements.service.ts` 拆出，计算每行物料的：
  *   - 有效单位（显式 `unit_id` > BOM 单位 > 默认单位）与跨订单来源可用量硬门禁；
- *   - 供应商分档结存与全局/分档可用余量；
+ *   - 可用余量：普通行只算本订单名下与通用库存（见 `raw-material-own-stock.helper.ts`），跨订单行看全仓与来源可用量；
  *   - 采购下单量、实际已过账入库量、已领量与打印件同名余下数量；
  *   - 非 BOM 告警（`MATERIAL_NOT_IN_BOM_WARNING`）与超领告警（`OVER_ISSUE_WARNING`）。
  */
@@ -18,6 +18,7 @@ import {
   normalizeMovementQuantity,
   requireCrossOrderSource,
 } from "./raw-material-cross-order.helper";
+import { isSharedMaterial, ownOrderStock } from "./raw-material-own-stock.helper";
 
 export type SlipQuantityCalculator = {
   issueReferenceQuantity: (actualInboundQuantity: number, bomQuantity: number | null) => number | null;
@@ -106,9 +107,13 @@ export async function buildRawMaterialPreviewLines(params: {
       throw new UnprocessableEntityException({ code: "INVALID_MATERIAL_MOVEMENT_LINE", message: "同一物料 + 同一单位 + 同一供应商 + 同一来源订单只能有一行：请合并数量后再保存", details: [] });
     }
     seen.add(dedupKey);
-    const availableBefore = line.supplier_id
+    const warehouseStock = line.supplier_id
       ? await inventory.rawMaterialBalanceBySupplier(client, material.id, resolvedUnitId, line.supplier_id)
       : await inventory.rawMaterialBalance(client, material.id, resolvedUnitId);
+    // 仓里没那么多料时仍以全仓实物数为上限。
+    const ownStock = crossOrder || isSharedMaterial(material.name) ? null : await ownOrderStock(client, { orderNo: order.orderNo, materialId: material.id, unitId: resolvedUnitId, supplierId: line.supplier_id ?? null, excludeMovementId });
+    const limitedByOrder = ownStock !== null && ownStock.available.lessThan(warehouseStock);
+    const availableBefore = limitedByOrder ? ownStock.available : warehouseStock;
     const issued = await client.inventoryFact.aggregate({
       where: {
         productionOrderId: order.id,
@@ -175,6 +180,7 @@ export async function buildRawMaterialPreviewLines(params: {
       approved_usage: approvedQuantity?.toString() ?? null,
       available_before: availableBefore,
       available_after: availableBefore.minus(quantity),
+      held_by_others: limitedByOrder ? ownStock.others : [],
       inventory_quantity: availableBefore.toString(),
       purchase_received_quantity: purchaseReceived.toString(),
       actual_inbound_quantity: purchaseReceived.toString(),

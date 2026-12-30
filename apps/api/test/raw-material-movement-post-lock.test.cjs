@@ -34,8 +34,8 @@ function harness({ status = "pending_outbound", documentType = "issue" } = {}) {
     $queryRaw: async () => { throw new Error(VOID_ERROR); },
     $executeRaw: async () => { executeRawCalls.push("lock"); return 1; },
     rawMaterialMovement: { findFirst: async () => movement, update: async ({ data }) => ({ ...movement, ...data }) },
-    rawMaterialMovementRisk: { create: async () => ({}) },
-    inventoryFact: { create: async ({ data }) => { createdFacts.push(data); return data; }, aggregate: async () => ({ _sum: { quantityDelta: new Prisma.Decimal("0") } }) },
+    rawMaterialMovementRisk: { findMany: async () => [], create: async () => ({}) },
+    inventoryFact: { findMany: async () => [{ orderNo: null, supplierId: null, quantityDelta: new Prisma.Decimal("100") }], create: async ({ data }) => { createdFacts.push(data); return data; }, aggregate: async () => ({ _sum: { quantityDelta: new Prisma.Decimal("0") } }) },
     material: { findFirst: async () => ({ id: "material-1", name: "原料A", materialCode: "MAT-1", defaultUnitId: "unit-1", materialType: "raw_material", isActive: true }) },
     // 跨订单/显式单位领料会按 unit_id 查单位；普通领料也走同一条 previewLines。
     unit: { findFirst: async () => ({ id: "unit-1", name: "个" }) },
@@ -55,6 +55,7 @@ function harness({ status = "pending_outbound", documentType = "issue" } = {}) {
     purchaseOrderItem: tx.purchaseOrderItem,
     rawMaterialInbound: tx.rawMaterialInbound,
     inventoryFact: tx.inventoryFact,
+    rawMaterialMovementRisk: tx.rawMaterialMovementRisk,
   };
   const service = new RawMaterialMovementsService(prisma, audit, {
     rawMaterialBalance: async () => new Prisma.Decimal("100"),

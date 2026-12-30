@@ -81,7 +81,8 @@ async function previewLine(overrides = {}) {
   const prisma = {
     material: { findFirst: async () => ({ id: "material-1", name: "伞骨", materialCode: "M-001", materialType: "raw_material", defaultUnitId: "unit-1" }) },
     bomItem: { findFirst: async () => ({ approvedUsage: new Prisma.Decimal(approved), requiredQuantity: new Prisma.Decimal(required), unit: "根", specificationModel: "58cm", model: null, color: "黑色" }) },
-    inventoryFact: { aggregate: async () => ({ _sum: { quantityDelta: new Prisma.Decimal(fact) } }) },
+    inventoryFact: { findMany: async () => [{ orderNo: null, supplierId: null, quantityDelta: new Prisma.Decimal("100") }], aggregate: async () => ({ _sum: { quantityDelta: new Prisma.Decimal(fact) } }) },
+    rawMaterialMovementRisk: { findMany: async () => [] },
     purchaseOrderItem: { aggregate: async () => ({ _sum: { quantity: null } }) },
     rawMaterialInbound: { aggregate: async () => ({ _sum: { quantity: new Prisma.Decimal(actualInbound) } }) }
   };
