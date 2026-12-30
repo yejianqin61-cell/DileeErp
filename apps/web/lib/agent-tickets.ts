@@ -800,7 +800,16 @@ export function sanitizeFromPath(raw: string | null | undefined): string {
     decoded = null;
   }
   if (decoded === null) {
-    return isSafeFromPathValue(rawTrimmed) ? rawTrimmed : "";
+    const partiallyDecoded = rawTrimmed.replace(/%[0-9a-fA-F]{2}/g, (match) => {
+      try {
+        return decodeURIComponent(match);
+      } catch {
+        return match;
+      }
+    });
+    return isSafeFromPathValue(rawTrimmed) && isSafeFromPathValue(partiallyDecoded)
+      ? rawTrimmed
+      : "";
   }
   const decodedTrimmed = decoded.trim();
   if (!isSafeFromPathValue(decodedTrimmed)) return "";

@@ -262,6 +262,7 @@ export function AgentTicketDetail({ ticketId }: { ticketId: string }) {
             refreshTimerRef.current = null;
           }
           void loadDetail({ silent: true });
+          void ticketSummaryCtxRef.current?.refresh();
         } else {
           hasOpened = true;
         }

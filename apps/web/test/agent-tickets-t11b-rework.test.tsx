@@ -287,6 +287,12 @@ describe("T11b 返工 3: sanitizeFromPath 合法 % 与双重编码处理", () =>
     expect(sanitizeFromPath("/a\nb")).toBe("");
     expect(sanitizeFromPath("/a\u0000b")).toBe("");
     expect(sanitizeFromPath("/%252f%252fevil.example")).toBe("/%2f%2fevil.example");
+    expect(sanitizeFromPath("/sales?q=100%&next=%2f%2fevil")).toBe("");
+    expect(sanitizeFromPath("/%2f%2fevil%")).toBe("");
+    expect(sanitizeFromPath("/%5cevil%")).toBe("");
+    expect(sanitizeFromPath("/a%0Ab%")).toBe("");
+    expect(sanitizeFromPath("/search?q=100%")).toBe("/search?q=100%");
+    expect(sanitizeFromPath("/orders?note=50%")).toBe("/orders?note=50%");
   });
 
   it("双重编码路径在工单详情中仅作为普通文本展示，不会被当作跳转地址", async () => {
@@ -359,13 +365,15 @@ describe("T11b 返工 4: 切回前台时概况只请求一次", () => {
 });
 
 describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略", () => {
-  it("列表页：首次 onOpen 不额外刷新；断线重连后静默刷新列表，面板打开时也刷新通知", async () => {
+  it("列表页：首次 onOpen 不额外刷新；断线重连后静默刷新列表与工单概况，面板打开时也刷新通知", async () => {
     let listCalls = 0;
     let notifCalls = 0;
+    let summaryCalls = 0;
     server.use(
-      http.get("/api/v1/business-query/tickets/summary", () =>
-        HttpResponse.json(makeSummary(1, 1)),
-      ),
+      http.get("/api/v1/business-query/tickets/summary", () => {
+        summaryCalls += 1;
+        return HttpResponse.json(makeSummary(1, 1));
+      }),
       http.get("/api/v1/business-query/tickets", () => {
         listCalls += 1;
         return HttpResponse.json({
@@ -391,6 +399,7 @@ describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略
     );
 
     await screen.findByText("工单-1");
+    await waitFor(() => expect(summaryCalls).toBe(1));
     expect(listCalls).toBe(1);
     expect(notifCalls).toBe(0);
 
@@ -407,16 +416,19 @@ describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略
 
     await waitFor(() => expect(listCalls).toBe(2));
     await waitFor(() => expect(notifCalls).toBe(2));
+    await waitFor(() => expect(summaryCalls).toBe(2));
     expect(screen.getByText("工单-2")).toBeVisible();
   });
 
-  it("详情页：首次 onOpen 不额外刷新；断线重连后静默刷新详情且不重复标已读", async () => {
+  it("详情页：首次 onOpen 不额外刷新；断线重连后静默刷新详情与工单概况且不重复标已读", async () => {
     let detailCalls = 0;
     let readCalls = 0;
+    let summaryCalls = 0;
     server.use(
-      http.get("/api/v1/business-query/tickets/summary", () =>
-        HttpResponse.json(makeSummary(1, 1)),
-      ),
+      http.get("/api/v1/business-query/tickets/summary", () => {
+        summaryCalls += 1;
+        return HttpResponse.json(makeSummary(1, 1));
+      }),
       http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () => {
         detailCalls += 1;
         return HttpResponse.json({
@@ -440,6 +452,7 @@ describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略
 
     await screen.findByText("详情-1");
     await waitFor(() => expect(readCalls).toBe(1));
+    await waitFor(() => expect(summaryCalls).toBe(2));
     expect(detailCalls).toBe(1);
 
     act(() => {
@@ -450,6 +463,7 @@ describe("T11b 返工 5: SSE 断线重连成功刷新与重试计数重置策略
     });
 
     await waitFor(() => expect(detailCalls).toBe(2));
+    await waitFor(() => expect(summaryCalls).toBe(3));
     expect(screen.getByText("详情-2")).toBeVisible();
     expect(readCalls).toBe(1);
   });

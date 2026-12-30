@@ -77,6 +77,8 @@ export function AgentTicketsList() {
     if (!ticketSummaryCtx) return;
     void ticketSummaryCtx.refresh();
   }, [ticketSummaryCtx]);
+  const loadSummaryRef = useRef(loadSummary);
+  loadSummaryRef.current = loadSummary;
 
   const loadInitial = useCallback(async () => {
     const epoch = ++filterEpochRef.current;
@@ -303,6 +305,7 @@ export function AgentTicketsList() {
             refreshTimerRef.current = null;
           }
           void runSilentRefreshRef.current();
+          loadSummaryRef.current();
           setNotificationsRefreshSeq((prev) => prev + 1);
         } else {
           hasOpened = true;
