@@ -3,11 +3,23 @@
 import { AlertTriangle, Paperclip } from "lucide-react";
 import {
   formatMessageAuthor,
+  formatRequester,
+  formatTicketRelativeTime,
   MESSAGE_KIND_LABELS,
   type TicketDetail,
 } from "../../lib/agent-tickets";
-import { formatBeijingShort } from "../../lib/audit-time";
+import { formatBeijing } from "../../lib/audit-time";
 import styles from "./agent-ticket-detail.module.css";
+
+function splitFirstLine(text: string): { headline: string; rest: string } {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const idx = normalized.indexOf("\n");
+  if (idx === -1) return { headline: normalized, rest: "" };
+  return {
+    headline: normalized.slice(0, idx),
+    rest: normalized.slice(idx + 1).replace(/^\n+/, ""),
+  };
+}
 
 function readNoticeText(data: Record<string, unknown> | null): string {
   if (!data) return "";
@@ -140,6 +152,12 @@ export function TicketDetailTimeline({
   const hasDeployWarning = Boolean(snapshot?.deploy?.warning);
   const showProgress =
     timelineEntries.length > 0 || hasWatchAlert || hasDeployFailure || hasDeployWarning;
+  const isOwnTicket = Boolean(
+    currentUserId && detail.requester_id && detail.requester_id === currentUserId,
+  );
+  const submitOriginText = isOwnTicket
+    ? "你提交了需求"
+    : `${formatRequester(detail.source, detail.requester_id, currentUserId, detail.requester_name)}提交了需求`;
 
   return (
     <>
@@ -214,37 +232,77 @@ export function TicketDetailTimeline({
                           </ul>
                         )}
                       </div>
-                      <time className={styles.timelineTime}>
-                        {formatBeijingShort(entry.message.created_at)}
-                      </time>
+                      {entry.message.created_at && (
+                        <time
+                          className={styles.timelineTime}
+                          dateTime={entry.message.created_at}
+                          title={formatBeijing(entry.message.created_at)}
+                        >
+                          {formatTicketRelativeTime(entry.message.created_at)}
+                        </time>
+                      )}
                     </li>
                   );
                 }
                 if (entry.kind === "notice") {
+                  const { headline, rest } = splitFirstLine(readNoticeText(entry.notice.data));
                   return (
                     <li key={entry.key} className={styles.timelineItem}>
                       <div className={styles.timelineBody}>
-                        <span className={styles.timelineHeadline}>系统提示</span>
-                        <p className={styles.timelineText}>{readNoticeText(entry.notice.data)}</p>
+                        <span className={styles.timelineHeadline}>
+                          <span className={styles.srOnly}>系统提示：</span>
+                          {headline}
+                        </span>
+                        {rest && <p className={styles.timelineText}>{rest}</p>}
                       </div>
-                      <time className={styles.timelineTime}>
-                        {formatBeijingShort(entry.notice.at)}
-                      </time>
+                      {entry.notice.at && (
+                        <time
+                          className={styles.timelineTime}
+                          dateTime={entry.notice.at}
+                          title={formatBeijing(entry.notice.at)}
+                        >
+                          {formatTicketRelativeTime(entry.notice.at)}
+                        </time>
+                      )}
                     </li>
                   );
                 }
+                const { headline, rest } = splitFirstLine(entry.summary);
                 return (
                   <li key={entry.key} className={styles.timelineItem}>
                     <div className={styles.timelineBody}>
-                      <span className={styles.timelineHeadline}>执行结果</span>
-                      <p className={styles.timelineText}>{entry.summary}</p>
+                      <span className={styles.timelineHeadline}>
+                        <span className={styles.srOnly}>执行结果：</span>
+                        {headline}
+                      </span>
+                      {rest && <p className={styles.timelineText}>{rest}</p>}
                     </div>
                     {entry.at && (
-                      <time className={styles.timelineTime}>{formatBeijingShort(entry.at)}</time>
+                      <time
+                        className={styles.timelineTime}
+                        dateTime={entry.at}
+                        title={formatBeijing(entry.at)}
+                      >
+                        {formatTicketRelativeTime(entry.at)}
+                      </time>
                     )}
                   </li>
                 );
               })}
+              <li key="origin-submit" className={styles.timelineItem}>
+                <div className={styles.timelineBody}>
+                  <span className={styles.timelineHeadline}>{submitOriginText}</span>
+                </div>
+                {detail.created_at && (
+                  <time
+                    className={styles.timelineTime}
+                    dateTime={detail.created_at}
+                    title={formatBeijing(detail.created_at)}
+                  >
+                    {formatTicketRelativeTime(detail.created_at)}
+                  </time>
+                )}
+              </li>
             </ul>
           )}
         </section>

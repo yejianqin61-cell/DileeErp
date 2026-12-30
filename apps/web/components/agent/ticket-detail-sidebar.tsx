@@ -18,6 +18,78 @@ import {
 } from "./ticket-attachments-uploader";
 import styles from "./agent-ticket-detail.module.css";
 
+function parseSidebarTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const hasZone = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed) && !hasZone
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+  const parsed = Date.parse(normalized);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function readSidebarNoticeText(data: Record<string, unknown> | null): string {
+  if (!data) return "";
+  return typeof data.text === "string" ? data.text : "";
+}
+
+function findLatestUnansweredQuestion(
+  messages: TicketDetail["messages"],
+  notices: TicketDetail["notices"],
+): string | null {
+  type Event = {
+    role: "question" | "answer";
+    text: string;
+    time: number | null;
+    order: number;
+  };
+  const events: Event[] = [];
+  let seq = 0;
+
+  for (const msg of messages) {
+    if (msg.kind === "question" && msg.body.trim().length > 0) {
+      events.push({
+        role: "question",
+        text: msg.body,
+        time: parseSidebarTime(msg.created_at),
+        order: seq++,
+      });
+    } else if (msg.kind === "append" && msg.body.trim().length > 0) {
+      events.push({
+        role: "answer",
+        text: msg.body,
+        time: parseSidebarTime(msg.created_at),
+        order: seq++,
+      });
+    }
+  }
+  for (const notice of notices) {
+    const text = readSidebarNoticeText(notice.data);
+    if (text.trim().length > 0) {
+      events.push({
+        role: "question",
+        text,
+        time: parseSidebarTime(notice.at),
+        order: seq++,
+      });
+    }
+  }
+
+  if (events.length === 0) return null;
+  events.sort((a, b) => {
+    if (a.time !== null && b.time !== null && a.time !== b.time) return a.time - b.time;
+    if (a.time === null && b.time !== null) return -1;
+    if (a.time !== null && b.time === null) return 1;
+    return a.order - b.order;
+  });
+
+  const last = events[events.length - 1];
+  return last.role === "question" ? last.text : null;
+}
+
 function getStatusHeadline(displayStatus: string, revertedByTicketNo: string | null | undefined): string {
   if (revertedByTicketNo) return "改动已撤销";
   switch (displayStatus) {
@@ -119,6 +191,24 @@ export function TicketDetailSidebar({
     actions.includes("revert_preview") ||
     actions.includes("kill") ||
     actions.includes("cancel");
+  const showAutoCompleteHint =
+    detail.display_status === "awaiting_acceptance" &&
+    !detail.reverted_by_ticket_no &&
+    actions.includes("accept") &&
+    !feedbackPending;
+  const unansweredQuestion =
+    detail.display_status === "needs_info" && !detail.redacted
+      ? findLatestUnansweredQuestion(detail.messages, detail.notices)
+      : null;
+  const showRetryRedeployHints =
+    actions.includes("retry") && actions.includes("redeploy");
+  const nextStepText = getNextStepText(detail.display_status, detail.reverted_by_ticket_no, {
+    canAccept: actions.includes("accept"),
+    canAppend: actions.includes("append"),
+    canRedeploy: actions.includes("redeploy"),
+    canRetry: actions.includes("retry"),
+    canRevert: actions.includes("revert_preview"),
+  });
 
   const appendForm = (
     <>
@@ -169,13 +259,16 @@ export function TicketDetailSidebar({
           <h2 className={styles.actionBoxTitle}>
             {getStatusHeadline(detail.display_status, detail.reverted_by_ticket_no)}
           </h2>
-          {detail.display_status === "awaiting_acceptance" && (
+          {unansweredQuestion && (
+            <div className={styles.questionBox} data-testid="ticket-primary-question">
+              {unansweredQuestion}
+            </div>
+          )}
+          {showAutoCompleteHint && (
             <p className={styles.actionBoxDesc}>7 天内没有回复，会自动完成。</p>
           )}
-          {primaryKind !== "accept" && (
-            <p className={styles.actionBoxDesc}>
-              {getNextStepText(detail.display_status, detail.reverted_by_ticket_no)}
-            </p>
+          {primaryKind !== "accept" && !unansweredQuestion && (
+            <p className={styles.actionBoxDesc}>{nextStepText}</p>
           )}
           {acceptanceText && <p className={styles.actionBoxDesc}>{acceptanceText}</p>}
 
@@ -241,13 +334,20 @@ export function TicketDetailSidebar({
               >
                 {isCommandTypePending(pendingCommands, "redeploy") ? "重新上线（处理中）" : "重新上线"}
               </button>
+              {showRetryRedeployHints && (
+                <p className={styles.actionHint} style={{ margin: 0 }}>
+                  仅重新部署已改动内容
+                </p>
+              )}
             </div>
           )}
         </div>
 
         <dl className={styles.kv}>
           <div className={styles.kvRow}>
-            <dt className={styles.kvKey}>模块：{formatModuleLabel(detail.module)}</dt>
+            <span className={styles.srOnly}>模块：{formatModuleLabel(detail.module)}</span>
+            <dt className={styles.kvKey} aria-hidden="true">模块</dt>
+            <dd className={styles.kvVal} aria-hidden="true">{formatModuleLabel(detail.module)}</dd>
           </div>
           <div className={styles.kvRow}>
             <dt className={styles.kvKey}>提单人</dt>
@@ -310,24 +410,34 @@ export function TicketDetailSidebar({
                 </button>
               )}
               {actions.includes("retry") && (
-                <button
-                  type="button"
-                  className={styles.textBtn}
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "retry")}
-                  onClick={() => onSimpleAction("retry")}
-                >
-                  {isCommandTypePending(pendingCommands, "retry") ? "重试（处理中）" : "重试"}
-                </button>
+                <div className={showRetryRedeployHints ? styles.actionHintGroup : undefined}>
+                  <button
+                    type="button"
+                    className={styles.textBtn}
+                    disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "retry")}
+                    onClick={() => onSimpleAction("retry")}
+                  >
+                    {isCommandTypePending(pendingCommands, "retry") ? "重试（处理中）" : "重试"}
+                  </button>
+                  {showRetryRedeployHints && (
+                    <span className={styles.actionHint}>重新执行修改</span>
+                  )}
+                </div>
               )}
               {showRedeployInMore && (
-                <button
-                  type="button"
-                  className={styles.textBtn}
-                  disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "redeploy")}
-                  onClick={() => onSimpleAction("redeploy")}
-                >
-                  {isCommandTypePending(pendingCommands, "redeploy") ? "重新上线（处理中）" : "重新上线"}
-                </button>
+                <div className={showRetryRedeployHints ? styles.actionHintGroup : undefined}>
+                  <button
+                    type="button"
+                    className={styles.textBtn}
+                    disabled={submittingAction !== null || isCommandTypePending(pendingCommands, "redeploy")}
+                    onClick={() => onSimpleAction("redeploy")}
+                  >
+                    {isCommandTypePending(pendingCommands, "redeploy") ? "重新上线（处理中）" : "重新上线"}
+                  </button>
+                  {showRetryRedeployHints && (
+                    <span className={styles.actionHint}>仅重新部署已改动内容</span>
+                  )}
+                </div>
               )}
               {actions.includes("revert_preview") && (
                 <button

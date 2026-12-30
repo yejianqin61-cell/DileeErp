@@ -542,31 +542,53 @@ export function formatMessageAuthor(
 export function getNextStepText(
   displayStatus: string,
   revertedByTicketNo: string | null | undefined,
+  permissions?: {
+    canAccept?: boolean;
+    canAppend?: boolean;
+    canRedeploy?: boolean;
+    canRetry?: boolean;
+    canRevert?: boolean;
+  },
 ): string {
   if (revertedByTicketNo) {
     return `这张工单的改动已被 ${revertedByTicketNo} 撤销。`;
   }
+  const canAccept = permissions?.canAccept ?? true;
+  const canAppend = permissions?.canAppend ?? true;
+  const canRedeploy = permissions?.canRedeploy ?? true;
+  const canRetry = permissions?.canRetry ?? true;
+  const canRevert = permissions?.canRevert ?? true;
   switch (displayStatus) {
     case "queued":
       return "已收到需求，正在排队等待执行。";
     case "needs_info":
-      return "需要补充说明，请在下方填写后提交。";
+      return canAppend
+        ? "需要补充说明，请在下方填写后提交。"
+        : "等待提单人补充说明。";
     case "building":
       return "正在处理修改，有进展会自动更新。";
     case "deploying":
       return "修改已完成，正在上线中。";
     case "not_live":
-      return "改动尚未上线，可尝试重新上线或联系管理员查看。";
+      return canRedeploy
+        ? "改动尚未上线，可尝试重新上线或联系管理员查看。"
+        : "改动尚未上线，等待重新上线或管理员处理。";
     case "awaiting_acceptance":
-      return "改动已上线，请核对后选择「可以了」或「还不对」完成验收。";
+      return canAccept
+        ? "改动已上线，请核对后选择「可以了」或「还不对」完成验收。"
+        : "改动已上线，等待提单人验收。";
     case "completed":
-      return "工单已完成。如发现问题，可查看是否支持撤销。";
+      return canRevert
+        ? "工单已完成。如发现问题，可查看是否支持撤销。"
+        : "工单已完成。";
     case "failed":
-      return "本次执行未成功，可查看说明后选择重试或补充信息。";
+      return canRetry || canAppend || canRedeploy
+        ? "本次执行未成功，可查看说明后选择重试或补充信息。"
+        : "本次执行未成功，等待后续处理。";
     case "cancelled":
       return "工单已取消，不再继续处理。";
     default:
-      return "当前状态暂无法识别，请稍后刷新查看。";
+      return "当前状态暂无法识别。";
   }
 }
 

@@ -401,7 +401,7 @@ describe("工单详情页", () => {
     expect(tech.open).toBe(false);
   });
 
-  it("时间线合并 messages 与 notices 按时间升序排列，同时间系统提示在前，缺失时间放最后", async () => {
+  it("时间线合并 messages 与 notices 按时间倒序排列，同时间系统提示在前，缺失时间放最后", async () => {
     server.use(
       http.post("/api/v1/notifications/read", () => HttpResponse.json({ data: {}, meta: {} })),
       http.get(`/api/v1/business-query/tickets/${TICKET_ID}`, () =>

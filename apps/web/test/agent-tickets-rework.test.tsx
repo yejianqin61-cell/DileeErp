@@ -1164,7 +1164,7 @@ describe("T10 返工回归测试", () => {
       </SessionContext.Provider>,
     );
 
-    expect(await screen.findByText(/李四/)).toBeVisible();
+    expect(await screen.findByText("李四")).toBeVisible();
     expect(screen.getByText("由 王总 代为验收")).toBeVisible();
     expect(screen.getByText("赵五")).toBeVisible();
     expect(screen.getByText("其他同事")).toBeVisible();

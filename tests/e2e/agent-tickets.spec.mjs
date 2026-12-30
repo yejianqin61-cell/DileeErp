@@ -593,7 +593,8 @@ test.describe("agent-tickets e2e", () => {
         ]);
         await page.reload();
         await expect(page.getByTestId("ticket-status-badge")).toHaveText("需要补充", { timeout: 15_000 });
-        await expect(page.getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByTestId("ticket-primary-question")).toHaveText("请补充需要调整的字段名称", { timeout: 15_000 });
+        await expect(page.getByTestId("ticket-detail-main").getByText("请补充需要调整的字段名称")).toBeVisible({ timeout: 15_000 });
         await assertLayoutAndShot(page, vp, "detail-needs-info");
         await assertLayoutAndShot(page, vp, "detail-needs-info-timeline", { scrollTarget: { heading: "消息时间线" }, fullPage: false });
 

@@ -1,5 +1,8 @@
 "use client";
 
+import { useContext } from "react";
+import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
+import themeStyles from "../../features/agent-chat/settings/theme.module.css";
 import {
   formatModuleLabel,
   MAX_TICKET_BRIEF_LENGTH,
@@ -8,6 +11,7 @@ import {
   type TicketActionName,
   type TicketRevertPreviewData,
 } from "../../lib/agent-tickets";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -73,6 +77,7 @@ export function TicketEditDialog({
   onReload,
   onSave,
 }: TicketEditDialogProps) {
+  const { theme } = useContext(AgentSettingsContext);
   return (
     <Dialog
       open={open}
@@ -80,7 +85,11 @@ export function TicketEditDialog({
         if (!nextOpen && !editSaving) onClose();
       }}
     >
-      <DialogContent className={styles.editDialog} data-testid="ticket-edit-dialog">
+      <DialogContent
+        className={cn(themeStyles.root, styles.editDialog)}
+        data-agent-theme={theme}
+        data-testid="ticket-edit-dialog"
+      >
         <DialogHeader>
           <DialogTitle>编辑工单</DialogTitle>
           <DialogDescription>只保存有改动的字段。</DialogDescription>
@@ -248,6 +257,7 @@ export function TicketConfirmDialog({
   onClose: () => void;
   onConfirm: (kind: "cancel" | "kill") => void;
 }) {
+  const { theme } = useContext(AgentSettingsContext);
   return (
     <Dialog
       open={confirmKind !== null}
@@ -255,7 +265,11 @@ export function TicketConfirmDialog({
         if (!open && submittingAction === null) onClose();
       }}
     >
-      <DialogContent role="alertdialog">
+      <DialogContent
+        role="alertdialog"
+        className={cn(themeStyles.root, styles.confirmDialog)}
+        data-agent-theme={theme}
+      >
         <DialogHeader>
           <DialogTitle>{confirmKind === "kill" ? "确认终止执行" : "确认取消工单"}</DialogTitle>
           <DialogDescription>
@@ -273,16 +287,16 @@ export function TicketConfirmDialog({
           >
             取消
           </Button>
-          <Button
+          <button
             type="button"
-            variant="destructive"
+            className={styles.dangerOutlineBtn}
             disabled={submittingAction !== null}
             onClick={() => {
               if (confirmKind) onConfirm(confirmKind);
             }}
           >
             {confirmKind === "kill" ? "确认终止" : "确认取消"}
-          </Button>
+          </button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -308,6 +322,7 @@ export function TicketRevertDialog({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const { theme } = useContext(AgentSettingsContext);
   return (
     <Dialog
       open={open}
@@ -315,7 +330,12 @@ export function TicketRevertDialog({
         if (!nextOpen && submittingAction === null) onClose();
       }}
     >
-      <DialogContent role="alertdialog" data-testid="ticket-revert-dialog">
+      <DialogContent
+        role="alertdialog"
+        className={cn(themeStyles.root, styles.confirmDialog)}
+        data-agent-theme={theme}
+        data-testid="ticket-revert-dialog"
+      >
         <DialogHeader>
           <DialogTitle>确认撤销影响范围</DialogTitle>
           <DialogDescription>
@@ -376,14 +396,14 @@ export function TicketRevertDialog({
             取消
           </Button>
           {actions.includes("revert_confirm") && !previewExpired && (
-            <Button
+            <button
               type="button"
-              variant="destructive"
+              className={styles.dangerOutlineBtn}
               disabled={submittingAction !== null}
               onClick={onConfirm}
             >
               {submittingAction === "revert_confirm" ? "提交中..." : "确认撤销"}
-            </Button>
+            </button>
           )}
         </DialogFooter>
       </DialogContent>

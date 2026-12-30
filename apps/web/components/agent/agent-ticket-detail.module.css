@@ -299,6 +299,8 @@
   max-width: 100%;
   position: sticky;
   top: 18px;
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -326,6 +328,31 @@
   margin: 0;
   font-size: 13.5px;
   line-height: 1.6;
+  color: var(--agent-text-muted, #647184);
+}
+
+.questionBox {
+  margin-top: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--agent-sidebar-bg, #f5f6f8);
+  color: var(--agent-text-secondary, #3b4659);
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.actionHintGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.actionHint {
+  font-size: 12px;
   color: var(--agent-text-muted, #647184);
 }
 
@@ -458,7 +485,7 @@
 .kvRow {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: baseline;
   gap: 12px;
   padding: 5px 0;
 }
@@ -658,12 +685,70 @@
 .editDialog {
   display: flex;
   flex-direction: column;
+  width: min(calc(100vw - 32px), 560px);
+  max-width: 560px;
   max-height: min(85vh, calc(100dvh - 48px));
   overflow: hidden;
   border-radius: 16px;
   border: 1px solid var(--agent-border, #e0e4e9);
   background: var(--agent-bg, #ffffff);
   color: var(--agent-text, #172033);
+}
+
+.confirmDialog {
+  width: min(calc(100vw - 32px), 480px);
+  max-width: 480px;
+  border-radius: 16px;
+  border: 1px solid var(--agent-border, #e0e4e9);
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-text, #172033);
+}
+
+.editDialog :global(.ui-input),
+.editDialog :global(.ui-textarea) {
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-text, #172033);
+  border-color: var(--agent-border, #e0e4e9);
+}
+
+.editDialog :global(.ui-dialog-close),
+.confirmDialog :global(.ui-dialog-close) {
+  color: var(--agent-text-muted, #647184);
+}
+
+.editDialog :global(.ui-dialog-close:hover),
+.confirmDialog :global(.ui-dialog-close:hover) {
+  background: var(--agent-hover-bg, #eceff2);
+  color: var(--agent-text, #172033);
+}
+
+.dangerOutlineBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--agent-danger, #b42318);
+  background: var(--agent-bg, #ffffff);
+  color: var(--agent-danger, #b42318);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dangerOutlineBtn:hover:not(:disabled) {
+  background: var(--agent-danger-bg, #fff0ef);
+}
+
+.dangerOutlineBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dangerOutlineBtn:focus-visible {
+  outline: 2px solid var(--agent-accent, #176b87);
+  outline-offset: 2px;
 }
 
 .editDialogBody {
@@ -759,6 +844,8 @@
   .sideCol {
     width: 100%;
     position: static;
+    max-height: none;
+    overflow-y: visible;
     order: -1;
   }
 }
