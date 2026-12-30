@@ -16,7 +16,8 @@
   --agent-send-bg: #172033;
   --agent-send-fg: #ffffff;
   --agent-send-disabled-bg: #d5dade;
-  --agent-placeholder: #8791a0;
+  --agent-send-disabled-fg: #475467;
+  --agent-placeholder: #647184;
   --agent-accent: #176b87;
   --agent-active-bg: #e4e8ec;
   --agent-hover-bg: #eceff2;
@@ -59,7 +60,8 @@
   --agent-send-bg: #e6ebf4;
   --agent-send-fg: #0f1420;
   --agent-send-disabled-bg: #2e3a4f;
-  --agent-placeholder: #8795ad;
+  --agent-send-disabled-fg: #9aa7bd;
+  --agent-placeholder: #9aa7bd;
   --agent-accent: #4fb3d1;
   --agent-active-bg: #222c3e;
   --agent-hover-bg: #1c2535;
@@ -112,6 +114,7 @@
 
 .root[data-agent-theme="dark"] :global(.agent-send:disabled) {
   background: var(--agent-send-disabled-bg);
+  color: var(--agent-send-disabled-fg);
 }
 
 .root[data-agent-theme="dark"] :global(.agent-md-code) {

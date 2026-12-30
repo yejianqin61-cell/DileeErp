@@ -649,7 +649,9 @@ function AgentPageInner() {
   const currentSession = sessionId ? sessionsCtx?.sessions.find((item) => item.session_id === sessionId) : undefined;
   const activeSessionTitle = (currentSession?.display_title ?? currentSession?.title)
     || (turns[0]?.question ? truncateSessionTitle(turns[0].question) : t("emptySession"));
-  const visiblePhaseLabel = state.phase === "idle" || state.phase === "done" ? "" : t(PHASE_KEYS[state.phase]);
+  const activeTurn = busy ? turns.at(-1) : undefined;
+  const hasThreadStatusRow = Boolean(activeTurn && (activeTurn.toolSteps.length > 0 || !activeTurn.answer));
+  const visiblePhaseLabel = state.phase === "idle" || state.phase === "done" || (state.phase === "streaming" && hasThreadStatusRow) ? "" : t(PHASE_KEYS[state.phase]);
   const livePhaseLabel = state.phase === "idle" ? "" : t(PHASE_KEYS[state.phase]);
 
   return <AgentSettingsContext.Provider value={appearance}>

@@ -83,8 +83,8 @@ describe("agent-tool-steps ticket_intake", () => {
 
     await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
     const detail = screen.getByTestId("agent-tool-step-detail");
-    expect(detail).toHaveTextContent("需求整理");
     expect(detail).toHaveTextContent("整理工单草稿");
+    expect(detail).toHaveTextContent("失败");
     expect(detail.textContent ?? "").not.toContain("ticket_intake");
   });
 
@@ -102,8 +102,8 @@ describe("agent-tool-steps ticket_intake", () => {
     await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
     const detail = screen.getByTestId("agent-tool-step-detail");
     expect(detail).toHaveTextContent("销售订单");
-    expect(detail).toHaveTextContent("需求整理");
     expect(detail).toHaveTextContent("整理工单草稿");
+    expect(detail).toHaveTextContent("已完成");
     expect(detail.textContent ?? "").not.toContain("ticket_intake");
   });
 
@@ -147,7 +147,8 @@ describe("agent-tool-steps ticket_intake", () => {
     );
     expect(screen.getByTestId("agent-tool-step-toggle")).toHaveTextContent("Queried business data");
     await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
-    expect(screen.getByTestId("agent-tool-step-detail")).toHaveTextContent("Ticket intake");
+    expect(screen.getByTestId("agent-tool-step-detail")).toHaveTextContent("sales orders");
+    expect(screen.getByTestId("agent-tool-step-detail")).toHaveTextContent("Ask for details");
     expect(screen.getByTestId("agent-tool-step-detail").textContent ?? "").not.toContain("ticket_intake");
   });
 

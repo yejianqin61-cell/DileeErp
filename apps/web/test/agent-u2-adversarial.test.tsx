@@ -125,7 +125,7 @@ describe("U2 adversarial tests", () => {
 
     await screen.findByTestId("page-agent");
     expect(screen.getByText("今天想查什么？")).toBeVisible();
-    expect(screen.queryByTestId("agent-composer-ticket-intent")).toBeNull();
+    expect(screen.queryByTestId("agent-tickets-new-link")).toBeNull();
   });
 
   it("suggestion click fills input without sending", async () => {

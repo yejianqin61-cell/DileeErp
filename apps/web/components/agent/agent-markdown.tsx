@@ -81,7 +81,8 @@ function OrderedList({ block, caret }: { block: List; caret: boolean }) {
   const items = block.children.map((item, index) => (
     <li key={index} className="agent-md-li">{renderListItem(item, Boolean(block.spread || item.spread), caret && index === block.children.length - 1)}</li>
   ));
-  return <ol className={cn("agent-md-ol", askCard && "agent-md-ol-ask")} start={block.start && block.start !== 1 ? block.start : undefined}>{items}</ol>;
+  const style = askCard && block.start && block.start !== 1 ? { counterReset: `ask-item ${block.start - 1}` } : undefined;
+  return <ol className={cn("agent-md-ol", askCard && "agent-md-ol-ask")} start={block.start && block.start !== 1 ? block.start : undefined} style={style}>{items}</ol>;
 }
 
 function renderList(list: List, caret: boolean): ReactNode {

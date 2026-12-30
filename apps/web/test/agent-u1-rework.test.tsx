@@ -488,7 +488,7 @@ describe("U1 返工 · 6. 行菜单键盘焦点与回答进行中规则", () => 
     const currentItems = within(currentMenu).getAllByRole("menuitem");
     expect(currentItems[0]).toBeEnabled();
     expect(currentItems[1]).toBeDisabled();
-    expect(currentMenu).toHaveTextContent(/进行中/);
+    expect(screen.getByTestId("agent-sidebar-menu-busy-hint")).toHaveTextContent(/进行中/);
     await userEvent.keyboard("{Escape}");
 
     await userEvent.click(moreButtons[1]);

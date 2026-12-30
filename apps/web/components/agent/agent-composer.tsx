@@ -96,16 +96,19 @@ export function AgentComposer({
                 disabled={busy}
                 aria-pressed={ticketIntentActive}
                 title={busy ? t("busyHint") : t("ticketIntentButton")}
-                data-testid="agent-composer-ticket-intent"
+                data-testid="agent-tickets-new-link"
               >
                 <MessageSquarePlus size={16} strokeWidth={1.6} aria-hidden="true" />
                 <span>{t("ticketIntentButton")}</span>
               </button>
             )}
             <span className="agent-input-status" data-testid="agent-input-status">
-              {phaseLabel && <span data-testid="business-query-phase">{phaseLabel}</span>}
+              {phaseLabel ? (
+                <span data-testid="business-query-phase" aria-live="polite">{phaseLabel}</span>
+              ) : (
+                <span className="sr-only" aria-live="polite">{liveText}</span>
+              )}
               {busy && phaseLabel && <Loader2 size={12} className="spin" aria-hidden="true" />}
-              <span className="sr-only" aria-live="polite">{liveText}</span>
             </span>
           </div>
           <div className="agent-input-actions">

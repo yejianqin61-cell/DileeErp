@@ -217,8 +217,8 @@ describe("迪礼顾问 · 工具调用与结构化内容", () => {
 
     await userEvent.click(screen.getByTestId("agent-tool-step-toggle"));
     const detail = await screen.findByTestId("agent-tool-step-detail");
-    expect(detail).toHaveTextContent("查询项：销售订单");
-    expect(detail).toHaveTextContent("状态：已完成");
+    expect(detail).toHaveTextContent("销售订单");
+    expect(detail).toHaveTextContent("已完成");
     expect(detail).toHaveTextContent("执行详情只含查询名称与状态");
     expect(detail.textContent).not.toMatch(/search_orders|order_query|SELECT/i);
   });

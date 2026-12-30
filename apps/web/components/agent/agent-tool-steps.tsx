@@ -5,7 +5,14 @@ import { useContext, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import type { ToolStepView } from "../../lib/business-query-state";
-import { AGENT_TOOL_LABELS, normalizeToolStatus, toolErrorReason, toolOperationLabel, toolStepStatusLabel, toolStepSummary, type AgentToolStepStatus } from "../../lib/agent-tool-labels";
+import {
+  normalizeToolStatus,
+  toolErrorReason,
+  toolOperationLabel,
+  toolStepSummary,
+  type AgentToolLocale,
+  type AgentToolStepStatus,
+} from "../../lib/agent-tool-labels";
 
 const TICKET_INTAKE_TOOL = "ticket_intake";
 
@@ -24,18 +31,13 @@ function localizedStatusLabel(status: string, t: ReturnType<typeof useTranslate>
   return t("toolStatusPending");
 }
 
-function localizedDomain(tool: string, t: ReturnType<typeof useTranslate>): string {
-  if (tool === TICKET_INTAKE_TOOL) return t("toolIntakeDomain");
-  return AGENT_TOOL_LABELS[tool] ?? "业务数据";
-}
-
-function localizedOperation(tool: string, operation: string, t: ReturnType<typeof useTranslate>): string {
+function localizedOperation(tool: string, operation: string, locale: AgentToolLocale, t: ReturnType<typeof useTranslate>): string {
   if (tool === TICKET_INTAKE_TOOL) {
     if (operation === "ask") return t("toolIntakeOpAsk");
     if (operation === "draft") return t("toolIntakeOpDraft");
     return t("toolIntakeDomain");
   }
-  return toolOperationLabel(tool, operation);
+  return toolOperationLabel(tool, operation, locale);
 }
 
 function intakeOnlyPresentation(steps: ToolStepView[], t: ReturnType<typeof useTranslate>): { status: AgentToolStepStatus; label: string } {
@@ -49,6 +51,29 @@ function intakeOnlyPresentation(steps: ToolStepView[], t: ReturnType<typeof useT
   const askDone = steps.some((step) => step.operation === "ask" && normalizeToolStatus(step.status) === "success");
   if (askDone) return { status: "success", label: t("toolIntakeAskDone") };
   return { status: lastStatus, label: intakeStepSummary(lastStep.operation, lastStatus, t) };
+}
+
+function ToolStepDetails({ steps }: { steps: ToolStepView[] }) {
+  const t = useTranslate();
+  const { settings } = useContext(AgentSettingsContext);
+  const locale = settings.locale;
+  return (
+    <div className="agent-tool-body" data-testid="agent-tool-step-detail">
+      {steps.map((step, index) => {
+        const stepStatus = normalizeToolStatus(step.status);
+        return (
+          <div className="agent-tool-row" key={`${step.tool}:${step.operation}:${index}`}>
+            <span className="agent-tool-row-name">{localizedOperation(step.tool, step.operation, locale, t)}</span>
+            <span className="agent-tool-row-status">{localizedStatusLabel(step.status, t)}</span>
+            {stepStatus === "error" && (
+              <span className="agent-tool-row-reason">{toolErrorReason(step.code, locale)}</span>
+            )}
+          </div>
+        );
+      })}
+      <p className="agent-tool-safe">{t("toolSafe")}</p>
+    </div>
+  );
 }
 
 export function AgentToolSteps({ steps }: { steps: ToolStepView[] }) {
@@ -74,12 +99,13 @@ function AgentMergedQuerySteps({ steps }: { steps: ToolStepView[] }) {
   const t = useTranslate();
   const { settings } = useContext(AgentSettingsContext);
   const [expanded, setExpanded] = useState(false);
-  const sep = settings.locale === "en-US" ? ", " : "、";
+  const locale = settings.locale;
+  const sep = locale === "en-US" ? ", " : "、";
 
   const statusByLabel = new Map<string, AgentToolStepStatus[]>();
   const orderedLabels: string[] = [];
   for (const step of steps) {
-    const label = toolOperationLabel(step.tool, step.operation);
+    const label = toolOperationLabel(step.tool, step.operation, locale);
     const list = statusByLabel.get(label);
     const st = normalizeToolStatus(step.status);
     if (list) {
@@ -90,33 +116,51 @@ function AgentMergedQuerySteps({ steps }: { steps: ToolStepView[] }) {
     }
   }
 
+  const effectiveStatus = new Map<string, AgentToolStepStatus>();
   const runningLabels: string[] = [];
+  const pendingLabels: string[] = [];
   const succeededLabels: string[] = [];
   const failedLabels: string[] = [];
   for (const label of orderedLabels) {
     const statuses = statusByLabel.get(label) ?? [];
-    if (statuses.includes("running")) runningLabels.push(label);
-    else if (statuses.includes("error")) failedLabels.push(label);
-    else if (statuses.includes("success")) succeededLabels.push(label);
+    if (statuses.includes("running")) {
+      effectiveStatus.set(label, "running");
+      runningLabels.push(label);
+    } else if (statuses.includes("error")) {
+      effectiveStatus.set(label, "error");
+      failedLabels.push(label);
+    } else if (statuses.includes("pending")) {
+      effectiveStatus.set(label, "pending");
+      pendingLabels.push(label);
+    } else {
+      effectiveStatus.set(label, "success");
+      succeededLabels.push(label);
+    }
   }
+
+  const unfinishedLabels = orderedLabels.filter((label) => {
+    const st = effectiveStatus.get(label);
+    return st === "running" || st === "pending";
+  });
+  const hasStarted = runningLabels.length > 0 || succeededLabels.length > 0 || failedLabels.length > 0;
 
   let status: AgentToolStepStatus;
   let summary: string;
-  if (runningLabels.length > 0) {
+  if (runningLabels.length > 0 || (pendingLabels.length > 0 && hasStarted)) {
     status = "running";
-    summary = t("toolQueryMergedRunning", { names: runningLabels.join(sep) });
+    summary = t("toolQueryMergedRunning", { names: unfinishedLabels.join(sep) });
+  } else if (pendingLabels.length > 0) {
+    status = "pending";
+    summary = t("toolQueryMergedPending", { names: orderedLabels.join(sep) });
   } else if (failedLabels.length === 0 && succeededLabels.length === orderedLabels.length) {
     status = "success";
     summary = t("toolQueryMergedSuccess", { names: succeededLabels.join(sep) });
   } else if (succeededLabels.length > 0 && failedLabels.length > 0) {
     status = "error";
     summary = t("toolQueryMergedPartial", { succeeded: succeededLabels.join(sep), failed: failedLabels.join(sep) });
-  } else if (failedLabels.length > 0) {
+  } else {
     status = "error";
     summary = t("toolQueryMergedAllFailed", { names: failedLabels.join(sep) });
-  } else {
-    status = "pending";
-    summary = t("toolQueryMergedPending", { names: orderedLabels.join(sep) });
   }
 
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
@@ -124,18 +168,7 @@ function AgentMergedQuerySteps({ steps }: { steps: ToolStepView[] }) {
       <span className="agent-tool-label">{summary}</span>
       <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
     </button>
-    {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
-      {steps.map((step, index) => {
-        const stepStatus = normalizeToolStatus(step.status);
-        return <div key={`${step.tool}:${step.operation}:${index}`}>
-          <p>{t("toolDomain")}<strong>{localizedDomain(step.tool, t)}</strong></p>
-          <p>{t("toolOperation")}<strong>{localizedOperation(step.tool, step.operation, t)}</strong></p>
-          <p>{t("toolStatus")}<strong>{localizedStatusLabel(step.status, t)}</strong></p>
-          {stepStatus === "error" && <p>{t("toolReason")}<strong>{toolErrorReason(step.code)}</strong></p>}
-        </div>;
-      })}
-      <p className="agent-tool-safe">{t("toolSafe")}</p>
-    </div>}
+    {expanded && <ToolStepDetails steps={steps} />}
   </div>;
 }
 
@@ -183,38 +216,20 @@ function AgentGroupedToolSteps({ steps }: { steps: ToolStepView[] }) {
       <span className="agent-tool-label">{label}</span>
       <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
     </button>
-    {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
-      {steps.map((step, index) => {
-        const stepStatus = normalizeToolStatus(step.status);
-        return <div key={`${step.tool}:${step.operation}:${index}`}>
-          <p>{t("toolDomain")}<strong>{localizedDomain(step.tool, t)}</strong></p>
-          <p>{t("toolOperation")}<strong>{localizedOperation(step.tool, step.operation, t)}</strong></p>
-          <p>{t("toolStatus")}<strong>{localizedStatusLabel(step.status, t)}</strong></p>
-          {stepStatus === "error" && <p>{t("toolReason")}<strong>{toolErrorReason(step.code)}</strong></p>}
-        </div>;
-      })}
-      <p className="agent-tool-safe">{t("toolSafe")}</p>
-    </div>}
+    {expanded && <ToolStepDetails steps={steps} />}
   </div>;
 }
 
 function AgentToolStep({ step }: { step: ToolStepView }) {
   const t = useTranslate();
+  const { settings } = useContext(AgentSettingsContext);
   const [expanded, setExpanded] = useState(false);
   const status = normalizeToolStatus(step.status);
-  const domain = AGENT_TOOL_LABELS[step.tool] ?? "业务数据";
-  const operation = toolOperationLabel(step.tool, step.operation);
   return <div className="agent-tool" data-testid="agent-tool-step" data-status={status}>
     <button type="button" className="agent-tool-head" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} data-testid="agent-tool-step-toggle">
-      <span className="agent-tool-label">{toolStepSummary(step.tool, step.operation, step.status)}</span>
+      <span className="agent-tool-label">{toolStepSummary(step.tool, step.operation, step.status, settings.locale)}</span>
       <ChevronRight size={14} strokeWidth={1.6} className="agent-tool-chevron" aria-hidden="true" />
     </button>
-    {expanded && <div className="agent-tool-body" data-testid="agent-tool-step-detail">
-      <p>{t("toolDomain")}<strong>{domain}</strong></p>
-      <p>{t("toolOperation")}<strong>{operation}</strong></p>
-      <p>{t("toolStatus")}<strong>{toolStepStatusLabel(step.status)}</strong></p>
-      {status === "error" && <p>{t("toolReason")}<strong>{toolErrorReason(step.code)}</strong></p>}
-      <p className="agent-tool-safe">{t("toolSafe")}</p>
-    </div>}
+    {expanded && <ToolStepDetails steps={[step]} />}
   </div>;
 }

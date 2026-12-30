@@ -1,14 +1,16 @@
 "use client";
 
-import * as DialogPrimitive from "@radix-ui/react-dialog";
+import Link from "next/link";
 import { useContext, useRef, useState } from "react";
-import { History, MoreHorizontal, Pencil, SquarePen, Trash2 } from "lucide-react";
+import { History, SquarePen, Ticket } from "lucide-react";
 import { useTranslate } from "../../features/agent-chat/i18n";
 import { AgentSettingsContext } from "../../features/agent-chat/settings/settings";
 import themeStyles from "../../features/agent-chat/settings/theme.module.css";
+import { useTicketSummary } from "../../lib/ticket-summary-context";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog";
+import { AgentSessionMenu } from "./agent-session-menu";
 
 export function AgentConversationHeader({
   empty,
@@ -31,51 +33,14 @@ export function AgentConversationHeader({
 }) {
   const t = useTranslate();
   const { theme } = useContext(AgentSettingsContext);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [menuAnchor, setMenuAnchor] = useState<{ top: number; left: number } | null>(null);
+  const ticketSummary = useTicketSummary();
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuContentRef = useRef<HTMLDivElement | null>(null);
-  const actionChosenRef = useRef(false);
 
   const blockedHint = busy ? t("busyHint") : undefined;
-
-  function openMenu() {
-    const trigger = triggerRef.current;
-    if (trigger) {
-      const rect = trigger.getBoundingClientRect();
-      const top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 120));
-      const left = Math.min(Math.max(8, rect.right - 136), Math.max(8, window.innerWidth - 152));
-      setMenuAnchor({ top, left });
-    } else {
-      setMenuAnchor(null);
-    }
-    actionChosenRef.current = false;
-    setMenuOpen(true);
-  }
-
-  function handleMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    const container = menuContentRef.current;
-    if (!container) return;
-    const items = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
-    if (items.length === 0) return;
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(index + 1) % items.length]?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(index - 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    }
-  }
+  const pendingCount = ticketSummary?.summary?.action_required ?? 0;
 
   async function submitRename(event: React.FormEvent) {
     event.preventDefault();
@@ -97,6 +62,20 @@ export function AgentConversationHeader({
       </div>
       <div className="agent-topbar-right">
         <div className="agent-topbar-mobile">
+          <Link
+            href="/agent/tickets"
+            className="agent-topbar-tickets"
+            aria-label={pendingCount > 0 ? `${t("tickets")} ${t("ticketsPendingCount", { count: pendingCount })}` : t("tickets")}
+            data-testid="agent-topbar-tickets"
+          >
+            <Ticket size={15} strokeWidth={1.6} aria-hidden="true" />
+            <span>{t("tickets")}</span>
+            {pendingCount > 0 && (
+              <span className="agent-topbar-tickets-badge" data-testid="agent-topbar-tickets-pending">
+                {pendingCount}
+              </span>
+            )}
+          </Link>
           <Button
             variant="ghost"
             size="icon"
@@ -122,95 +101,20 @@ export function AgentConversationHeader({
         </div>
 
         {!empty && sessionId && (
-          <DialogPrimitive.Root
-            open={menuOpen}
-            modal={false}
-            onOpenChange={(next) => {
-              if (next) openMenu();
-              else setMenuOpen(false);
+          <AgentSessionMenu
+            idSuffix={`topbar-${sessionId}`}
+            menuTestId="agent-topbar-menu"
+            triggerTestId="agent-topbar-more"
+            triggerClassName="agent-topbar-more"
+            triggerIconSize={18}
+            deleteDisabled={busy}
+            onTriggerRef={(el) => { triggerRef.current = el; }}
+            onRename={() => {
+              setRenameValue(title);
+              setRenameOpen(true);
             }}
-          >
-            <DialogPrimitive.Trigger asChild>
-              <button
-                ref={triggerRef}
-                type="button"
-                className="agent-topbar-more"
-                aria-label={t("sessionActions")}
-                title={t("sessionActions")}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                data-testid="agent-topbar-more"
-              >
-                <MoreHorizontal size={18} strokeWidth={1.6} />
-              </button>
-            </DialogPrimitive.Trigger>
-            <DialogPrimitive.Portal>
-              <DialogPrimitive.Content
-                ref={menuContentRef}
-                role="menu"
-                aria-label={t("sessionActions")}
-                className={cn("agent-sidebar-menu", themeStyles.root)}
-                data-agent-theme={theme}
-                data-testid="agent-topbar-menu"
-                style={menuAnchor ? { top: `${menuAnchor.top}px`, left: `${menuAnchor.left}px` } : undefined}
-                onKeyDown={handleMenuKeyDown}
-                onOpenAutoFocus={(event) => {
-                  event.preventDefault();
-                  const first = menuContentRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-                  first?.focus();
-                }}
-                onCloseAutoFocus={(event) => {
-                  if (actionChosenRef.current) {
-                    event.preventDefault();
-                    actionChosenRef.current = false;
-                    return;
-                  }
-                  event.preventDefault();
-                  triggerRef.current?.focus();
-                }}
-                onPointerDownOutside={(event) => {
-                  if (triggerRef.current && triggerRef.current.contains(event.target as Node)) return;
-                  setMenuOpen(false);
-                }}
-              >
-                <DialogPrimitive.Title className="sr-only">{t("sessionActions")}</DialogPrimitive.Title>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="agent-sidebar-menu-item"
-                  onClick={() => {
-                    actionChosenRef.current = true;
-                    setMenuOpen(false);
-                    setRenameValue(title);
-                    setRenameOpen(true);
-                  }}
-                >
-                  <Pencil size={13} strokeWidth={1.6} aria-hidden="true" />
-                  <span>{t("rename")}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="agent-sidebar-menu-item agent-sidebar-menu-item-danger"
-                  disabled={busy}
-                  aria-disabled={busy ? "true" : undefined}
-                  title={busy ? t("busyDeleteCurrentHint") : undefined}
-                  onClick={() => {
-                    if (busy) return;
-                    actionChosenRef.current = true;
-                    setMenuOpen(false);
-                    setDeleteOpen(true);
-                  }}
-                >
-                  <Trash2 size={13} strokeWidth={1.6} aria-hidden="true" />
-                  <span>{t("remove")}</span>
-                </button>
-                {busy && (
-                  <p className="agent-sidebar-menu-hint">{t("busyDeleteCurrentHint")}</p>
-                )}
-              </DialogPrimitive.Content>
-            </DialogPrimitive.Portal>
-          </DialogPrimitive.Root>
+            onDelete={() => setDeleteOpen(true)}
+          />
         )}
       </div>
     </header>
@@ -239,7 +143,16 @@ export function AgentConversationHeader({
     </Dialog>
 
     <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-      <DialogContent role="alertdialog" className={themeStyles.root} data-agent-theme={theme}>
+      <DialogContent
+        role="alertdialog"
+        className={themeStyles.root}
+        data-agent-theme={theme}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const trigger = triggerRef.current;
+          if (trigger && trigger.isConnected) trigger.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t("removeTitle")}</DialogTitle>
           <DialogDescription>{t("removeDescription")}</DialogDescription>

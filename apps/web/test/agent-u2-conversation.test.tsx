@@ -126,7 +126,7 @@ describe("U2 · 首页与输入框（用例 1-3）", () => {
     const workspace = await screen.findByTestId("page-agent");
     expect(workspace).toHaveAttribute("data-empty", "true");
     expect(screen.getByText("今天想查什么，或者改点什么？")).toBeVisible();
-    expect(screen.getByTestId("agent-composer-ticket-intent")).toBeVisible();
+    expect(screen.getByTestId("agent-tickets-new-link")).toBeVisible();
 
     const inputBefore = screen.getByTestId("agent-input") as HTMLTextAreaElement;
     await userEvent.type(inputBefore, "这周有哪些订单会延期？{Enter}");
@@ -169,7 +169,7 @@ describe("U2 · 首页与输入框（用例 1-3）", () => {
 
     expect(screen.getByText("今天想查什么？")).toBeVisible();
     expect(screen.queryByText("今天想查什么，或者改点什么？")).toBeNull();
-    expect(screen.queryByTestId("agent-composer-ticket-intent")).toBeNull();
+    expect(screen.queryByTestId("agent-tickets-new-link")).toBeNull();
   });
 });
 

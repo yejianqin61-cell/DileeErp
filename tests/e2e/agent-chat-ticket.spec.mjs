@@ -726,6 +726,9 @@ test.describe("agent-chat-ticket e2e", () => {
       await expect(page.getByText("仅甲可见的私密草稿")).toHaveCount(0);
       await expect(page.getByText("隔离测试：仅甲可见的草稿需求")).toHaveCount(0);
 
+      await expect(page.getByTestId("agent-sidebar")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("agent-sidebar")).not.toContainText("隔离测试");
+      await page.setViewportSize({ width: 900, height: 800 });
       await page.getByTestId("agent-history-open").click();
       await expect(page.getByTestId("agent-history-dialog")).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId("agent-history-dialog")).not.toContainText("隔离测试");
