@@ -120,3 +120,7 @@
 ## 7. 开关
 
 `AGENT_TICKETS_ENABLED` 只有等于 `true` 才开启，默认关闭。关闭后公开写接口返回 503 `AGENT_TICKETS_DISABLED`；公开读接口和内部接口照常，让进行中的工单走完。
+
+## 8. 对话草稿提交的分支语义
+
+`POST /business-query/tickets/from-draft` 可选接收 `context_run_ids`。若提供，必须非空、包含 `run_id` 自身，且全部属于当前用户的同一会话，否则返回 400 `CONTEXT_INVALID`。分支由客户端选择是产品设计（用户可以编辑旧消息重来），合法的旧分支允许提交；服务端仅在提供的分支里检查是否存在更新且当前用户可见的草稿，存在时返回 409 `DRAFT_SUPERSEDED`。
