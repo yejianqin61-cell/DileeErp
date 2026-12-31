@@ -1,4 +1,5 @@
 import { expect, test } from "playwright/test";
+import { waitForAnswerDone } from "./agent-completion.mjs";
 
 const username = process.env.INITIAL_ADMIN_USERNAME;
 const password = process.env.INITIAL_ADMIN_PASSWORD;
@@ -25,7 +26,7 @@ async function openAdvisor(page) {
 
 async function startNewConversation(page) {
   await expect(page.getByTestId("agent-input")).toBeVisible();
-  await page.getByTestId("agent-new-conversation").click();
+  await page.getByTestId("agent-sidebar-new").click();
   await expect(page.getByTestId("agent-welcome")).toBeVisible();
 }
 
@@ -34,7 +35,7 @@ async function ask(page, question) {
   await expect(page.getByTestId("business-query-submit")).toBeEnabled();
   await page.getByTestId("agent-input").press("Enter");
   await expect(page.getByTestId("agent-question").last()).toHaveText(question);
-  await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 30_000 });
+  await waitForAnswerDone(page, { expect, timeout: 30_000 });
 }
 
 test.afterEach(async ({ page }) => {
@@ -71,7 +72,7 @@ test("agent-session.edit_resend_branches_survive_a_reload", async ({ page }) => 
   await page.getByRole("button", { name: "重新发送" }).click();
   expect((await resent).postDataJSON().context_run_ids).toHaveLength(1);
   await expect(page.getByText("2/2")).toBeVisible();
-  await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 30_000 });
+  await waitForAnswerDone(page, { expect, timeout: 30_000 });
 
   await page.getByRole("button", { name: "上一个版本" }).click();
   await expect(page.getByText("1/2")).toBeVisible();
@@ -89,26 +90,27 @@ test("agent-session.rename_and_delete_persist_on_the_server", async ({ page }) =
   await startNewConversation(page);
   await ask(page, `E2E 待改名 ${stamp} 有哪些订单？`);
 
-  await page.getByTestId("agent-history-open").click();
-  const row = () => page.getByTestId("agent-history-row").filter({ hasText: `E2E 待改名 ${stamp}` });
-  await row().getByRole("button", { name: "改名", exact: true }).click();
+  const row = () => page.getByTestId("agent-sidebar-row").filter({ hasText: `E2E 待改名 ${stamp}` });
+  await row().hover();
+  await row().getByTestId("agent-sidebar-more").click();
+  await page.getByRole("menuitem", { name: "改名", exact: true }).click();
   await page.getByLabel("会话名称").fill(name);
   const renamed = page.waitForResponse((response) => response.request().method() === "PATCH" && response.status() === 200);
   await page.getByLabel("会话名称").press("Enter");
   await renamed;
   await page.reload();
-  await page.getByTestId("agent-history-open").click();
-  const named = page.getByTestId("agent-history-row").filter({ hasText: name });
+  const named = page.getByTestId("agent-sidebar-row").filter({ hasText: name });
   await expect(named).toBeVisible({ timeout: 15_000 });
 
-  await named.getByRole("button", { name: "删除", exact: true }).click();
+  await named.hover();
+  await named.getByTestId("agent-sidebar-more").click();
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
   const removed = page.waitForResponse((response) => response.request().method() === "DELETE" && response.status() === 200);
   await page.getByRole("button", { name: "确认删除" }).click();
   await removed;
   await page.reload();
-  await page.getByTestId("agent-history-open").click();
-  await expect(page.getByTestId("agent-history-list").or(page.getByTestId("agent-history-empty"))).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId("agent-history-row").filter({ hasText: name })).toHaveCount(0);
+  await expect(page.getByTestId("agent-sidebar-row").first().or(page.getByTestId("agent-sidebar-empty"))).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("agent-sidebar-row").filter({ hasText: name })).toHaveCount(0);
 });
 
 test("agent-session.theme_and_language_persist", async ({ page }, testInfo) => {
@@ -122,12 +124,11 @@ test("agent-session.theme_and_language_persist", async ({ page }, testInfo) => {
   await page.reload();
 
   await expect(page.getByTestId("page-agent")).toHaveAttribute("data-agent-theme", "dark", { timeout: 15_000 });
-  await expect(page.getByTestId("agent-new-conversation")).toHaveText("New chat");
+  await expect(page.getByTestId("agent-sidebar-new")).toHaveText("New chat");
   await expect(page.getByTestId("business-query-answer").last()).toBeVisible();
   await testInfo.attach("dark-conversation", { body: await page.screenshot(), contentType: "image/png" });
   await page.screenshot({ path: testInfo.outputPath("dark-conversation.png") });
 
-  await page.getByTestId("agent-history-open").click();
-  await expect(page.getByTestId("agent-history-item").first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("agent-sidebar-item").first()).toBeVisible({ timeout: 15_000 });
   await page.screenshot({ path: testInfo.outputPath("dark-history.png") });
 });

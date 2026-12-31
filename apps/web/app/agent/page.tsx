@@ -79,6 +79,17 @@ function AgentPageInner() {
   const [syncing, setSyncing] = useState(false);
   const epoch = useRef(0);
   const bootstrappedRef = useRef(false);
+  const pendingListRef = useRef<{
+    ticket: number;
+    since: number;
+    drafted: string | null | undefined;
+    shown: boolean;
+    answered: boolean;
+    offline: boolean;
+    cacheRead: boolean;
+    cachedSessionId: string | null;
+    targetId: string | null;
+  } | null>(null);
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
   const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
@@ -106,11 +117,13 @@ function AgentPageInner() {
   }, [userId, level]);
   const drafts = useMemo(() => (cache ? { ...cache, session: browserSessionStore() } : null), [cache]);
   const typed = useRef(0);
+  const draftSeq = useRef(0);
   const latestInputRef = useRef("");
   const prevCacheUserRef = useRef<string | null | undefined>(undefined);
   if (prevCacheUserRef.current !== userId) {
     prevCacheUserRef.current = userId;
     bootstrappedRef.current = false;
+    pendingListRef.current = null;
   }
 
   const aliveRef = useRef(true);
@@ -119,6 +132,8 @@ function AgentPageInner() {
     return () => {
       aliveRef.current = false;
       epoch.current += 1;
+      draftSeq.current += 1;
+      if (pendingListRef.current && !pendingListRef.current.answered) pendingListRef.current = null;
       streamAbort.current?.abort();
     };
   }, []);
@@ -129,9 +144,11 @@ function AgentPageInner() {
 
   const showDraft = useCallback((target: string | null, since = typed.current) => {
     if (typed.current !== since) return;
+    const seq = ++draftSeq.current;
+    const startGen = getUserGeneration();
     latestInputRef.current = "";
     setInput("");
-    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && typed.current === since) { latestInputRef.current = text; setInput(text); } });
+    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && seq === draftSeq.current && typed.current === since && getUserGeneration() === startGen) { latestInputRef.current = text; setInput(text); } });
   }, [drafts]);
 
   const edit = useCallback((text: string) => {
@@ -179,10 +196,11 @@ function AgentPageInner() {
     });
   }, [cache]);
 
-  const hydrateSession = useCallback(async (targetSessionId: string, accept: () => boolean) => {
+  const hydrateSession = useCallback(async (targetSessionId: string, accept: () => boolean, onBeforeApply?: () => void) => {
     const startGen = getUserGeneration();
     const snapshot = (await apiGet<{ session_id: string; runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`)).data;
     if (!accept() || getUserGeneration() !== startGen) return;
+    onBeforeApply?.();
     if (cache) void writeCachedSession(cache.store, cache.userId, targetSessionId, snapshot.runs);
     const lastRun = snapshot.runs.at(-1);
     setHistory(snapshot.runs.slice(0, -1).map(turnFromSnapshotRun));
@@ -220,25 +238,78 @@ function AgentPageInner() {
     const requestedSessionId = requestedSessionRef.current;
     const requestedNew = requestedNewRef.current;
     const needsSharedList = hasSessionsCtx && !ticketIntentRef.current && !requestedSessionId && !requestedNew;
-    if (needsSharedList && !sessionsCtxLoaded) return;
+    type ColdStart = NonNullable<typeof pendingListRef.current>;
+    const ensureColdStart = (): ColdStart => {
+      if (pendingListRef.current) return pendingListRef.current;
+      const next: ColdStart = {
+        ticket: ++epoch.current,
+        since: typed.current,
+        drafted: undefined,
+        shown: false,
+        answered: false,
+        offline: false,
+        cacheRead: false,
+        cachedSessionId: null,
+        targetId: null,
+      };
+      if (needsSharedList) pendingListRef.current = next;
+      return next;
+    };
+    const switchColdSession = (
+      stateRef: ColdStart,
+      target: string | null,
+      runs: AgentSnapshotRun[] | null,
+      draftSince = stateRef.since,
+    ) => {
+      setSessionId(target);
+      if (runs !== null) setHistory(runs.map(turnFromSnapshotRun));
+      if (draftSince !== stateRef.since || stateRef.drafted !== target) {
+        stateRef.drafted = target;
+        showDraft(target, draftSince);
+      }
+    };
+    const startCacheRead = (stateRef: ColdStart, isCurrent: () => boolean) => {
+      if (!cache || stateRef.cacheRead) return;
+      stateRef.cacheRead = true;
+      setSyncing(true);
+      void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
+        if (!cached || stateRef.answered || !isCurrent()) return;
+        if (stateRef.targetId !== null && stateRef.targetId !== cached.session_id) return;
+        stateRef.shown = true;
+        stateRef.cachedSessionId = cached.session_id;
+        switchColdSession(stateRef, cached.session_id, cached.runs);
+        setLoading(false);
+        if (stateRef.offline) {
+          setLoadError("");
+          setNotice({ message: translate.current("offlineNotice"), action: "reload" });
+        }
+      });
+    };
+
+    if (needsSharedList && !sessionsCtxLoaded) {
+      const pending = ensureColdStart();
+      startCacheRead(pending, () => aliveRef.current && pending.ticket === epoch.current);
+      return;
+    }
+
+    const pending = needsSharedList ? pendingListRef.current : null;
+    if (pending) {
+      pendingListRef.current = null;
+      if (pending.ticket !== epoch.current) {
+        bootstrappedRef.current = true;
+        return;
+      }
+    }
 
     bootstrappedRef.current = true;
     let cancelled = false;
-    let answered = false;
-    let shown = false;
-    let offline = false;
-    const ticket = ++epoch.current;
-    const current = () => !cancelled && ticket === epoch.current;
-    const since = typed.current;
-    let drafted: string | null | undefined;
-    const draftFor = (target: string | null) => {
-      if (drafted === target) return;
-      drafted = target;
-      showDraft(target, since);
-    };
+    const stateRef = pending ?? ensureColdStart();
+    if (needsSharedList && pendingListRef.current === stateRef) pendingListRef.current = null;
+    const ticket = stateRef.ticket;
+    const current = () => !cancelled && aliveRef.current && ticket === epoch.current;
     const accept = () => {
       if (!current()) return false;
-      answered = true;
+      stateRef.answered = true;
       return true;
     };
     if (requestedSessionId) {
@@ -249,18 +320,15 @@ function AgentPageInner() {
       setSyncing(false);
       setLoadError("");
       setLoading(true);
-      setSessionId(requestedSessionId);
-      setHistory([]);
-      draftFor(requestedSessionId);
+      switchColdSession(stateRef, requestedSessionId, []);
       void (async () => {
         try {
           await hydrateSession(requestedSessionId, accept);
         } catch (cause) {
           if (!current()) return;
-          answered = true;
+          stateRef.answered = true;
           if (cache) void clearCachedSession(cache.store, cache.userId);
-          setSessionId(null);
-          setHistory([]);
+          switchColdSession(stateRef, null, []);
           setLoadError(cause instanceof ApiClientError ? cause.message : translate.current("sessionFailed"));
         } finally {
           if (current()) setLoading(false);
@@ -268,7 +336,7 @@ function AgentPageInner() {
       })();
       return () => {
         cancelled = true;
-        if (!answered) {
+        if (!stateRef.answered) {
           requestedSessionRef.current = requestedSessionId;
           bootstrappedRef.current = false;
         }
@@ -282,31 +350,15 @@ function AgentPageInner() {
         window.history.replaceState(window.history.state, "", "/agent");
       }
       setSyncing(false);
-      setSessionId(null);
-      setHistory([]);
-      draftFor(null);
+      switchColdSession(stateRef, null, []);
       setLoading(false);
       return () => {
         cancelled = true;
-        if (!answered) bootstrappedRef.current = false;
+        if (!stateRef.answered) bootstrappedRef.current = false;
         streamAbort.current?.abort();
       };
     }
-    if (cache) {
-      setSyncing(true);
-      void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
-        if (!cached || answered || !current()) return;
-        shown = true;
-        setSessionId(cached.session_id);
-        setHistory(cached.runs.map(turnFromSnapshotRun));
-        draftFor(cached.session_id);
-        setLoading(false);
-        if (offline) {
-          setLoadError("");
-          setNotice({ message: translate.current("offlineNotice"), action: "reload" });
-        }
-      });
-    }
+    startCacheRead(stateRef, current);
     void (async () => {
       try {
         let sessions: AgentSessionSummary[];
@@ -322,25 +374,28 @@ function AgentPageInner() {
         if (!latest) {
           accept();
           if (cache) void clearCachedSession(cache.store, cache.userId);
-          setSessionId(null);
-          setHistory([]);
-          draftFor(null);
+          switchColdSession(stateRef, null, []);
         } else {
-          setSessionId(latest.session_id);
-          draftFor(latest.session_id);
-          await hydrateSession(latest.session_id, accept);
+          const hasInput = typed.current !== stateRef.since && latestInputRef.current.length > 0;
+          const cachedId = stateRef.cachedSessionId;
+          const targetId = hasInput && cachedId !== null && sessions.some((item) => item.session_id === cachedId) ? cachedId : latest.session_id;
+          stateRef.targetId = targetId;
+          await hydrateSession(targetId, accept, () => {
+            const nextHasInput = typed.current !== stateRef.since && latestInputRef.current.length > 0;
+            switchColdSession(stateRef, targetId, null, nextHasInput ? stateRef.since : typed.current);
+          });
         }
         if (current()) setSyncing(false);
       } catch (cause) {
         if (!current()) return;
         if (cache && isUnreachable(cause)) {
-          offline = true;
-          if (shown) {
+          stateRef.offline = true;
+          if (stateRef.shown) {
             setNotice({ message: translate.current("offlineNotice"), action: "reload" });
             return;
           }
         } else {
-          answered = true;
+          stateRef.answered = true;
           if (cache) void clearCachedSession(cache.store, cache.userId);
           setHistory([]);
         }
@@ -351,7 +406,7 @@ function AgentPageInner() {
     })();
     return () => {
       cancelled = true;
-      if (!answered) bootstrappedRef.current = false;
+      if (!stateRef.answered) bootstrappedRef.current = false;
       streamAbort.current?.abort();
     };
   }, [cache, hydrateSession, showDraft, hasSessionsCtx, sessionsCtxLoaded]);
@@ -547,6 +602,8 @@ function AgentPageInner() {
     if (isBusyPhase(state.phase)) return;
     epoch.current += 1;
     setSyncing(false);
+    setLoading(false);
+    setLoadError("");
     setTicketIntent(false);
     streamAbort.current?.abort();
     setNotice(null);
@@ -561,6 +618,8 @@ function AgentPageInner() {
     if (isBusyPhase(state.phase)) return;
     epoch.current += 1;
     setSyncing(false);
+    setLoading(false);
+    setLoadError("");
     setTicketIntent(true);
     if (typeof window !== "undefined" && window.location.search) {
       window.history.replaceState(window.history.state, "", "/agent");
@@ -604,7 +663,7 @@ function AgentPageInner() {
 
   const switchSession = useCallback(async (targetSessionId: string) => {
     setHistoryOpen(false);
-    if (targetSessionId === sessionId) return;
+    if (targetSessionId === sessionId && !syncing && !loadError) return;
     const ticket = ++epoch.current;
     const current = () => ticket === epoch.current;
     setSyncing(false);
@@ -623,7 +682,7 @@ function AgentPageInner() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [hydrateSession, sessionId, showDraft]);
+  }, [hydrateSession, loadError, sessionId, showDraft, syncing]);
 
   const renameSession = useCallback(async (targetSessionId: string, title: string) => {
     setHistoryActionError("");
@@ -636,19 +695,24 @@ function AgentPageInner() {
     }
   }, [sessionsCtx]);
 
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const startNewConversationRef = useRef(startNewConversation);
+  startNewConversationRef.current = startNewConversation;
+
   const deleteSession = useCallback(async (targetSessionId: string) => {
     setHistoryActionError("");
     try {
       await apiDelete(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`);
       setHistoryEntries((entries) => entries.filter((entry) => entry.session_id !== targetSessionId));
       keepDraft(targetSessionId, "");
-      if (targetSessionId !== sessionId) return;
-      startNewConversation();
+      if (targetSessionId !== sessionIdRef.current) return;
+      startNewConversationRef.current();
       if (cache) void clearCachedSession(cache.store, cache.userId);
     } catch (cause) {
       setHistoryActionError(cause instanceof ApiClientError ? cause.message : translate.current("removeFailed"));
     }
-  }, [cache, keepDraft, sessionId, startNewConversation]);
+  }, [cache, keepDraft]);
 
   const sessionsSetCurrent = sessionsCtx?.setCurrentSessionId;
   const sessionsSetBusy = sessionsCtx?.setBusy;

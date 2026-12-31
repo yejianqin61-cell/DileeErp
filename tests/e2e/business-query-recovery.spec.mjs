@@ -1,6 +1,7 @@
 // 业务查询恢复体验 E2E：真实浏览器经 Next 代理访问本地 API；fake provider 的延迟保留活动窗口。
 // 这里覆盖刷新、断线、取消、429、409 与运行中撤权；临时账号只存在于专用测试库。
 import { expect, test } from "playwright/test";
+import { waitForAnswerDone } from "./agent-completion.mjs";
 
 const username = process.env.INITIAL_ADMIN_USERNAME;
 const password = process.env.INITIAL_ADMIN_PASSWORD;
@@ -91,8 +92,7 @@ test("business-query.refresh_resumes_the_active_run_without_second_post", async 
 
   // 页面恢复的是最近一个会话，里面可能还有以前的轮次：只认本次提问这一轮（最后一条）。
   await expect(page.getByTestId("agent-message-user").last()).toHaveText(question, { timeout: 30_000 });
-  await expect(page.getByTestId("agent-message-assistant").last().getByTestId("business-query-answer")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 30_000 });
+  await waitForAnswerDone(page, { expect, timeout: 30_000, turn: page.getByTestId("agent-message-assistant").last() });
   expect(createRunPosts).toBe(1);
 });
 
@@ -123,7 +123,7 @@ test("business-query.disconnect_reconnects_the_same_run_without_second_post", as
   await page.evaluate(() => window.stop());
   await expect(page.getByTestId("business-query-phase")).toHaveText("连接中断，正在恢复…", { timeout: 10_000 });
 
-  await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 30_000 });
+  await waitForAnswerDone(page, { expect, timeout: 30_000 });
   expect(createRunPosts).toBe(1);
   expect(streamRequests).toBeGreaterThanOrEqual(2);
 });
@@ -217,7 +217,7 @@ test.describe("business-query.local_cache", () => {
   test("business-query.cold_start_shows_the_cached_answer_before_the_server", async ({ page }) => {
     await openBusinessQuery(page);
     await submitQuestion(page, `E2E 本地缓存 ${Date.now()} 有哪些订单？`);
-    await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 30_000 });
+    await waitForAnswerDone(page, { expect, timeout: 30_000 });
     await expect.poll(() => cachedRunCount(page), { timeout: 15_000 }).toBeGreaterThan(0);
 
     await page.route(/\/api\/v1\/business-query\/sessions(?:\?.*)?$/, () => undefined);
