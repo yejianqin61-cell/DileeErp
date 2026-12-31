@@ -323,4 +323,74 @@ describe("顾问页 · 四轮对抗评审反例", () => {
     expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "s-2");
     expect(screen.getByTestId("business-query-answer")).toHaveTextContent("运行中回答");
   });
+
+  it("无缓存且详情加载中点击新建对话，立即显示欢迎页且详情迟到不覆盖，提交走新建会话", async () => {
+    let resolveSessions!: (v: unknown) => void;
+    let resolveS2!: (v: unknown) => void;
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return new Promise((r) => { resolveSessions = r; });
+      if (u === "/business-query/sessions/s-2") return new Promise((r) => { resolveS2 = r; });
+      return never();
+    });
+    api.post.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve({ data: { session_id: "s-new" } });
+      if (u === "/business-query/sessions/s-new/runs") return Promise.resolve({ data: { run_id: "r-new", state: "queued" } });
+      return never();
+    });
+
+    renderWithProbe(profileFor("u-1"));
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2"]));
+    });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-2"));
+    expect(screen.getByTestId("loading-state")).toBeVisible();
+
+    await userEvent.click(screen.getByTestId("sidebar-new"));
+    expect(await screen.findByTestId("agent-welcome")).toBeVisible();
+    expect(screen.queryByTestId("loading-state")).toBeNull();
+    expect(screen.getByLabelText("业务问题")).toBeEnabled();
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "");
+
+    await act(async () => {
+      resolveS2(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 迟到" })]));
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.getByTestId("agent-welcome")).toBeVisible();
+    expect(screen.queryByText("s-2 迟到")).toBeNull();
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "");
+
+    await userEvent.type(screen.getByLabelText("业务问题"), "新建问题");
+    await userEvent.click(screen.getByTestId("business-query-submit"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/business-query/sessions"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/business-query/sessions/s-new/runs", expect.any(Object)));
+  });
+
+  it("详情 500 停在错误页时点击新建对话，进入欢迎页且错误消失，提交走新建会话", async () => {
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve(sessionsResponse(["s-2"]));
+      if (u === "/business-query/sessions/s-2") return Promise.reject(new errors.ApiClientError("INTERNAL_ERROR", "服务异常"));
+      return never();
+    });
+    api.post.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve({ data: { session_id: "s-new" } });
+      if (u === "/business-query/sessions/s-new/runs") return Promise.resolve({ data: { run_id: "r-new", state: "queued" } });
+      return never();
+    });
+
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("error-state")).toHaveTextContent("服务异常");
+
+    await userEvent.click(screen.getByTestId("sidebar-new"));
+    expect(await screen.findByTestId("agent-welcome")).toBeVisible();
+    expect(screen.queryByTestId("error-state")).toBeNull();
+    expect(screen.getByLabelText("业务问题")).toBeEnabled();
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "");
+
+    await userEvent.type(screen.getByLabelText("业务问题"), "错误后新建问题");
+    await userEvent.click(screen.getByTestId("business-query-submit"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/business-query/sessions"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/business-query/sessions/s-new/runs", expect.any(Object)));
+  });
 });

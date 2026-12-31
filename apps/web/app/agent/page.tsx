@@ -598,6 +598,8 @@ function AgentPageInner() {
     if (isBusyPhase(state.phase)) return;
     epoch.current += 1;
     setSyncing(false);
+    setLoading(false);
+    setLoadError("");
     setTicketIntent(false);
     streamAbort.current?.abort();
     setNotice(null);
@@ -612,6 +614,8 @@ function AgentPageInner() {
     if (isBusyPhase(state.phase)) return;
     epoch.current += 1;
     setSyncing(false);
+    setLoading(false);
+    setLoadError("");
     setTicketIntent(true);
     if (typeof window !== "undefined" && window.location.search) {
       window.history.replaceState(window.history.state, "", "/agent");
