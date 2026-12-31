@@ -8,6 +8,9 @@ import { RequireAnyModules } from "../authorization/require-any-modules.decorato
 import { InventoryService } from "./inventory.service";
 import { RawMaterialStockReportExportService } from "./raw-material-stock-report-export.service";
 import { RawMaterialStockReportService } from "./raw-material-stock-report.service";
+import { RawMaterialInboundReportExportService } from "./raw-material-inbound-report-export.service";
+import { RawMaterialInboundReportService } from "./raw-material-inbound-report.service";
+import type { RawMaterialInboundReportFilter } from "@dilee/shared";
 
 @Controller("inventory")
 @UseGuards(AuthenticationGuard, ModulePermissionGuard)
@@ -18,6 +21,8 @@ export class InventoryController {
     private readonly prisma: PrismaService,
     private readonly stockReport: RawMaterialStockReportService,
     private readonly stockReportExports: RawMaterialStockReportExportService,
+    private readonly inboundReport: RawMaterialInboundReportService,
+    private readonly inboundReportExports: RawMaterialInboundReportExportService,
   ) {}
   @Get("balances") async balances(@Query("category") category?: "finished_goods" | "defective_goods", @Query("order_no") orderNo?: string, @Query("production_order_id") productionOrderId?: string, @Query("unit_id") unitId?: string) { return { data: await this.inventory.finishedGoodsBalances({ category, orderNo, productionOrderId, unitId }), meta: {} }; }
   /**
@@ -47,6 +52,17 @@ export class InventoryController {
   }
   @Get("raw-material-stock-report/export.xlsx") async exportRawMaterialStockReport(@Query("keyword") keyword: string | undefined, @Query("order_no") orderNo: string | undefined, @Res() response: Response) {
     const result = await this.stockReportExports.exportWorkbook({ keyword, order_no: orderNo });
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`);
+    response.setHeader("Cache-Control", "no-store");
+    return response.send(result.buffer);
+  }
+  /** 原料入库单明细表：只读实时取数，逐笔入库分行不汇总，筛选口径与导出共用。 */
+  @Get("raw-material-inbound-report") async rawMaterialInboundReport(@Query() query: RawMaterialInboundReportFilter) {
+    return this.inboundReport.report(query);
+  }
+  @Get("raw-material-inbound-report/export.xlsx") async exportRawMaterialInboundReport(@Query() query: RawMaterialInboundReportFilter, @Res() response: Response) {
+    const result = await this.inboundReportExports.exportWorkbook(query);
     response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(result.fileName)}`);
     response.setHeader("Cache-Control", "no-store");
