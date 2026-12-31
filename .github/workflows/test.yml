@@ -226,15 +226,6 @@ jobs:
       - run: npm run db:test:prepare
       - run: npx tsx apps/api/prisma/seed.ts
 
-      - name: Start API
-        run: |
-          node apps/api/dist/main.js > api.log 2>&1 &
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3001/api/v1/health > /dev/null; then echo "API healthy"; exit 0; fi
-            sleep 2
-          done
-          echo "API did not become healthy"; cat api.log; exit 1
-
       - name: Start Web
         run: |
           mkdir -p apps/web/.next/standalone/apps/web/.next
@@ -247,7 +238,23 @@ jobs:
           done
           echo "Web did not become healthy"; cat web.log; exit 1
 
-      - name: Browser E2E tests
+      - name: Browser E2E tests (scripted API)
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: docs/test/results/playwright-result-scripted.json
+        run: npm run test:e2e:scripted
+
+      - name: Start API
+        if: ${{ !cancelled() }}
+        run: |
+          node apps/api/dist/main.js > api.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3001/api/v1/health > /dev/null; then echo "API healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "API did not become healthy"; cat api.log; exit 1
+
+      - name: Browser E2E tests (shared API)
+        if: ${{ !cancelled() }}
         run: npm run test:e2e
 
       - name: Upload failure artifacts
@@ -258,6 +265,7 @@ jobs:
           path: |
             test-results/
             docs/test/results/playwright-result.json
+            docs/test/results/playwright-result-scripted.json
             api.log
             web.log
           if-no-files-found: ignore

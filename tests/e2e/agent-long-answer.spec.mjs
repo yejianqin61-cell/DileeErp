@@ -1,4 +1,5 @@
 import { expect, test } from "playwright/test";
+import { waitForAnswerDone } from "./agent-completion.mjs";
 
 const LONG_TASK_LIMIT_MS = 100;
 const END_MARK = "全文结束标记。";
@@ -76,7 +77,7 @@ test("agent-long-answer.streaming_stays_responsive_and_renders_rich_blocks", asy
   await page.getByLabel("业务问题").fill("汇总全部订单进度");
   await page.getByLabel("业务问题").press("Enter");
 
-  await expect(page.getByTestId("business-query-phase")).toHaveText("已完成", { timeout: 90_000 });
+  await waitForAnswerDone(page, { expect, timeout: 90_000 });
 
   const measured = await page.evaluate(() => {
     const { start, end, lengths } = window.__stream;

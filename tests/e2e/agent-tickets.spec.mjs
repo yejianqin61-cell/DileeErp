@@ -4,21 +4,24 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { expect, test } from "playwright/test";
+import { assertBuildFreshness, resolveEnv, startScriptedApi, stopChild } from "./agent-e2e-harness.mjs";
 
-const baseURL = process.env.PLAYWRIGHT_BASE_URL;
-const apiBaseURL = process.env.API_BASE_URL || process.env.API_INTERNAL_URL || baseURL;
-const workerKey = process.env.TICKET_WORKER_KEY;
+const resolved = resolveEnv();
+const baseURL = resolved.baseURL;
+const apiBaseURL = resolved.apiBaseURL;
+const workerKey = resolved.workerKey;
 const adminUsername = process.env.INITIAL_ADMIN_USERNAME;
 const adminPassword = process.env.INITIAL_ADMIN_PASSWORD;
-const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
-const attachmentStorageRoot = path.resolve(process.env.ATTACHMENT_STORAGE_PATH || "./var/attachments");
+const dbUrl = resolved.dbUrl;
+const tempStorageDir = mkdtempSync(path.join(tmpdir(), "dilee-e2e-attachments-"));
+const attachmentStorageRoot = tempStorageDir;
 const shotsDirIsTemp = !process.env.E2E_SHOTS_DIR;
 const shotsDir =
   process.env.E2E_SHOTS_DIR || mkdtempSync(path.join(tmpdir(), "dilee-e2e-shots-"));
 
 test.skip(
-  !baseURL || !apiBaseURL || !workerKey || !adminUsername || !adminPassword,
-  "TEST_BLOCKED: PLAYWRIGHT_BASE_URL, API_BASE_URL, TICKET_WORKER_KEY, INITIAL_ADMIN_USERNAME, INITIAL_ADMIN_PASSWORD are required",
+  !baseURL || !apiBaseURL || !adminUsername || !adminPassword,
+  "TEST_BLOCKED: PLAYWRIGHT_BASE_URL, API_BASE_URL, INITIAL_ADMIN_USERNAME, INITIAL_ADMIN_PASSWORD are required",
 );
 
 if (process.env.PLAYWRIGHT_CHANNEL) {
@@ -461,11 +464,15 @@ async function cleanupE2eData() {
 test.describe("agent-tickets e2e", () => {
   let adminCookie;
   let worker;
+  let apiChild;
   let users = {};
 
   test.beforeAll(async () => {
+    assertBuildFreshness();
     assertTestDatabase(dbUrl);
     mkdirSync(shotsDir, { recursive: true });
+    const apiPort = Number(new URL(apiBaseURL).port || 3001);
+    apiChild = await startScriptedApi({ port: apiPort, dbUrl, workerKey, tempStorageDir });
     worker = new FakeWorkerClient(apiBaseURL, workerKey);
     await worker.heartbeat(0, null);
     adminCookie = await apiLogin(adminUsername, adminPassword);
@@ -481,6 +488,8 @@ test.describe("agent-tickets e2e", () => {
       console.error("cleanupE2eData failed:", err);
       return false;
     });
+    await stopChild(apiChild);
+    rmSync(tempStorageDir, { recursive: true, force: true });
     if (shotsDirIsTemp) {
       rmSync(shotsDir, { recursive: true, force: true });
     }
