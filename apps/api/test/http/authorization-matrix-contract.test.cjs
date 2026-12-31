@@ -163,7 +163,7 @@ const ENDPOINTS = [
     require: "admin",
   }),
   endpoint("attachments.download", "platform/attachments/attachments.controller.ts", "GET", `/api/v1/attachments/${RANDOM_UUID}/download`, {
-    allow: { noModule: 404 }, note: "AuthenticationGuard + 服务层校验本人上传或有 production 权限且关联未删除流转单，否则 404 ATTACHMENT_NOT_FOUND", require: "login",
+    allow: { noModule: 404 }, note: "AuthenticationGuard + 服务层校验本人上传或有 production 权限且关联未删除流转单，否则 404 NOT_FOUND", require: "login",
   }),
   endpoint("dictionaries.get-types", "platform/dictionaries/dictionaries.controller.ts", "GET", "/api/v1/dictionaries/types", {
     allow: { noModule: 200, sales: 200 }, note: "GET×3 无装饰器（A2：只需登录）", require: "login",
