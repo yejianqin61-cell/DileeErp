@@ -86,6 +86,8 @@ function AgentPageInner() {
     shown: boolean;
     answered: boolean;
     offline: boolean;
+    cacheRead: boolean;
+    cachedSessionId: string | null;
   } | null>(null);
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
@@ -231,21 +233,27 @@ function AgentPageInner() {
     const requestedNew = requestedNewRef.current;
     const needsSharedList = hasSessionsCtx && !ticketIntentRef.current && !requestedSessionId && !requestedNew;
     if (needsSharedList && !sessionsCtxLoaded) {
-      if (pendingListRef.current) return;
-      const pending = {
-        ticket: ++epoch.current,
-        since: typed.current,
-        drafted: undefined as string | null | undefined,
-        shown: false,
-        answered: false,
-        offline: false,
-      };
-      pendingListRef.current = pending;
-      if (cache) {
+      let pending = pendingListRef.current;
+      if (!pending) {
+        pending = {
+          ticket: ++epoch.current,
+          since: typed.current,
+          drafted: undefined as string | null | undefined,
+          shown: false,
+          answered: false,
+          offline: false,
+          cacheRead: false,
+          cachedSessionId: null,
+        };
+        pendingListRef.current = pending;
+      }
+      if (cache && !pending.cacheRead) {
+        pending.cacheRead = true;
         setSyncing(true);
         void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
           if (!cached || pending.answered || !aliveRef.current || pending.ticket !== epoch.current) return;
           pending.shown = true;
+          pending.cachedSessionId = cached.session_id;
           setSessionId(cached.session_id);
           setHistory(cached.runs.map(turnFromSnapshotRun));
           if (pending.drafted !== cached.session_id) {
@@ -283,6 +291,8 @@ function AgentPageInner() {
       shown: false,
       answered: false,
       offline: false,
+      cacheRead: false,
+      cachedSessionId: null,
     };
     const draftFor = (target: string | null) => {
       if (stateRef.drafted === target) return;
@@ -345,11 +355,13 @@ function AgentPageInner() {
         streamAbort.current?.abort();
       };
     }
-    if (!pending && cache) {
+    if (cache && !stateRef.cacheRead) {
+      stateRef.cacheRead = true;
       setSyncing(true);
       void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
         if (!cached || stateRef.answered || !current()) return;
         stateRef.shown = true;
+        stateRef.cachedSessionId = cached.session_id;
         setSessionId(cached.session_id);
         setHistory(cached.runs.map(turnFromSnapshotRun));
         draftFor(cached.session_id);
@@ -379,9 +391,18 @@ function AgentPageInner() {
           setHistory([]);
           draftFor(null);
         } else {
-          setSessionId(latest.session_id);
-          draftFor(latest.session_id);
-          await hydrateSession(latest.session_id, accept);
+          const hasInput = typed.current !== since && latestInputRef.current.length > 0;
+          const cachedId = stateRef.cachedSessionId;
+          const keepCached = hasInput && cachedId !== null && sessions.some((item) => item.session_id === cachedId);
+          const targetId = keepCached ? cachedId : latest.session_id;
+          setSessionId(targetId);
+          if (hasInput) {
+            draftFor(targetId);
+          } else {
+            stateRef.drafted = targetId;
+            showDraft(targetId, typed.current);
+          }
+          await hydrateSession(targetId, accept);
         }
         if (current()) setSyncing(false);
       } catch (cause) {
