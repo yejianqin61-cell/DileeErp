@@ -7,6 +7,16 @@ import type { AuthenticatedRequest } from "./authentication.guard";
 import { MODULE_KEYS, type ModuleKey } from "./module-key";
 import { REQUIRE_ADMINISTRATOR } from "./require-administrator.decorator";
 
+type RoleWithPermissions = { key: string; permissions: { moduleKey: string }[] };
+type UserRoleReader = Pick<PrismaService, "userRole">;
+
+async function loadActiveUserRoles(prisma: UserRoleReader, userId: string) {
+  return prisma.userRole.findMany({
+    where: { userId, role: { deletedAt: null } },
+    include: { role: { include: { permissions: true } } },
+  });
+}
+
 /**
  * 「管理员级」= 角色 key 是 administrator，**或者该角色已被授予全部模块**。
  *
@@ -20,16 +30,6 @@ import { REQUIRE_ADMINISTRATOR } from "./require-administrator.decorator";
  * 这样"实际权限"这件事就只有一个真相：`role_permissions` 里有没有全部模块。
  * 将来要真收紧，删掉某个角色的模块授权行即可——它自动同时失去模块访问权与"管理员级"身份。
  */
-type RoleWithPermissions = { key: string; permissions: { moduleKey: string }[] };
-type UserRoleReader = Pick<PrismaService, "userRole">;
-
-async function loadActiveUserRoles(prisma: UserRoleReader, userId: string) {
-  return prisma.userRole.findMany({
-    where: { userId, role: { deletedAt: null } },
-    include: { role: { include: { permissions: true } } },
-  });
-}
-
 function isAdministratorEquivalent(role: RoleWithPermissions): boolean {
   if (role.key === "administrator") return true;
   const granted = new Set(role.permissions.map((permission) => permission.moduleKey));

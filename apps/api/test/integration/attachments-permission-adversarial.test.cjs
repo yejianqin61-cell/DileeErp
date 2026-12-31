@@ -430,7 +430,7 @@ test("反例2: 关联接口校验顺序与已删除流转单拒绝", async () =>
     { cookie: users.sales.cookie },
   );
   assert.equal(nonOwnerBadType.status, 404);
-  assert.equal(nonOwnerBadType.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(nonOwnerBadType.json?.error?.code, "NOT_FOUND");
 
   const salesBadType = await apiReq(
     "POST",

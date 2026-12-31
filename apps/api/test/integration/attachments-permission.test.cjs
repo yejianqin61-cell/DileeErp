@@ -332,7 +332,7 @@ test("用例1: 乙下载甲上传、未关联的附件 → 404，响应体与随
 
   assert.equal(missingRes.status, 404);
   assert.equal(deniedRes.status, 404);
-  assert.equal(deniedRes.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(deniedRes.json?.error?.code, "NOT_FOUND");
   assert.equal(deniedRes.json?.error?.message, "附件不存在");
   assert.deepEqual(normalizeErrorBody(deniedRes.json, att.id), normalizeErrorBody(missingRes.json, randomId));
   assert.equal(JSON.stringify(deniedRes.json).includes(fileName), false);
@@ -351,7 +351,7 @@ test("用例3: 财务可见工单的附件：无权查看的乙走通用接口 4
 
   const viaGeneric = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.userB.cookie });
   assert.equal(viaGeneric.status, 404);
-  assert.equal(viaGeneric.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(viaGeneric.json?.error?.code, "NOT_FOUND");
 
   const viaTicket = await apiReq("GET", `/business-query/tickets/${ticket.id}/attachments/${att.id}`, undefined, { cookie: users.userA.cookie });
   assert.equal(viaTicket.status, 200);
@@ -375,7 +375,7 @@ test("用例4: 流转单凭证：有生产权限的乙 200；只有销售权限�
 
   const bySales = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.userC.cookie });
   assert.equal(bySales.status, 404);
-  assert.equal(bySales.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(bySales.json?.error?.code, "NOT_FOUND");
 
   await prisma.rawMaterialMovement.update({
     where: { id: movement.id },
@@ -384,7 +384,7 @@ test("用例4: 流转单凭证：有生产权限的乙 200；只有销售权限�
 
   const afterDelete = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.userB.cookie });
   assert.equal(afterDelete.status, 404);
-  assert.equal(afterDelete.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(afterDelete.json?.error?.code, "NOT_FOUND");
 });
 
 test("用例5: 管理员通过通用接口下载他人的工单附件 → 404", async () => {
@@ -393,7 +393,7 @@ test("用例5: 管理员通过通用接口下载他人的工单附件 → 404", 
 
   const res = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.admin.cookie });
   assert.equal(res.status, 404);
-  assert.equal(res.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(res.json?.error?.code, "NOT_FOUND");
 });
 
 test("用例6: 乙把甲的附件关联到流转单或乙自己的工单 → 都是 404，不产生关联行", async () => {
@@ -415,7 +415,7 @@ test("用例6: 乙把甲的附件关联到流转单或乙自己的工单 → 都
     { cookie: users.userB.cookie },
   );
   assert.equal(linkMovement.status, 404);
-  assert.equal(linkMovement.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(linkMovement.json?.error?.code, "NOT_FOUND");
 
   const linkTicket = await apiReq(
     "POST",
@@ -424,7 +424,7 @@ test("用例6: 乙把甲的附件关联到流转单或乙自己的工单 → 都
     { cookie: users.userB.cookie },
   );
   assert.equal(linkTicket.status, 404);
-  assert.equal(linkTicket.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(linkTicket.json?.error?.code, "NOT_FOUND");
 
   const count = await prisma.attachmentLink.count({ where: { attachmentId: att.id } });
   assert.equal(count, 0);
@@ -484,18 +484,18 @@ test("用例10: 乙删除甲的附件 404；管理员删除甲的附件 404；�
 
   const byOther = await apiReq("DELETE", `/attachments/${att.id}`, undefined, { cookie: users.userB.cookie });
   assert.equal(byOther.status, 404);
-  assert.equal(byOther.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(byOther.json?.error?.code, "NOT_FOUND");
 
   const byAdmin = await apiReq("DELETE", `/attachments/${att.id}`, undefined, { cookie: users.admin.cookie });
   assert.equal(byAdmin.status, 404);
-  assert.equal(byAdmin.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(byAdmin.json?.error?.code, "NOT_FOUND");
 
   const byOwner = await apiReq("DELETE", `/attachments/${att.id}`, undefined, { cookie: users.userA.cookie });
   assert.equal(byOwner.status, 200);
 
   const dlAfter = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.userA.cookie });
   assert.equal(dlAfter.status, 404);
-  assert.equal(dlAfter.json?.error?.code, "ATTACHMENT_NOT_FOUND");
+  assert.equal(dlAfter.json?.error?.code, "NOT_FOUND");
 });
 
 test("用例11: :id 为 abc 的下载、关联、删除 → 都是 400", async () => {
@@ -512,4 +512,24 @@ test("用例11: :id 为 abc 的下载、关联、删除 → 都是 400", async (
 
   const del = await apiReq("DELETE", "/attachments/abc", undefined, { cookie: users.userA.cookie });
   assert.equal(del.status, 400);
+});
+
+test("用例12: 乙建立的遗留关联把甲的附件挂到流转单，有生产权限的乙下载 → 404", async () => {
+  const att = await uploadAttachment(users.userA.cookie, "legacy-link.png");
+  const movement = await createMovementFixture(users.userA.id);
+  await prisma.attachmentLink.create({
+    data: {
+      attachmentId: att.id,
+      entityType: "raw_material_movement",
+      entityId: movement.id,
+      remark: "legacy link by B",
+      createdBy: users.userB.id,
+      updatedBy: users.userB.id,
+    },
+  });
+
+  const res = await apiReq("GET", `/attachments/${att.id}/download`, undefined, { cookie: users.userB.cookie });
+  assert.equal(res.status, 404);
+  assert.equal(res.json?.error?.code, "NOT_FOUND");
+  assert.equal(res.json?.error?.message, "附件不存在");
 });

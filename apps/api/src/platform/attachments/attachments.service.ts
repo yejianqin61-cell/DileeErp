@@ -12,7 +12,7 @@ const ALLOWED_MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png"
 const RAW_MATERIAL_MOVEMENT_ENTITY = "raw_material_movement";
 
 function attachmentNotFound() {
-  return new NotFoundException({ code: "ATTACHMENT_NOT_FOUND", message: "附件不存在" });
+  return new NotFoundException("附件不存在");
 }
 
 @Injectable()
@@ -61,7 +61,7 @@ export class AttachmentsService {
     const attachment = await this.requireAttachment(id);
     if (attachment.createdBy !== user.id) {
       const links = await this.prisma.attachmentLink.findMany({
-        where: { attachmentId: id, entityType: RAW_MATERIAL_MOVEMENT_ENTITY },
+        where: { attachmentId: id, entityType: RAW_MATERIAL_MOVEMENT_ENTITY, createdBy: attachment.createdBy },
         select: { entityId: true },
       });
       if (links.length === 0) throw attachmentNotFound();
