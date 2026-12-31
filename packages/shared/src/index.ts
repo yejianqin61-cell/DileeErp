@@ -9,3 +9,4 @@ export * from "./production";
 export * from "./finished-goods-storage";
 export * from "./warehouse-transfer";
 export * from "./raw-material-stock-report";
+export * from "./raw-material-inbound-report";

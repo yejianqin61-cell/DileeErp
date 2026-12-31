@@ -21,6 +21,16 @@ import {
   rawMaterialStockReportFileName,
   type RawMaterialStockReportRow,
 } from "../../../lib/raw-material-stock-report";
+import {
+  RAW_MATERIAL_INBOUND_REPORT_COLUMNS,
+  filterRawMaterialInboundReportRows,
+  rawMaterialInboundReportDataUrl,
+  rawMaterialInboundReportExportUrl,
+  rawMaterialInboundReportFileName,
+  rawMaterialInboundReportQueryString,
+  type RawMaterialInboundReportFilter,
+  type RawMaterialInboundReportRow,
+} from "../../../lib/raw-material-inbound-report";
 import { currentOnHandQuantity, mergeMaterialBalances } from "../../../lib/wms-balances";
 import { shouldAutoOpenDraft } from "../../../lib/auto-open";
 import { shouldRefreshOnVisibility } from "../../../lib/refresh-policy";
@@ -151,6 +161,10 @@ export default function RawMaterialStoragePage() {
    */
   const [detail, setDetail] = useState<Inbound | null>(null);
   const [exportingReport, setExportingReport] = useState(false);
+  const [inboundReportRows, setInboundReportRows] = useState<RawMaterialInboundReportRow[]>([]);
+  const [inboundReportError, setInboundReportError] = useState("");
+  const [inboundReportFilter, setInboundReportFilter] = useState<RawMaterialInboundReportFilter>({});
+  const [exportingInboundReport, setExportingInboundReport] = useState(false);
   const [query, setQuery] = useState("");
   const [orderQuery, setOrderQuery] = useState("");
   const searchParams = useSearchParams();
@@ -177,6 +191,15 @@ export default function RawMaterialStoragePage() {
       } catch (cause) {
         nextBalanceError = messageOf(cause, "库存汇总加载失败");
       }
+      // 原料入库单明细表单独取数、单独记错误：它失败不影响上面库存与入库单两张表。
+      let nextInboundReportRows: RawMaterialInboundReportRow[] | null = null;
+      let nextInboundReportError = "";
+      try {
+        const reportResult = await apiGet<RawMaterialInboundReportRow[]>(rawMaterialInboundReportDataUrl());
+        nextInboundReportRows = reportResult.data;
+      } catch (cause) {
+        nextInboundReportError = messageOf(cause, "原料入库单明细表加载失败");
+      }
       return () => {
         setMaterials(m.data);
         setUnits(u.data);
@@ -184,6 +207,8 @@ export default function RawMaterialStoragePage() {
         setInbounds(ib.data);
         if (nextBalances !== null) setBalances(nextBalances);
         setBalanceError(nextBalanceError);
+        if (nextInboundReportRows !== null) setInboundReportRows(nextInboundReportRows);
+        setInboundReportError(nextInboundReportError);
       };
     },
   });
@@ -227,6 +252,20 @@ export default function RawMaterialStoragePage() {
       setError(messageOf(cause, "物料库存情况明细表导出失败"));
     } finally {
       setExportingReport(false);
+    }
+  }
+
+  async function exportInboundReport() {
+    setExportingInboundReport(true);
+    setError("");
+    try {
+      const filters = inboundReportFilter;
+      await downloadFile(rawMaterialInboundReportExportUrl(filters), rawMaterialInboundReportFileName(filters));
+      setMessage(`已导出 ${visibleInboundReportRows.length} 行原料入库单明细表`);
+    } catch (cause) {
+      setError(messageOf(cause, "原料入库单明细表导出失败"));
+    } finally {
+      setExportingInboundReport(false);
     }
   }
 
@@ -373,6 +412,25 @@ export default function RawMaterialStoragePage() {
     },
   }));
 
+  const inboundReportColumns: ColumnDef<RawMaterialInboundReportRow>[] = RAW_MATERIAL_INBOUND_REPORT_COLUMNS.map((column) => ({
+    accessorKey: column.key,
+    header: column.label,
+    meta: { width: column.width },
+    cell: ({ row }) => {
+      const value = row.original[column.key];
+      return column.numeric ? value : (value || "-");
+    },
+  }));
+
+  const visibleInboundReportRows = useMemo(
+    () => filterRawMaterialInboundReportRows(inboundReportRows, inboundReportFilter),
+    [inboundReportRows, inboundReportFilter],
+  );
+  const inboundReportFiltersActive = Boolean(rawMaterialInboundReportQueryString(inboundReportFilter));
+  const setInboundReportField = (key: keyof RawMaterialInboundReportFilter, value: string) => {
+    setInboundReportFilter((current) => ({ ...current, [key]: value }));
+  };
+
   // ---------------------------------------------------------------- 双击详情
 
   /**
@@ -448,6 +506,37 @@ export default function RawMaterialStoragePage() {
               empty={query || orderQuery
                 ? <EmptyState title="没有匹配的物料库存" description="换个关键词或订单号，或点「清除搜索」看全部。" />
                 : <EmptyState title="暂无物料库存" description="物料主数据维护后这里会按物料 + 颜色显示实时库存。" />}
+            />}
+        </div>
+      </section>
+      <section className="panel" data-testid="raw-material-inbound-report">
+        <div className="panel-heading">
+          <h2>原料入库单明细表</h2>
+          {inboundReportFiltersActive ? <span className="panel-note">筛选后 {visibleInboundReportRows.length} / {inboundReportRows.length} 条</span> : null}
+          <Button size="sm" variant="secondary" data-testid="raw-material-inbound-report-export" disabled={exportingInboundReport} onClick={() => void exportInboundReport()}>{exportingInboundReport ? "导出中…" : "导出 Excel"}</Button>
+        </div>
+        <div className="panel-body">
+          <p className="panel-note">按每笔已过账的原料入库单逐笔分行展示（不汇总）；采购数量按该订单对应物料的已下单采购明细统计，未入库数量＝采购数量−本行入库数量，入库时间只显示日期。导出 Excel 与当前筛选条件一致。</p>
+          <div className="filter-bar">
+            <label>订单号<Input data-testid="inbound-report-filter-order-no" value={inboundReportFilter.order_no ?? ""} onChange={(event) => setInboundReportField("order_no", event.target.value)} placeholder="订单号" /></label>
+            <label>客户名称<Input data-testid="inbound-report-filter-customer" value={inboundReportFilter.customer_name ?? ""} onChange={(event) => setInboundReportField("customer_name", event.target.value)} placeholder="客户名称" /></label>
+            <label>供应商<Input data-testid="inbound-report-filter-supplier" value={inboundReportFilter.supplier_name ?? ""} onChange={(event) => setInboundReportField("supplier_name", event.target.value)} placeholder="供应商" /></label>
+            <label>入库单号<Input data-testid="inbound-report-filter-inbound-no" value={inboundReportFilter.inbound_no ?? ""} onChange={(event) => setInboundReportField("inbound_no", event.target.value)} placeholder="入库单号" /></label>
+            <label>仓库名称<Input data-testid="inbound-report-filter-warehouse" value={inboundReportFilter.warehouse_name ?? ""} onChange={(event) => setInboundReportField("warehouse_name", event.target.value)} placeholder="仓库名称" /></label>
+            <label>物料名称<Input data-testid="inbound-report-filter-material" value={inboundReportFilter.material_name ?? ""} onChange={(event) => setInboundReportField("material_name", event.target.value)} placeholder="物料名称" /></label>
+            <label>颜色<Input data-testid="inbound-report-filter-color" value={inboundReportFilter.color ?? ""} onChange={(event) => setInboundReportField("color", event.target.value)} placeholder="颜色" /></label>
+            <label>入库时间起<Input type="date" data-testid="inbound-report-filter-date-from" value={inboundReportFilter.inbound_date_from ?? ""} onChange={(event) => setInboundReportField("inbound_date_from", event.target.value)} /></label>
+            <label>入库时间止<Input type="date" data-testid="inbound-report-filter-date-to" value={inboundReportFilter.inbound_date_to ?? ""} onChange={(event) => setInboundReportField("inbound_date_to", event.target.value)} /></label>
+            {inboundReportFiltersActive && <Button variant="secondary" onClick={() => setInboundReportFilter({})}>清除筛选</Button>}
+          </div>
+          {inboundReportError
+            ? <ErrorState message={`原料入库单明细表没取到：${inboundReportError}`} onRetry={() => void load()} />
+            : <DataTable
+              columns={inboundReportColumns}
+              data={visibleInboundReportRows}
+              empty={inboundReportFiltersActive
+                ? <EmptyState title="没有匹配的原料入库单明细" description="换个筛选条件，或点「清除筛选」看全部。" />
+                : <EmptyState title="暂无原料入库单明细" description="原料入库单过账后，这里会按每笔入库记录显示明细。" />}
             />}
         </div>
       </section>
