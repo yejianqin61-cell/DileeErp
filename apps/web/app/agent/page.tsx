@@ -191,10 +191,11 @@ function AgentPageInner() {
     });
   }, [cache]);
 
-  const hydrateSession = useCallback(async (targetSessionId: string, accept: () => boolean) => {
+  const hydrateSession = useCallback(async (targetSessionId: string, accept: () => boolean, onBeforeApply?: () => void) => {
     const startGen = getUserGeneration();
     const snapshot = (await apiGet<{ session_id: string; runs: AgentSnapshotRun[] }>(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`)).data;
     if (!accept() || getUserGeneration() !== startGen) return;
+    onBeforeApply?.();
     if (cache) void writeCachedSession(cache.store, cache.userId, targetSessionId, snapshot.runs);
     const lastRun = snapshot.runs.at(-1);
     setHistory(snapshot.runs.slice(0, -1).map(turnFromSnapshotRun));
@@ -395,14 +396,18 @@ function AgentPageInner() {
           const cachedId = stateRef.cachedSessionId;
           const keepCached = hasInput && cachedId !== null && sessions.some((item) => item.session_id === cachedId);
           const targetId = keepCached ? cachedId : latest.session_id;
-          setSessionId(targetId);
-          if (hasInput) {
-            draftFor(targetId);
-          } else {
-            stateRef.drafted = targetId;
-            showDraft(targetId, typed.current);
-          }
-          await hydrateSession(targetId, accept);
+          const applyTarget = () => {
+            setSessionId(targetId);
+            if (typed.current !== since && latestInputRef.current.length > 0) {
+              draftFor(targetId);
+            } else {
+              stateRef.drafted = targetId;
+              showDraft(targetId, typed.current);
+            }
+          };
+          const deferSwitch = stateRef.shown && targetId !== cachedId;
+          if (!deferSwitch) applyTarget();
+          await hydrateSession(targetId, accept, deferSwitch ? applyTarget : undefined);
         }
         if (current()) setSyncing(false);
       } catch (cause) {

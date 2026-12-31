@@ -311,4 +311,176 @@ describe("顾问页 · 返工对抗评审反例", () => {
     await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-1 服务端"));
     expect(input).toHaveValue("   ");
   });
+
+  it("缓存显示 s-1 且用户输入后列表不含 s-1，加载 s-2 断网失败时不改写 s-2 草稿并归入 s-1", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    let resolveSessions!: (value: unknown) => void;
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return Promise.reject(new TypeError("fetch failed"));
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    const input = screen.getByLabelText("业务问题");
+    await userEvent.type(input, "先写");
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2"]));
+    });
+
+    expect(await screen.findByTestId("agent-notice")).toHaveTextContent(OFFLINE);
+    expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    await userEvent.type(input, "再写");
+
+    expect(input).toHaveValue("先写再写");
+    await waitFor(() => expect(cache.data.get("drafts:u-1:s-1")).toBe("先写再写"));
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+  });
+
+  it("缓存显示 s-1 且用户未输入，列表最新为 s-2，加载 s-2 断网失败时留在 s-1 且不串草稿", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    cache.data.set("drafts:u-1:s-1", "s-1 原草稿");
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    let resolveSessions!: (value: unknown) => void;
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return Promise.reject(new TypeError("fetch failed"));
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    const input = screen.getByLabelText("业务问题");
+    await waitFor(() => expect(input).toHaveValue("s-1 原草稿"));
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2", "s-1"]));
+    });
+
+    expect(await screen.findByTestId("agent-notice")).toHaveTextContent(OFFLINE);
+    expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    expect(input).toHaveValue("s-1 原草稿");
+    await userEvent.type(input, "离线续写");
+
+    await waitFor(() => expect(cache.data.get("drafts:u-1:s-1")).toBe("s-1 原草稿离线续写"));
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+  });
+
+  it("缓存显示 s-1 且加载 s-2 期间用户继续输入，加载成功后内容切到 s-2 且文字保留", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    let resolveSessions!: (value: unknown) => void;
+    let resolveS2!: (value: unknown) => void;
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return new Promise((resolve) => { resolveS2 = resolve; });
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    const input = screen.getByLabelText("业务问题");
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2"]));
+    });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-2"));
+
+    await userEvent.type(input, "加载期间输入");
+    await waitFor(() => expect(cache.data.get("drafts:u-1:s-1")).toBe("加载期间输入"));
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+
+    await act(async () => {
+      resolveS2(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 服务端" })]));
+    });
+
+    await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 服务端"));
+    expect(input).toHaveValue("加载期间输入");
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+  });
+
+  it("缓存显示 s-1 且无输入，列表不含 s-1，加载 s-2 返回 500 时沿用错误处理且不改写 s-2 草稿", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    let resolveSessions!: (value: unknown) => void;
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return Promise.reject(new errors.ApiClientError("INTERNAL_ERROR", "服务异常"));
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2"]));
+    });
+
+    await waitFor(() => expect(screen.getByText("服务异常")).toBeVisible());
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+    expect(cache.store.delete).toHaveBeenCalledWith("session:u-1");
+  });
+
+  it("缓存显示 s-1 且无输入，列表不含 s-1，加载 s-2 返回 404 时沿用错误处理且不改写 s-2 草稿", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    let resolveSessions!: (value: unknown) => void;
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return new Promise((resolve) => { resolveSessions = resolve; });
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return Promise.reject(new errors.ApiClientError("NOT_FOUND", "会话不存在"));
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+
+    await act(async () => {
+      resolveSessions(sessionsResponse(["s-2"]));
+    });
+
+    await waitFor(() => expect(screen.getByText("会话不存在")).toBeVisible());
+    expect(cache.data.get("drafts:u-1:s-2")).toBe("s-2 原草稿");
+    expect(cache.store.delete).toHaveBeenCalledWith("session:u-1");
+  });
+
+  it("无缓存首次加载 s-2 时直接显示服务端内容和 s-2 草稿", async () => {
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    api.get.mockImplementation((url: string) => {
+      if (url === "/business-query/sessions") {
+        return Promise.resolve(sessionsResponse(["s-2"]));
+      }
+      if (url === "/business-query/sessions/s-2") {
+        return Promise.resolve(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 服务端" })]));
+      }
+      return never();
+    });
+
+    renderWithSharedSessions(profileFor("u-1"));
+
+    await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 服务端"));
+    await waitFor(() => expect(screen.getByLabelText("业务问题")).toHaveValue("s-2 原草稿"));
+  });
 });
