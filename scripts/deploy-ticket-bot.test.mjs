@@ -610,6 +610,55 @@ test("返工2: PATH=/usr/bin:/bin 加 TICKET_BACKUP_NODE 时备份与恢复均�
 });
 
 test("返工2: 完全找不到 node 时备份与恢复非 0 并提示找不到 node", () => {
+  const nodeCandidates = ["/usr/bin/node", "/usr/local/bin/node", "/opt/node24/bin/node"];
+  const copyWithoutNodeCandidates = (scriptPath, dir, prefix) => {
+    let content = readFileSync(scriptPath, "utf8");
+    let replaced = 0;
+    for (let i = 0; i < nodeCandidates.length; i += 1) {
+      const candidate = nodeCandidates[i];
+      const matches = content.split(candidate).length - 1;
+      assert.equal(matches, 1, `expected 1 occurrence of ${candidate} in ${scriptPath}`);
+      content = content.replace(candidate, join(dir, `${prefix}-missing-node-${i}`));
+      replaced += 1;
+    }
+    assert.equal(replaced, 3);
+    const outPath = join(dir, `${prefix}.sh`);
+    writeFileSync(outPath, content, { encoding: "utf8", mode: 0o755 });
+    return outPath;
+  };
+  const createBinWithoutNode = (dir) => {
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const cmds = [
+      "bash",
+      "sh",
+      "date",
+      "find",
+      "ls",
+      "rm",
+      "mkdir",
+      "chmod",
+      "mktemp",
+      "cp",
+      "mv",
+      "tar",
+      "cat",
+      "dirname",
+      "basename",
+    ];
+    for (const cmd of cmds) {
+      for (const sysDir of ["/usr/bin", "/bin"]) {
+        const full = join(sysDir, cmd);
+        if (existsSync(full)) {
+          symlinkSync(full, join(binDir, cmd));
+          break;
+        }
+      }
+    }
+    assert.equal(existsSync(join(binDir, "node")), false);
+    return binDir;
+  };
+
   withTempDir((tmp) => {
     const src = join(tmp, "tickets");
     const backups = join(tmp, "backups");
@@ -618,19 +667,23 @@ test("返工2: 完全找不到 node 时备份与恢复非 0 并提示找不到 n
     seedTickets(src);
     const archivePath = createValidArchive(tmp, src, backups);
 
+    const noNodeBackup = copyWithoutNodeCandidates(backupScript, tmp, "backup-nonode");
+    const noNodeRestore = copyWithoutNodeCandidates(restoreScript, tmp, "restore-nonode");
+    const binDir = createBinWithoutNode(tmp);
+
     const backups2 = join(tmp, "backups-nonode");
-    const b = spawnSync("bash", [backupScript, "--source", src, "--dest", backups2], {
+    const b = spawnSync("bash", [noNodeBackup, "--source", src, "--dest", backups2], {
       encoding: "utf8",
-      env: { PATH: "/usr/bin:/bin", TICKET_BACKUP_LOG: logFile },
+      env: { PATH: binDir, TICKET_BACKUP_LOG: logFile },
     });
     assert.notEqual(b.status, 0);
     assert.match(b.stderr, /找不到 node/);
     assert.doesNotMatch(b.stderr, /json validation failed/i);
     assert.match(readFileSync(logFile, "utf8"), /ERROR.*找不到 node/);
 
-    const r = spawnSync("bash", [restoreScript, "--source", archivePath, "--dest", dest], {
+    const r = spawnSync("bash", [noNodeRestore, "--source", archivePath, "--dest", dest], {
       encoding: "utf8",
-      env: { PATH: "/usr/bin:/bin" },
+      env: { PATH: binDir },
     });
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /找不到 node/);
