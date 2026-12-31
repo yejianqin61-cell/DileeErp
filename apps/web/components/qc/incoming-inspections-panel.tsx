@@ -323,7 +323,7 @@ export function IncomingInspectionsPanel({ receiptId }: { receiptId?: string }) 
   const draftInboundFor = (inspectionId: string) => inbounds.find((row) => row.incomingInspectionId === inspectionId && row.status === "draft");
   const inspectionInboundCapable = (item: Inspection) => ["accepted", "conditionally_accepted", "partially_accepted", "completed"].includes(item.status);
   /** 入库单冲销后允许整批退货；老数据没有 return_blocked 时按「有过入库就不给」处理。 */
-  const canReturn = (item: Inspection) => inspectionInboundCapable(item) && !(item.return_blocked ?? item.downstream_exists);
+  const canReturn = (item: Inspection) => (inspectionInboundCapable(item) || item.status === "rejected") && !(item.return_blocked ?? item.downstream_exists);
   const noticeFor = (inspectionId: string) => notices.find((row) => row.incomingInspectionId === inspectionId);
   const canRollback = (item: Inspection) => ROLLBACKABLE_STATUSES.includes(item.status) && !item.downstream_exists;
   /** 能否自己建入库草稿：后端要求该质检单的入库通知已被仓库接收（否则 422 INBOUND_NOTICE_NOT_ACKNOWLEDGED），

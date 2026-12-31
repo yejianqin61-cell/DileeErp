@@ -382,6 +382,20 @@ describe("来料质检面板", () => {
     await waitFor(() => expect(calls.filter((call) => call.method === "PATCH" && call.url.endsWith("/incoming-inspections/insp-1/status"))).toHaveLength(1));
     expect(bodyOf(calls.filter((call) => call.method === "PATCH" && call.url.endsWith("/status"))[0])).toEqual({ target: "pending", reason: "判定填错" });
   });
+
+  it("整批拒收的批次也能退货：提交原因到 return 端点", async () => {
+    const calls = stubQcModule({ inspections: [{ ...inspection, status: "rejected", qcResult: "rejected", acceptedQuantity: "0", rejectedQuantity: "100" }] });
+
+    render(<><IncomingInspectionsPanel /><Toaster /></>);
+
+    await userEvent.click(await screen.findByRole("button", { name: "退货" }));
+    const dialog = await screen.findByTestId("action-dialog");
+    await userEvent.type(within(dialog).getByTestId("action-field-reason"), "来料做错");
+    await userEvent.click(screen.getByTestId("action-dialog-submit"));
+
+    await waitFor(() => expect(postCalls(calls, "/incoming-inspections/insp-1/return")).toHaveLength(1));
+    expect(bodyOf(postCalls(calls, "/incoming-inspections/insp-1/return")[0])).toEqual({ reason: "来料做错" });
+  });
 });
 
 describe("质检合格待入库 / 次品登记面板", () => {
