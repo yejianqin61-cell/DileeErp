@@ -1,13 +1,19 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AuditService } from "../audit/audit.service";
 import type { CurrentUser } from "../auth/auth.service";
+import { userHasModulePermission } from "../authorization/module-permission.guard";
 import { PrismaService } from "../database/prisma.service";
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel"]);
+const RAW_MATERIAL_MOVEMENT_ENTITY = "raw_material_movement";
+
+function attachmentNotFound() {
+  return new NotFoundException("附件不存在");
+}
 
 @Injectable()
 export class AttachmentsService {
@@ -29,7 +35,20 @@ export class AttachmentsService {
   }
 
   async link(attachmentId: string, entityType: string, entityId: string, user: CurrentUser, remark?: string) {
-    await this.requireAttachment(attachmentId);
+    const attachment = await this.requireAttachment(attachmentId);
+    if (attachment.createdBy !== user.id) throw attachmentNotFound();
+    if (entityType !== RAW_MATERIAL_MOVEMENT_ENTITY) {
+      throw new BadRequestException({ code: "INVALID_ATTACHMENT_TARGET", message: "不支持的附件关联类型" });
+    }
+    const allowed = await userHasModulePermission(this.prisma, user.id, "production");
+    if (!allowed) throw new ForbiddenException("无模块访问权限");
+    const movement = await this.prisma.rawMaterialMovement.findFirst({
+      where: { id: entityId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!movement) {
+      throw new NotFoundException({ code: "ATTACHMENT_TARGET_NOT_FOUND", message: "关联单据不存在" });
+    }
     return this.prisma.attachmentLink.create({ data: { attachmentId, entityType, entityId, remark, ...this.audit.create(user) } });
   }
 
@@ -38,14 +57,34 @@ export class AttachmentsService {
     return { attachment, buffer: await readFile(this.pathFor(attachment.storageKey)) };
   }
 
+  async downloadForUser(id: string, user: CurrentUser) {
+    const attachment = await this.requireAttachment(id);
+    if (attachment.createdBy !== user.id) {
+      const links = await this.prisma.attachmentLink.findMany({
+        where: { attachmentId: id, entityType: RAW_MATERIAL_MOVEMENT_ENTITY, createdBy: attachment.createdBy },
+        select: { entityId: true },
+      });
+      if (links.length === 0) throw attachmentNotFound();
+      const movement = await this.prisma.rawMaterialMovement.findFirst({
+        where: { id: { in: links.map((link) => link.entityId) }, deletedAt: null },
+        select: { id: true },
+      });
+      if (!movement) throw attachmentNotFound();
+      const allowed = await userHasModulePermission(this.prisma, user.id, "production");
+      if (!allowed) throw attachmentNotFound();
+    }
+    return { attachment, buffer: await readFile(this.pathFor(attachment.storageKey)) };
+  }
+
   async softDelete(id: string, user: CurrentUser) {
-    await this.requireAttachment(id);
+    const attachment = await this.requireAttachment(id);
+    if (attachment.createdBy !== user.id) throw attachmentNotFound();
     return this.prisma.attachment.update({ where: { id }, data: this.audit.softDelete(user) });
   }
 
   private async requireAttachment(id: string) {
     const attachment = await this.prisma.attachment.findFirst({ where: { id, deletedAt: null } });
-    if (!attachment) throw new NotFoundException("附件不存在");
+    if (!attachment) throw attachmentNotFound();
     return attachment;
   }
   private pathFor(storageKey: string) { return join(this.storageRoot, storageKey); }
