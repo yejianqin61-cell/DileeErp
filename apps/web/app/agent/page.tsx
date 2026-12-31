@@ -79,6 +79,14 @@ function AgentPageInner() {
   const [syncing, setSyncing] = useState(false);
   const epoch = useRef(0);
   const bootstrappedRef = useRef(false);
+  const pendingListRef = useRef<{
+    ticket: number;
+    since: number;
+    drafted: string | null | undefined;
+    shown: boolean;
+    answered: boolean;
+    offline: boolean;
+  } | null>(null);
   const profile = useSessionProfile();
   const ticketSummary = useTicketSummary();
   const ticketEnabled = Boolean(ticketSummary?.summary?.enabled);
@@ -111,6 +119,7 @@ function AgentPageInner() {
   if (prevCacheUserRef.current !== userId) {
     prevCacheUserRef.current = userId;
     bootstrappedRef.current = false;
+    pendingListRef.current = null;
   }
 
   const aliveRef = useRef(true);
@@ -119,6 +128,7 @@ function AgentPageInner() {
     return () => {
       aliveRef.current = false;
       epoch.current += 1;
+      if (pendingListRef.current && !pendingListRef.current.answered) pendingListRef.current = null;
       streamAbort.current?.abort();
     };
   }, []);
@@ -220,25 +230,68 @@ function AgentPageInner() {
     const requestedSessionId = requestedSessionRef.current;
     const requestedNew = requestedNewRef.current;
     const needsSharedList = hasSessionsCtx && !ticketIntentRef.current && !requestedSessionId && !requestedNew;
-    if (needsSharedList && !sessionsCtxLoaded) return;
+    if (needsSharedList && !sessionsCtxLoaded) {
+      if (pendingListRef.current) return;
+      const pending = {
+        ticket: ++epoch.current,
+        since: typed.current,
+        drafted: undefined as string | null | undefined,
+        shown: false,
+        answered: false,
+        offline: false,
+      };
+      pendingListRef.current = pending;
+      if (cache) {
+        setSyncing(true);
+        void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
+          if (!cached || pending.answered || !aliveRef.current || pending.ticket !== epoch.current) return;
+          pending.shown = true;
+          setSessionId(cached.session_id);
+          setHistory(cached.runs.map(turnFromSnapshotRun));
+          if (pending.drafted !== cached.session_id) {
+            pending.drafted = cached.session_id;
+            showDraft(cached.session_id, pending.since);
+          }
+          setLoading(false);
+          if (pending.offline) {
+            setLoadError("");
+            setNotice({ message: translate.current("offlineNotice"), action: "reload" });
+          }
+        });
+      }
+      return;
+    }
+
+    const pending = needsSharedList ? pendingListRef.current : null;
+    if (pending) {
+      pendingListRef.current = null;
+      if (pending.ticket !== epoch.current) {
+        bootstrappedRef.current = true;
+        return;
+      }
+    }
 
     bootstrappedRef.current = true;
     let cancelled = false;
-    let answered = false;
-    let shown = false;
-    let offline = false;
-    const ticket = ++epoch.current;
-    const current = () => !cancelled && ticket === epoch.current;
-    const since = typed.current;
-    let drafted: string | null | undefined;
+    const ticket = pending ? pending.ticket : ++epoch.current;
+    const current = () => !cancelled && aliveRef.current && ticket === epoch.current;
+    const since = pending ? pending.since : typed.current;
+    const stateRef = pending ?? {
+      ticket,
+      since,
+      drafted: undefined as string | null | undefined,
+      shown: false,
+      answered: false,
+      offline: false,
+    };
     const draftFor = (target: string | null) => {
-      if (drafted === target) return;
-      drafted = target;
+      if (stateRef.drafted === target) return;
+      stateRef.drafted = target;
       showDraft(target, since);
     };
     const accept = () => {
       if (!current()) return false;
-      answered = true;
+      stateRef.answered = true;
       return true;
     };
     if (requestedSessionId) {
@@ -257,7 +310,7 @@ function AgentPageInner() {
           await hydrateSession(requestedSessionId, accept);
         } catch (cause) {
           if (!current()) return;
-          answered = true;
+          stateRef.answered = true;
           if (cache) void clearCachedSession(cache.store, cache.userId);
           setSessionId(null);
           setHistory([]);
@@ -268,7 +321,7 @@ function AgentPageInner() {
       })();
       return () => {
         cancelled = true;
-        if (!answered) {
+        if (!stateRef.answered) {
           requestedSessionRef.current = requestedSessionId;
           bootstrappedRef.current = false;
         }
@@ -288,20 +341,20 @@ function AgentPageInner() {
       setLoading(false);
       return () => {
         cancelled = true;
-        if (!answered) bootstrappedRef.current = false;
+        if (!stateRef.answered) bootstrappedRef.current = false;
         streamAbort.current?.abort();
       };
     }
-    if (cache) {
+    if (!pending && cache) {
       setSyncing(true);
       void readCachedSession(cache.store, cache.userId, cache.level).then((cached) => {
-        if (!cached || answered || !current()) return;
-        shown = true;
+        if (!cached || stateRef.answered || !current()) return;
+        stateRef.shown = true;
         setSessionId(cached.session_id);
         setHistory(cached.runs.map(turnFromSnapshotRun));
         draftFor(cached.session_id);
         setLoading(false);
-        if (offline) {
+        if (stateRef.offline) {
           setLoadError("");
           setNotice({ message: translate.current("offlineNotice"), action: "reload" });
         }
@@ -334,13 +387,13 @@ function AgentPageInner() {
       } catch (cause) {
         if (!current()) return;
         if (cache && isUnreachable(cause)) {
-          offline = true;
-          if (shown) {
+          stateRef.offline = true;
+          if (stateRef.shown) {
             setNotice({ message: translate.current("offlineNotice"), action: "reload" });
             return;
           }
         } else {
-          answered = true;
+          stateRef.answered = true;
           if (cache) void clearCachedSession(cache.store, cache.userId);
           setHistory([]);
         }
@@ -351,7 +404,7 @@ function AgentPageInner() {
     })();
     return () => {
       cancelled = true;
-      if (!answered) bootstrappedRef.current = false;
+      if (!stateRef.answered) bootstrappedRef.current = false;
       streamAbort.current?.abort();
     };
   }, [cache, hydrateSession, showDraft, hasSessionsCtx, sessionsCtxLoaded]);
