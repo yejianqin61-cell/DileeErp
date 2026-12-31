@@ -6,7 +6,7 @@ import { beijingDate, beijingDateTime, beijingStamp } from "./beijing-time";
  * 页面、只读取数与 Excel 导出共用同一份列定义、行组装与筛选口径：
  * 一行 = 一张已过账的原料入库单；同一订单、同一物料、同一颜色多次入库逐笔分行，不汇总。
  * 采购数量按该订单对应物料（订单 + 物料 + 单位）的已下单采购明细统计；
- * 入库数量取本行入库单的实际入库数量；未入库数量 = 采购数量 − 本行入库数量。
+ * 入库数量取本行入库单的实际入库数量；未入库数量 = 采购数量 − 该订单对应物料（含颜色）的总入库数量。
  */
 export type RawMaterialInboundReportRow = {
   order_no: string;
@@ -127,13 +127,28 @@ const byText = (left: string, right: string): number => (left < right ? -1 : lef
  *
  * - 每条来源是一条原料入库单记录，不按订单/物料/颜色合并（多次入库逐笔分行）；
  * - 入库时间取入库单过账时间，按北京时间只输出日期（YYYY-MM-DD）；
- * - 未入库数量 = 采购数量 − 本行入库数量，允许为负（超收/多次入库按逐笔口径相减）；
+ * - 未入库数量 = 采购数量 − 该订单对应物料（含颜色）的总入库数量，允许为负（超收）；
+ *   总入库数量覆盖该订单该物料该颜色的全部已过账入库单，不随页面筛选条件缩小；
  * - 同一物料多个颜色由物料主数据区分，颜色不同即不同行。
  */
 export function buildRawMaterialInboundReportRows(sources: readonly RawMaterialInboundReportSource[]): RawMaterialInboundReportRow[] {
+  const groupKeyOf = (source: RawMaterialInboundReportSource): string => [
+    textOf(source.order_no),
+    textOf(source.material_name),
+    textOf(source.specification_model),
+    textOf(source.color),
+    textOf(source.unit),
+  ].join("\u0000");
+  const totalInboundByKey = new Map<string, bigint>();
+  for (const source of sources) {
+    const key = groupKeyOf(source);
+    const current = totalInboundByKey.get(key) ?? 0n;
+    totalInboundByKey.set(key, current + parseScaled(source.inbound_quantity));
+  }
   const rows = sources.map((source): RawMaterialInboundReportRow => {
     const purchase = parseScaled(source.purchase_quantity);
     const inbound = parseScaled(source.inbound_quantity);
+    const totalInbound = totalInboundByKey.get(groupKeyOf(source)) ?? inbound;
     return {
       order_no: textOf(source.order_no),
       customer_name: textOf(source.customer_name),
@@ -147,7 +162,7 @@ export function buildRawMaterialInboundReportRows(sources: readonly RawMaterialI
       purchase_quantity: formatRawMaterialInboundReportQuantity(purchase),
       inbound_date: beijingDate(source.inbound_time),
       inbound_quantity: formatRawMaterialInboundReportQuantity(inbound),
-      uninbound_quantity: formatRawMaterialInboundReportQuantity(purchase - inbound),
+      uninbound_quantity: formatRawMaterialInboundReportQuantity(purchase - totalInbound),
     };
   });
   rows.sort((left, right) =>
@@ -230,7 +245,7 @@ export function rawMaterialInboundReportFileName(filter: RawMaterialInboundRepor
 export const RAW_MATERIAL_INBOUND_REPORT_CALIBER_NOTE = [
   "口径说明：",
   "① 仅列入已过账（入库成功）的原料入库单，草稿、已冲销不计；同一订单、同一物料、同一颜色多次入库逐笔分行，不汇总。",
-  "② 采购数量＝该订单对应物料的已下单采购明细订购数量合计（草稿、已取消采购单不计，按订单＋物料＋单位汇总）；入库数量＝本行入库单的实际入库数量；未入库数量＝采购数量−本行入库数量（负数为超收）。",
+  "② 采购数量＝该订单对应物料的已下单采购明细订购数量合计（草稿、已取消采购单不计，按订单＋物料＋单位汇总）；入库数量＝本行入库单的实际入库数量；未入库数量＝采购数量−该订单对应物料（含颜色）的总入库数量（负数为超收）。",
   "③ 入库时间取入库单过账时间，按北京时间只显示日期；同一物料多个颜色按物料颜色分别成行；导出数据与页面当前筛选条件一致。",
 ].join("\n");
 

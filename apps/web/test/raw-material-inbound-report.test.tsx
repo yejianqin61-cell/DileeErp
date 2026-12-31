@@ -26,8 +26,8 @@ const inbounds = [
   { id: "ib-1", inboundNo: "IN-001", materialId: "m-1", unitId: "u-1", orderNo: "SO-1", purchase_order_no: "PO-1", receipt_no: "GR-1", batch_sequence: 1, quantity: "6.0000", status: "posted", inspection_status: "accepted", remark: null },
 ];
 const reportRows = [
-  { order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-001", warehouse_name: "同安仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米", purchase_quantity: "15", inbound_date: "2026-12-18", inbound_quantity: "6", uninbound_quantity: "9" },
-  { order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-002", warehouse_name: "同安仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米", purchase_quantity: "15", inbound_date: "2026-12-19", inbound_quantity: "4", uninbound_quantity: "11" },
+  { order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-001", warehouse_name: "同安仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米", purchase_quantity: "15", inbound_date: "2026-12-18", inbound_quantity: "6", uninbound_quantity: "5" },
+  { order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-002", warehouse_name: "同安仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米", purchase_quantity: "15", inbound_date: "2026-12-19", inbound_quantity: "4", uninbound_quantity: "5" },
   { order_no: "SO-2", customer_name: "客户乙", supplier_name: "晋江织造厂", inbound_no: "IN-003", warehouse_name: "晋江仓", material_name: "松紧带", specification_model: "5mm", color: "黑", unit: "条", purchase_quantity: "8", inbound_date: "2026-12-20", inbound_quantity: "8", uninbound_quantity: "0" },
   { order_no: "SO-3", customer_name: "客户丙", supplier_name: "苏州织造一厂", inbound_no: "IN-004", warehouse_name: "大田仓", material_name: "涤纶布", specification_model: "150D", color: "红", unit: "米", purchase_quantity: "8", inbound_date: "2026-12-21", inbound_quantity: "3", uninbound_quantity: "5" },
 ];
@@ -76,8 +76,8 @@ describe("原料仓储情况：原料入库单明细表", () => {
     const rows = table.getAllByTestId("data-table-row");
     expect(rows).toHaveLength(4);
     expect(rows.map((row) => row.textContent)).toEqual([
-      "SO-1客户甲苏州织造一厂IN-001同安仓涤纶布150D本白米152026-12-1869",
-      "SO-1客户甲苏州织造一厂IN-002同安仓涤纶布150D本白米152026-12-19411",
+      "SO-1客户甲苏州织造一厂IN-001同安仓涤纶布150D本白米152026-12-1865",
+      "SO-1客户甲苏州织造一厂IN-002同安仓涤纶布150D本白米152026-12-1945",
       "SO-2客户乙晋江织造厂IN-003晋江仓松紧带5mm黑条82026-12-2080",
       "SO-3客户丙苏州织造一厂IN-004大田仓涤纶布150D红米82026-12-2135",
     ]);
@@ -114,6 +114,8 @@ describe("原料仓储情况：原料入库单明细表", () => {
     setFilter("inbound-report-filter-color", "本白");
     setFilter("inbound-report-filter-date-from", "2026-12-19");
     expect(panel().getAllByTestId("data-table-row")).toHaveLength(1);
+    // 筛选只剩 IN-002（本行入库 4），未入库仍是采购 15 − 该订单物料总入库 10 = 5。
+    expect(panel().getAllByTestId("data-table-row")[0]).toHaveTextContent("152026-12-1945");
     expect(panel().getByText("筛选后 1 / 4 条")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("raw-material-inbound-report-export"));

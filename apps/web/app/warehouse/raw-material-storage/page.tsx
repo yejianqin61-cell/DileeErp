@@ -516,7 +516,7 @@ export default function RawMaterialStoragePage() {
           <Button size="sm" variant="secondary" data-testid="raw-material-inbound-report-export" disabled={exportingInboundReport} onClick={() => void exportInboundReport()}>{exportingInboundReport ? "导出中…" : "导出 Excel"}</Button>
         </div>
         <div className="panel-body">
-          <p className="panel-note">按每笔已过账的原料入库单逐笔分行展示（不汇总）；采购数量按该订单对应物料的已下单采购明细统计，未入库数量＝采购数量−本行入库数量，入库时间只显示日期。导出 Excel 与当前筛选条件一致。</p>
+          <p className="panel-note">按每笔已过账的原料入库单逐笔分行展示（不汇总）；采购数量按该订单对应物料的已下单采购明细统计，未入库数量＝采购数量−该订单对应物料的总入库数量，入库时间只显示日期。导出 Excel 与当前筛选条件一致。</p>
           <div className="filter-bar">
             <label>订单号<Input data-testid="inbound-report-filter-order-no" value={inboundReportFilter.order_no ?? ""} onChange={(event) => setInboundReportField("order_no", event.target.value)} placeholder="订单号" /></label>
             <label>客户名称<Input data-testid="inbound-report-filter-customer" value={inboundReportFilter.customer_name ?? ""} onChange={(event) => setInboundReportField("customer_name", event.target.value)} placeholder="客户名称" /></label>
