@@ -12,7 +12,7 @@ type OverReceiptCorrection = { receiptId: string; orderNo: string; from: string;
 @Injectable()
 export class IncomingInspectionsService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, @Optional() @Inject(forwardRef(() => RawMaterialInboundsService)) private readonly inbounds?: RawMaterialInboundsService) {}
-  async list(orderNo?: string, view?: string) { if (view === "qc") return listIncomingInspectionsForQc(this.prisma, orderNo); const rows = await this.prisma.incomingInspection.findMany({ where: { deletedAt: null, ...(orderNo ? { orderNo } : {}) }, include: { rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true } }, purchaseReceipt: { include: { purchaseOrderItem: { include: { material: { select: { name: true } } } }, purchaseOrder: { select: { purchaseOrderNo: true } }, rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true } } } } }, orderBy: { createdAt: "asc" } }); return rows.map((row) => ({ ...row, material_name: row.purchaseReceipt?.purchaseOrderItem?.material?.name ?? null, purchase_order_no: row.purchaseReceipt?.purchaseOrder?.purchaseOrderNo ?? null, downstream_exists: Boolean(row.rawMaterialInbounds?.length || row.purchaseReceipt?.rawMaterialInbounds?.length), batchSequence: Number((row.purchaseReceipt?.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? (row.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? 1) })).reverse(); }
+  async list(orderNo?: string, view?: string) { if (view === "qc") return listIncomingInspectionsForQc(this.prisma, orderNo); const rows = await this.prisma.incomingInspection.findMany({ where: { deletedAt: null, ...(orderNo ? { orderNo } : {}) }, include: { rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true, status: true } }, purchaseReceipt: { include: { purchaseOrderItem: { include: { material: { select: { name: true } } } }, purchaseOrder: { select: { purchaseOrderNo: true } }, rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true, status: true } } } } }, orderBy: { createdAt: "asc" } }); return rows.map((row) => ({ ...row, return_blocked: [...(row.rawMaterialInbounds ?? []), ...(row.purchaseReceipt?.rawMaterialInbounds ?? [])].some((inbound) => inbound.status !== "reversed"), material_name: row.purchaseReceipt?.purchaseOrderItem?.material?.name ?? null, purchase_order_no: row.purchaseReceipt?.purchaseOrder?.purchaseOrderNo ?? null, downstream_exists: Boolean(row.rawMaterialInbounds?.length || row.purchaseReceipt?.rawMaterialInbounds?.length), batchSequence: Number((row.purchaseReceipt?.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? (row.extensionData as { batch_sequence?: number } | null)?.batch_sequence ?? 1) })).reverse(); }
 
   async update(id: string, input: { inspected_quantity: string; accepted_quantity: string; conditional_quantity: string; rejected_quantity: string; qc_result?: string; extension_data?: Record<string, unknown>; remark?: string; reason: string }, user: CurrentUser) {
     if (!input.reason?.trim()) throw new UnprocessableEntityException({ code: "CORRECTION_REASON_REQUIRED", message: "质检更正必须填写原因", details: [] });
@@ -102,6 +102,29 @@ export class IncomingInspectionsService {
     await this.audit.record("purchase_receipt.over_receipt", "purchase_receipt", user.id, correction.receiptId, { order_no: correction.orderNo, from: correction.from, to: correction.to, source, reason: reason?.trim() || null });
   }
 
+  /**
+   * 整批退货要把这批从「已到货」里扣掉（用户 2026-12-31：产前样伞架做错退回，供应商重做）。
+   * 到货数量在很多地方直接累加，所以把批次数量归零、原数量记进 extension_data，记录本身保留。
+   * 扣完不够数时同时解除「到货已关闭」，否则重做的货没法登记到货。
+   */
+  private async deductReturnedReceipt(
+    tx: Prisma.TransactionClient,
+    receipt: { id: string; purchaseOrderId: string; quantity: Prisma.Decimal; extensionData: Prisma.JsonValue | null },
+    reason: string,
+    user: CurrentUser
+  ) {
+    await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${receipt.purchaseOrderId}::uuid FOR UPDATE`;
+    const extensionData = { ...((receipt.extensionData ?? {}) as Record<string, unknown>), returned_quantity: receipt.quantity.toString(), returned_reason: reason };
+    await tx.purchaseReceipt.update({ where: { id: receipt.id }, data: { status: "returned", quantity: 0, extensionData: extensionData as Prisma.InputJsonValue, ...this.audit.update(user) } });
+    const order = await tx.purchaseOrder.findFirst({ where: { id: receipt.purchaseOrderId, deletedAt: null }, include: { items: { where: { deletedAt: null }, include: { receipts: { where: { deletedAt: null } } } } } });
+    if (!order) return;
+    const received = order.items.map((item) => ({ planned: item.quantity, total: item.receipts.reduce((sum, row) => sum.plus(row.quantity), new Prisma.Decimal(0)) }));
+    const complete = received.length > 0 && received.every((row) => row.total.gte(row.planned));
+    const status = complete ? "arrived_complete" : received.some((row) => row.total.gt(0)) ? "partially_arrived" : "ordered";
+    const orderExtension = (order.extensionData ?? {}) as Record<string, unknown>;
+    await tx.purchaseOrder.update({ where: { id: order.id }, data: { status, ...(complete ? {} : { extensionData: { ...orderExtension, arrival_closed: false } as Prisma.InputJsonValue }), ...this.audit.update(user) } });
+  }
+
   async transition(id: string, target: string, reason: string | undefined, user: CurrentUser) {
     const initial = await this.prisma.incomingInspection.findFirst({ where: { id, deletedAt: null }, include: { rawMaterialInbounds: { where: { deletedAt: null } } } });
     if (!initial) throw new NotFoundException({ code: "INCOMING_INSPECTION_NOT_FOUND", message: "来料质检记录不存在", details: [] });
@@ -143,13 +166,14 @@ export class IncomingInspectionsService {
     if (!reason?.trim()) throw new UnprocessableEntityException({ code: "INSPECTION_RETURN_REASON_REQUIRED", message: "来料退货必须填写原因", details: [] });
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM incoming_inspections WHERE id = ${id}::uuid FOR UPDATE`;
-      const current = await tx.incomingInspection.findFirst({ where: { id, deletedAt: null }, include: { rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true } }, purchaseReceipt: { include: { payableSources: { where: { status: { not: "voided" } }, include: { supplierPayableEntry: true } } } } } });
+      const current = await tx.incomingInspection.findFirst({ where: { id, deletedAt: null }, include: { rawMaterialInbounds: { where: { deletedAt: null, status: { not: "reversed" } }, select: { id: true } }, purchaseReceipt: { include: { payableSources: { where: { status: { not: "voided" } }, include: { supplierPayableEntry: true } } } } } });
       if (!current) throw new NotFoundException({ code: "INCOMING_INSPECTION_NOT_FOUND", message: "来料质检记录不存在", details: [] });
       if (current.status === "cancelled") throw new UnprocessableEntityException({ code: "INSPECTION_ALREADY_RETURNED", message: "该质检批次已整批退货，无需重复操作", details: [] });
-      if (current.rawMaterialInbounds.length) throw new UnprocessableEntityException({ code: "INSPECTION_DOWNSTREAM_EXISTS", message: "已有原料入库事实的质检批次不能退货", details: [] });
+      if (current.rawMaterialInbounds.length) throw new UnprocessableEntityException({ code: "INSPECTION_DOWNSTREAM_EXISTS", message: "这批还有未冲销的原料入库单：请先冲销（草稿则删除）入库单，再整批退货", details: [] });
       if (current.purchaseReceipt.payableSources.some((source) => source.status === "posted")) throw new UnprocessableEntityException({ code: "PAYABLE_SOURCE_POSTED", message: "应付来源已过账，不能整批退货", details: [] });
         if (current.purchaseReceipt.payableSources.some((source) => source.supplierPayableEntry && !["reversed", "voided"].includes(source.supplierPayableEntry.status))) throw new UnprocessableEntityException({ code: "PAYABLE_ENTRY_EXISTS", message: "应付条目已生成，不能整批退货", details: [] });
       await tx.payableSource.updateMany({ where: { purchaseReceiptId: current.purchaseReceiptId, status: { not: "voided" } }, data: { status: "voided", ...this.audit.update(user) } });
+      await this.deductReturnedReceipt(tx, current.purchaseReceipt, reason.trim(), user);
       return tx.incomingInspection.update({ where: { id }, data: { status: "cancelled", remark: `${current.remark ?? ""}${current.remark ? "\n" : ""}整批退货：${reason.trim()}`, ...this.audit.update(user) } });
     });
     await this.audit.record("incoming_inspection.return", "incoming_inspection", user.id, id, { order_no: result.orderNo, reason: reason.trim() });

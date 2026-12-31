@@ -651,6 +651,7 @@ export class PurchaseOrdersService {
   async updateReceiptV2(id: string, input: { quantity: string; notice_date?: string; reference_no?: string; remark?: string; over_receipt_reason?: string; reason: string; warehouse_code?: string }, user: CurrentUser) {
     const receipt = await this.prisma.purchaseReceipt.findFirst({ where: { id, deletedAt: null }, include: { purchaseOrder: { select: { extensionData: true } } } });
     if (receipt && this.arrivalClosed(receipt.purchaseOrder.extensionData)) throw new UnprocessableEntityException({ code: "PURCHASE_ARRIVALS_CLOSED", message: "采购单到货已关闭，不可修改批次", details: [] });
+    if (receipt?.status === "returned") throw new UnprocessableEntityException({ code: "RECEIPT_RETURNED", message: "该到货批次已整批退货，不可修改；重新来货请登记新的到货批次", details: [] });
     const result = await this.updateReceipt(id, input, user);
     if (receipt) await this.refreshOrderStatus(receipt.purchaseOrderId, user);
     return result;

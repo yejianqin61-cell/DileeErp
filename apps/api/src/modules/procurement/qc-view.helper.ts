@@ -105,7 +105,7 @@ export async function listIncomingInspectionsForQc(prisma: PrismaService, orderN
       updatedAt: true,
       createdBy: true,
       updatedBy: true,
-      rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true }, take: 1 },
+      rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true, status: true } },
       purchaseReceipt: {
         select: {
           id: true,
@@ -115,7 +115,7 @@ export async function listIncomingInspectionsForQc(prisma: PrismaService, orderN
           extensionData: true,
           purchaseOrder: { select: { purchaseOrderNo: true } },
           purchaseOrderItem: { select: { material: { select: { name: true } } } },
-          rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true }, take: 1 },
+          rawMaterialInbounds: { where: { deletedAt: null }, select: { id: true, status: true } },
         },
       },
     },
@@ -135,6 +135,9 @@ export async function listIncomingInspectionsForQc(prisma: PrismaService, orderN
         downstream_exists: Boolean(
           rawMaterialInbounds?.length || purchaseReceipt?.rawMaterialInbounds?.length
         ),
+        return_blocked: [...(rawMaterialInbounds ?? []), ...(purchaseReceipt?.rawMaterialInbounds ?? [])].some(
+          (inbound) => inbound.status !== "reversed"
+        ),
         batchSequence,
         purchaseReceipt: purchaseReceipt
           ? {
@@ -142,6 +145,8 @@ export async function listIncomingInspectionsForQc(prisma: PrismaService, orderN
               receiptNo: purchaseReceipt.receiptNo,
               quantity: purchaseReceipt.quantity,
               status: purchaseReceipt.status,
+              returned_quantity:
+                (purchaseReceipt.extensionData as { returned_quantity?: string } | null)?.returned_quantity ?? null,
               batchSequence,
             }
           : null,

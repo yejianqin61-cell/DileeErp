@@ -24,11 +24,11 @@ import { notifyError, notifySuccess } from "../ui/toaster";
 
 type InspectionBatch = { id: string; status: string; qcResult?: "all_inbound" | "rejected" | "partial_inbound" | null; inspectedQuantity: string; acceptedQuantity: string; conditionalQuantity: string; rejectedQuantity: string };
 type InboundBatch = { id: string; inboundNo: string; quantity: string; status: string };
-type Receipt = { id: string; receiptNo: string; quantity: string; status?: string; batchSequence?: number; inspections?: InspectionBatch[] };
+type Receipt = { id: string; receiptNo: string; quantity: string; status?: string; batchSequence?: number; inspections?: InspectionBatch[]; returned_quantity?: string | null };
 type PurchaseItem = { id: string; quantity: string; material?: { materialCode?: string; name?: string }; unit?: { name?: string }; receipts: Receipt[] };
 type PurchaseOrder = { id: string; purchaseOrderNo: string; orderNo: string; status: string; items: PurchaseItem[] };
 type InboundNotice = { id: string; noticeNo: string; incomingInspectionId: string; status: string; notifiedQuantity: string };
-type Inspection = AuditRow & { id: string; orderNo: string; purchase_order_no?: string; material_name?: string | null; status: string; qcResult?: "all_inbound" | "rejected" | "partial_inbound" | null; batchSequence?: number; inspectedQuantity: string; acceptedQuantity: string; conditionalQuantity: string; rejectedQuantity: string; downstream_exists?: boolean; purchaseReceipt?: Receipt };
+type Inspection = AuditRow & { id: string; orderNo: string; purchase_order_no?: string; material_name?: string | null; status: string; qcResult?: "all_inbound" | "rejected" | "partial_inbound" | null; batchSequence?: number; inspectedQuantity: string; acceptedQuantity: string; conditionalQuantity: string; rejectedQuantity: string; downstream_exists?: boolean; return_blocked?: boolean; purchaseReceipt?: Receipt };
 type Inbound = { id: string; inboundNo: string; quantity: string; status: string; incomingInspectionId?: string | null };
 type ReceiptOption = Receipt & { orderNo: string; purchaseOrderNo: string; materialName: string; unitName: string; batchSequence: number; inspectedQuantity: number };
 type DialogState = { title: string; fields: ActionField[]; submit: (values: Record<string, string>) => void | Promise<void> };
@@ -267,10 +267,12 @@ export function IncomingInspectionsPanel({ receiptId }: { receiptId?: string }) 
   const batchTotalOf = (item: Inspection) => {
     const receiptId = item.purchaseReceipt?.id;
     const fromOrders = receiptId ? allReceiptOptions.find((option) => option.id === receiptId) : undefined;
-    const quantity = fromOrders?.quantity ?? item.purchaseReceipt?.quantity;
+    const returned = item.purchaseReceipt?.returned_quantity;
+    const quantity = returned ?? fromOrders?.quantity ?? item.purchaseReceipt?.quantity;
     if (quantity === undefined || quantity === null || quantity === "") return "-";
     const unit = fromOrders?.unitName;
-    return unit ? `${quantity} ${unit}` : String(quantity);
+    const text = unit ? `${quantity} ${unit}` : String(quantity);
+    return returned ? `${text}（已退货）` : text;
   };
 
   function setRowBusy(rowId: string | undefined, busy: boolean) {
@@ -320,6 +322,8 @@ export function IncomingInspectionsPanel({ receiptId }: { receiptId?: string }) 
   const inboundUsedByInspection = useCallback((inspectionId: string) => inbounds.filter((row) => row.incomingInspectionId === inspectionId && ["draft", "posted"].includes(row.status)).reduce((sum, row) => sum + Number(row.quantity), 0), [inbounds]);  const inboundRemainingFor = (item: Inspection) => Math.max(0, Number(item.acceptedQuantity) + Number(item.conditionalQuantity) - inboundUsedByInspection(item.id));
   const draftInboundFor = (inspectionId: string) => inbounds.find((row) => row.incomingInspectionId === inspectionId && row.status === "draft");
   const inspectionInboundCapable = (item: Inspection) => ["accepted", "conditionally_accepted", "partially_accepted", "completed"].includes(item.status);
+  /** 入库单冲销后允许整批退货；老数据没有 return_blocked 时按「有过入库就不给」处理。 */
+  const canReturn = (item: Inspection) => inspectionInboundCapable(item) && !(item.return_blocked ?? item.downstream_exists);
   const noticeFor = (inspectionId: string) => notices.find((row) => row.incomingInspectionId === inspectionId);
   const canRollback = (item: Inspection) => ROLLBACKABLE_STATUSES.includes(item.status) && !item.downstream_exists;
   /** 能否自己建入库草稿：后端要求该质检单的入库通知已被仓库接收（否则 422 INBOUND_NOTICE_NOT_ACKNOWLEDGED），
@@ -418,7 +422,7 @@ export function IncomingInspectionsPanel({ receiptId }: { receiptId?: string }) 
       // 整批退货会把质检记录置为 cancelled，那条记录既不能编辑也不能回退，文案不能说「去编辑/回退」。
       const returned = inspections.some((row) => row.purchaseReceipt?.id === receipt.id && row.status === "cancelled");
       setHint(returned
-        ? `该到货批次已整批退货（到货 ${receipt.quantity} / 已送检 ${receipt.inspectedQuantity}）：如需重新进货请在采购模块登记新的到货批次`
+        ? `该到货批次已整批退货：如需重新进货请在采购模块登记新的到货批次`
         : `该到货批次已送检完毕（到货 ${receipt.quantity} / 已送检 ${receipt.inspectedQuantity}）：如需更正请在下方质检记录里用「编辑」或「回退重判」`);
       return;
     }
@@ -525,8 +529,8 @@ export function IncomingInspectionsPanel({ receiptId }: { receiptId?: string }) 
           <Button size="sm" variant="ghost" disabled={rowBusy} onClick={() => inboundPartial(row.original)}>部分入库</Button>
           <Button size="sm" variant="ghost" disabled={rowBusy} onClick={() => inboundAll(row.original)}>按剩余量入库</Button>
         </>}
-        {!row.original.downstream_exists && <Button size="sm" variant="ghost" disabled={rowBusy} onClick={() => returnInspection(row.original)}>退货</Button>}
       </>}
+      {canReturn(row.original) && <Button size="sm" variant="ghost" disabled={rowBusy} onClick={() => returnInspection(row.original)}>退货</Button>}
     </div>; } },
   ];
 

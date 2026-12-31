@@ -122,11 +122,19 @@ test("incoming QC correction is rejected after inbound facts", async () => {
 });
 
 test("a full return voids pending payables and cancels the inspection", async () => {
+  const { Prisma } = require("@prisma/client");
   let update;
   let voided;
-  const current = { id: "inspection-1", orderNo: "DL260001", status: "accepted", remark: null, purchaseReceiptId: "receipt-1", rawMaterialInbounds: [], purchaseReceipt: { payableSources: [{ id: "payable-1", status: "pending_finance" }] } };
+  const current = { id: "inspection-1", orderNo: "DL260001", status: "accepted", remark: null, purchaseReceiptId: "receipt-1", rawMaterialInbounds: [], purchaseReceipt: { id: "receipt-1", purchaseOrderId: "po-1", quantity: new Prisma.Decimal("1"), extensionData: { batch_sequence: 1 }, payableSources: [{ id: "payable-1", status: "pending_finance" }] } };
+  let receiptUpdate;
+  let orderUpdate;
   const tx = {
     $queryRaw: async () => undefined,
+    purchaseReceipt: { update: async ({ data }) => { receiptUpdate = data; return data; } },
+    purchaseOrder: {
+      findFirst: async () => ({ id: "po-1", extensionData: { arrival_closed: true }, items: [{ quantity: new Prisma.Decimal("104.3"), receipts: [{ quantity: new Prisma.Decimal("0") }] }] }),
+      update: async ({ data }) => { orderUpdate = data; return data; },
+    },
     incomingInspection: { findFirst: async () => current, update: async ({ data }) => { update = data; return { ...current, ...data }; } },
     payableSource: { updateMany: async ({ where, data }) => { voided = { where, data }; return { count: 1 }; } },
   };
@@ -136,6 +144,13 @@ test("a full return voids pending payables and cancels the inspection", async ()
   assert.equal(voided.where.purchaseReceiptId, "receipt-1");
   assert.equal(voided.data.status, "voided");
   assert.match(update.remark, /整批退货：来料规格不符/);
+  // 退掉的数量从「已到货」里扣除，原数量留档；到货已关闭的要重新打开。
+  assert.equal(receiptUpdate.status, "returned");
+  assert.equal(receiptUpdate.quantity, 0);
+  assert.equal(receiptUpdate.extensionData.returned_quantity, "1");
+  assert.equal(receiptUpdate.extensionData.batch_sequence, 1);
+  assert.equal(orderUpdate.status, "ordered");
+  assert.equal(orderUpdate.extensionData.arrival_closed, false);
 });
 
 test("a return is refused with inbound facts, posted payables, or a missing reason", async () => {

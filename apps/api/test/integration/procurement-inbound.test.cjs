@@ -12,6 +12,7 @@ const { test } = require("node:test");
 const { PrismaClient } = require("@prisma/client");
 const { RawMaterialInboundsService } = require("../../dist/modules/procurement/raw-material-inbounds.service.js");
 const { RawMaterialInboundNoticesService } = require("../../dist/modules/procurement/raw-material-inbound-notices.service.js");
+const { IncomingInspectionsService } = require("../../dist/modules/procurement/incoming-inspections.service.js");
 const { InventoryService } = require("../../dist/platform/inventory/inventory.service.js");
 const { AuditService } = require("../../dist/platform/audit/audit.service.js");
 const { assertAuditEventRecorded, assertInventoryFacts, assertNoDuplicateSource, assertOrderNo } = require("../../../../tests/helpers/business-invariants.cjs");
@@ -92,6 +93,43 @@ test("procurement.inbound.post_generates_inventory_and_a_single_payable_source",
       () => inbounds.reverse(draft.id, { reason: "已确认应付不得冲销" }, user),
       (error) => error.getResponse().code === "INBOUND_PAYABLE_ALREADY_CONFIRMED",
     );
+  } finally {
+    await fx.cleanup();
+    await prisma.$disconnect();
+  }
+});
+
+// 样品做错已入库又退回供应商（2026-12-31）：冲销入库 → 整批退货 → 到货数量扣回，采购单保留待重新到货。
+test("procurement.inbound.reversed_batch_can_be_returned_and_is_deducted_from_arrivals", async () => {
+  const prisma = new PrismaClient({ datasources: { db: { url: requireTestDatabaseUrl() } } });
+  const fx = createFactories({ prisma, prefix: "procurement-return" });
+  const user = fx.actor();
+  const audit = new AuditService(prisma);
+  const inventory = new InventoryService();
+  const inbounds = new RawMaterialInboundsService(prisma, audit, inventory);
+  const notices = new RawMaterialInboundNoticesService(prisma, audit, inbounds);
+  const inspections = new IncomingInspectionsService(prisma, audit, inbounds);
+  try {
+    const chain = await fx.procurementChain();
+    const notice = fx.track("rawMaterialInboundNotice", await notices.createFromInspection(chain.inspection.id, "退货链集成测试", user));
+    await notices.acknowledge(notice.id, user);
+    const draft = fx.track("rawMaterialInbound", await prisma.rawMaterialInbound.findFirst({ where: { deletedAt: null, incomingInspectionId: chain.inspection.id } }));
+    await inbounds.post(draft.id, user);
+
+    await assert.rejects(() => inspections.returnToSupplier(chain.inspection.id, "样品错误", user), (error) => error.getResponse().code === "INSPECTION_DOWNSTREAM_EXISTS");
+    await inbounds.reverse(draft.id, { reason: "样品错误" }, user);
+    const [listed] = (await inspections.list(fx.run.orderNo, "qc")).filter((row) => row.id === chain.inspection.id);
+    assert.equal(listed.return_blocked, false);
+    await inspections.returnToSupplier(chain.inspection.id, "样品错误，已退回供应商", user);
+
+    const receipt = await prisma.purchaseReceipt.findUnique({ where: { id: chain.receipt.id } });
+    assert.equal(receipt.status, "returned");
+    assert.equal(receipt.quantity.toString(), "0");
+    assert.equal(receipt.extensionData.returned_quantity, chain.receipt.quantity.toString());
+    const order = await prisma.purchaseOrder.findUnique({ where: { id: chain.purchaseOrder.id } });
+    assert.equal(order.status, "ordered");
+    assert.equal((await inventory.rawMaterialBalance(prisma, chain.material.id, chain.unit.id)).toString(), "0");
+    await assert.rejects(() => inbounds.create({ incoming_inspection_id: chain.inspection.id, quantity: "1", inventory_category: "raw_material" }, user), (error) => error.getResponse().code === "INSPECTION_NOT_AVAILABLE");
   } finally {
     await fx.cleanup();
     await prisma.$disconnect();
