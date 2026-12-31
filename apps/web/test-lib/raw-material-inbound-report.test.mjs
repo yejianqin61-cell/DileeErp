@@ -45,7 +45,7 @@ test("报表列：13 列固定顺序、字段与需求一致、宽度合计 100%
   assert.equal(total, 100);
 });
 
-test("行组装：多次入库逐笔分行不汇总，颜色分行，未入库=采购-本行入库，入库时间只取北京时间日期", () => {
+test("行组装：多次入库逐笔分行不汇总，颜色分行，未入库=采购-该订单物料总入库，入库时间只取北京时间日期", () => {
   const rows = buildRawMaterialInboundReportRows([
     source(),
     source({ inbound_no: "IN-002", inbound_time: new Date("2026-12-18T17:00:00.000Z"), inbound_quantity: "4.0000" }),
@@ -54,8 +54,8 @@ test("行组装：多次入库逐笔分行不汇总，颜色分行，未入库=�
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.map((row) => [row.inbound_no, row.color, row.purchase_quantity, row.inbound_date, row.inbound_quantity, row.uninbound_quantity]), [
     ["IN-003", "黑", "8", "2026-12-18", "9", "-1"],
-    ["IN-001", "本白", "15", "2026-12-18", "6", "9"],
-    ["IN-002", "本白", "15", "2026-12-19", "4", "11"],
+    ["IN-001", "本白", "15", "2026-12-18", "6", "5"],
+    ["IN-002", "本白", "15", "2026-12-19", "4", "5"],
   ]);
   assert.ok(rows.every((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.inbound_date)));
 });

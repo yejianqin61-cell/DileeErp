@@ -73,7 +73,7 @@ const seed = {
   ],
 };
 
-test("取数服务：只取已过账入库单，逐笔分行不汇总，采购数量按订单+物料+单位汇总", async () => {
+test("取数服务：只取已过账入库单，逐笔分行不汇总，未入库=采购数量-该订单物料总入库数量", async () => {
   const { calls, prisma } = fakePrisma(seed);
   const service = new RawMaterialInboundReportService(prisma);
   const result = await service.build({ order_no: " SO-1 " });
@@ -92,12 +92,12 @@ test("取数服务：只取已过账入库单，逐笔分行不汇总，采购�
     {
       order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-001",
       warehouse_name: "大田仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米",
-      purchase_quantity: "15", inbound_date: "2026-12-18", inbound_quantity: "6", uninbound_quantity: "9",
+      purchase_quantity: "15", inbound_date: "2026-12-18", inbound_quantity: "6", uninbound_quantity: "5",
     },
     {
       order_no: "SO-1", customer_name: "客户甲", supplier_name: "苏州织造一厂", inbound_no: "IN-002",
       warehouse_name: "大田仓", material_name: "涤纶布", specification_model: "150D", color: "本白", unit: "米",
-      purchase_quantity: "15", inbound_date: "2026-12-19", inbound_quantity: "4", uninbound_quantity: "11",
+      purchase_quantity: "15", inbound_date: "2026-12-19", inbound_quantity: "4", uninbound_quantity: "5",
     },
   ]);
 });
@@ -129,7 +129,7 @@ test("取数服务：按入库时间区间筛选（含两端）与其他字段�
   assert.equal(byCustomer.rows.length, 2);
 });
 
-test("Excel 导出：13 列表头与共享契约一致，数量为数值单元格，筛选范围与页面一致", async () => {
+test("Excel 导出：13 列表头与共享契约一致，数量为数值单元格，筛选范围与页面一致且未入库按总入库计算", async () => {
   const { prisma } = fakePrisma(seed);
   const report = new RawMaterialInboundReportService(prisma);
   const exporter = new RawMaterialInboundReportExportService(report);
@@ -161,7 +161,8 @@ test("Excel 导出：13 列表头与共享契约一致，数量为数值单元�
   assert.equal(row.getCell(11).value, "2026-12-18");
   assert.equal(row.getCell(12).value, 6);
   assert.equal(typeof row.getCell(12).value, "number");
-  assert.equal(row.getCell(13).value, 9);
+  // 页面按入库时间只筛出 IN-001（本行入库 6），但未入库仍按该订单该物料总入库（6+4=10）计算：15−10=5。
+  assert.equal(row.getCell(13).value, 5);
   assert.equal(typeof row.getCell(13).value, "number");
   assert.equal(row.getCell(13).numFmt, "0.####");
 });
