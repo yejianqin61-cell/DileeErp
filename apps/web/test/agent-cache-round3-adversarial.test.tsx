@@ -301,4 +301,119 @@ describe("顾问页 · 三轮对抗评审新反例", () => {
     expect(screen.getByTestId("business-query-submit")).toBeEnabled();
     await waitFor(() => expect(cache.data.get("drafts:u-1:new")).toBe("我要提需求"));
   });
+
+  it("慢缓存读取在 s-2 加载期间才返回时，s-2 完成后 sessionId 与提交目标不得错位到 s-1", async () => {
+    let resolveCache!: (v: unknown) => void;
+    let resolveSessions!: (v: unknown) => void;
+    let resolveS2!: (v: unknown) => void;
+    cache.data.set("drafts:u-1:s-1", "s-1 旧草稿");
+    cache.data.set("drafts:u-1:s-2", "s-2 原草稿");
+    cache.store.get.mockImplementation((k: string) => (k === "session:u-1" ? new Promise((r) => { resolveCache = r; }) : Promise.resolve(cache.data.get(k))));
+    api.get.mockImplementation((u: string) => (u === "/business-query/sessions" ? new Promise((r) => { resolveSessions = r; }) : u === "/business-query/sessions/s-2" ? new Promise((r) => { resolveS2 = r; }) : never()));
+    api.post.mockResolvedValue({ data: { run_id: "r-new", state: "queued" } });
+    renderWithProbe(profileFor("u-1"));
+    await act(async () => { resolveSessions(sessionsResponse(["s-2"])); });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-2"));
+    await act(async () => { resolveCache({ v: 1, session_id: "s-1", runs: [run({ run_id: "r-1", answer: "s-1 迟到缓存" })] }); });
+    expect(screen.queryByText("s-1 迟到缓存")).toBeNull();
+    await act(async () => { resolveS2(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 服务端" })])); });
+    await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 服务端"));
+    const dataCurrentAfterS2 = screen.getByTestId("sidebar-probe").getAttribute("data-current");
+    const input = screen.getByLabelText("业务问题");
+    await waitFor(() => expect(input).toHaveValue("s-2 原草稿"));
+    await userEvent.clear(input);
+    await userEvent.type(input, "发给谁");
+    await userEvent.click(screen.getByTestId("business-query-submit"));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect({ dataCurrentAfterS2, postedUrl: api.post.mock.calls[0]?.[0] }).toEqual({ dataCurrentAfterS2: "s-2", postedUrl: "/business-query/sessions/s-2/runs" });
+  });
+
+  it("缓存显示 s-1 且加载 s-2 期间，用户主动点击侧栏 s-1 应取消 s-2 切换并加载 s-1 服务端内容且发送可用", async () => {
+    seed("u-1", "s-1", [run({ run_id: "r-1", answer: "s-1 缓存" })]);
+    let resolveSessions!: (v: unknown) => void;
+    let resolveS2!: (v: unknown) => void;
+    let resolveS1!: (v: unknown) => void;
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return new Promise((r) => { resolveSessions = r; });
+      if (u === "/business-query/sessions/s-2") return new Promise((r) => { resolveS2 = r; });
+      if (u === "/business-query/sessions/s-1") return new Promise((r) => { resolveS1 = r; });
+      return never();
+    });
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 缓存");
+    await act(async () => { resolveSessions(sessionsResponse(["s-2", "s-1"])); });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-2"));
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-1"));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-1"));
+    await act(async () => { resolveS2(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 迟到服务端" })])); });
+    await act(async () => { resolveS1(snapshotResponse("s-1", [run({ run_id: "r-1", answer: "s-1 服务端" })])); });
+    await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-1 服务端"));
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "s-1");
+    expect(screen.queryByText("s-2 迟到服务端")).toBeNull();
+    await userEvent.type(screen.getByLabelText("业务问题"), "继续聊");
+    expect(screen.getByTestId("business-query-submit")).toBeEnabled();
+
+    const s1GetsBefore = api.get.mock.calls.filter(([u]) => u === "/business-query/sessions/s-1").length;
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-1"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(api.get.mock.calls.filter(([u]) => u === "/business-query/sessions/s-1").length).toBe(s1GetsBefore);
+  });
+
+  describe.each([
+    { cachedSession: "s-1", order: ["cache", "list", "detail"] as const },
+    { cachedSession: "s-1", order: ["list", "cache", "detail"] as const },
+    { cachedSession: "s-1", order: ["list", "detail", "cache"] as const },
+    { cachedSession: "s-2", order: ["cache", "list", "detail"] as const },
+    { cachedSession: "s-2", order: ["list", "cache", "detail"] as const },
+    { cachedSession: "s-2", order: ["list", "detail", "cache"] as const },
+  ])("冷启动乱序：$cachedSession 缓存，$order", ({ cachedSession, order }) => {
+    it("侧栏当前会话、显示内容、草稿归属与提交地址一致", async () => {
+      let resolveCache!: (v: unknown) => void;
+      let resolveList!: (v: unknown) => void;
+      let resolveDetail!: (v: unknown) => void;
+      cache.data.set("drafts:u-1:s-1", "s-1 草稿");
+      cache.data.set("drafts:u-1:s-2", "s-2 草稿");
+      cache.store.get.mockImplementation((k: string) => (k === "session:u-1" ? new Promise((r) => { resolveCache = r; }) : Promise.resolve(cache.data.get(k))));
+      api.get.mockImplementation((u: string) => {
+        if (u === "/business-query/sessions") return new Promise((r) => { resolveList = r; });
+        if (u === "/business-query/sessions/s-2") return new Promise((r) => { resolveDetail = r; });
+        return never();
+      });
+      api.post.mockResolvedValue({ data: { run_id: "r-new", state: "queued" } });
+
+      renderWithProbe(profileFor("u-1"));
+
+      for (const step of order) {
+        if (step === "cache") {
+          await act(async () => {
+            resolveCache({ v: 1, session_id: cachedSession, runs: [run({ run_id: "r-cache", answer: `${cachedSession} 缓存` })] });
+          });
+        } else if (step === "list") {
+          await act(async () => {
+            resolveList(sessionsResponse(["s-2", "s-1"]));
+          });
+          await waitFor(() => expect(api.get).toHaveBeenCalledWith("/business-query/sessions/s-2"));
+        } else {
+          await act(async () => {
+            resolveDetail(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 服务端" })]));
+          });
+        }
+      }
+
+      await waitFor(() => expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 服务端"));
+      expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "s-2");
+      const input = screen.getByLabelText("业务问题");
+      await waitFor(() => expect(input).toHaveValue("s-2 草稿"));
+      expect(cache.data.get("drafts:u-1:s-1")).toBe("s-1 草稿");
+
+      await userEvent.clear(input);
+      await userEvent.type(input, "新消息");
+      await waitFor(() => expect(cache.data.get("drafts:u-1:s-2")).toBe("新消息"));
+      expect(cache.data.get("drafts:u-1:s-1")).toBe("s-1 草稿");
+
+      await userEvent.click(screen.getByTestId("business-query-submit"));
+      await waitFor(() => expect(api.post).toHaveBeenCalled());
+      expect(api.post.mock.calls[0]?.[0]).toBe("/business-query/sessions/s-2/runs");
+    });
+  });
 });
