@@ -117,6 +117,7 @@ function AgentPageInner() {
   }, [userId, level]);
   const drafts = useMemo(() => (cache ? { ...cache, session: browserSessionStore() } : null), [cache]);
   const typed = useRef(0);
+  const draftSeq = useRef(0);
   const latestInputRef = useRef("");
   const prevCacheUserRef = useRef<string | null | undefined>(undefined);
   if (prevCacheUserRef.current !== userId) {
@@ -131,6 +132,7 @@ function AgentPageInner() {
     return () => {
       aliveRef.current = false;
       epoch.current += 1;
+      draftSeq.current += 1;
       if (pendingListRef.current && !pendingListRef.current.answered) pendingListRef.current = null;
       streamAbort.current?.abort();
     };
@@ -142,9 +144,11 @@ function AgentPageInner() {
 
   const showDraft = useCallback((target: string | null, since = typed.current) => {
     if (typed.current !== since) return;
+    const seq = ++draftSeq.current;
+    const startGen = getUserGeneration();
     latestInputRef.current = "";
     setInput("");
-    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && typed.current === since) { latestInputRef.current = text; setInput(text); } });
+    if (drafts) void loadDraft(drafts, target).then((text) => { if (aliveRef.current && seq === draftSeq.current && typed.current === since && getUserGeneration() === startGen) { latestInputRef.current = text; setInput(text); } });
   }, [drafts]);
 
   const edit = useCallback((text: string) => {
@@ -659,7 +663,7 @@ function AgentPageInner() {
 
   const switchSession = useCallback(async (targetSessionId: string) => {
     setHistoryOpen(false);
-    if (targetSessionId === sessionId && !syncing) return;
+    if (targetSessionId === sessionId && !syncing && !loadError) return;
     const ticket = ++epoch.current;
     const current = () => ticket === epoch.current;
     setSyncing(false);
@@ -678,7 +682,7 @@ function AgentPageInner() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [hydrateSession, sessionId, showDraft, syncing]);
+  }, [hydrateSession, loadError, sessionId, showDraft, syncing]);
 
   const renameSession = useCallback(async (targetSessionId: string, title: string) => {
     setHistoryActionError("");
@@ -691,19 +695,24 @@ function AgentPageInner() {
     }
   }, [sessionsCtx]);
 
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const startNewConversationRef = useRef(startNewConversation);
+  startNewConversationRef.current = startNewConversation;
+
   const deleteSession = useCallback(async (targetSessionId: string) => {
     setHistoryActionError("");
     try {
       await apiDelete(`/business-query/sessions/${encodeURIComponent(targetSessionId)}`);
       setHistoryEntries((entries) => entries.filter((entry) => entry.session_id !== targetSessionId));
       keepDraft(targetSessionId, "");
-      if (targetSessionId !== sessionId) return;
-      startNewConversation();
+      if (targetSessionId !== sessionIdRef.current) return;
+      startNewConversationRef.current();
       if (cache) void clearCachedSession(cache.store, cache.userId);
     } catch (cause) {
       setHistoryActionError(cause instanceof ApiClientError ? cause.message : translate.current("removeFailed"));
     }
-  }, [cache, keepDraft, sessionId, startNewConversation]);
+  }, [cache, keepDraft]);
 
   const sessionsSetCurrent = sessionsCtx?.setCurrentSessionId;
   const sessionsSetBusy = sessionsCtx?.setBusy;

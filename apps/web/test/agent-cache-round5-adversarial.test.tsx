@@ -356,4 +356,121 @@ describe("顾问页 · 五轮对抗评审反例", () => {
     expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "s-2");
     expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 答案");
   });
+
+  it("快速切换时新建草稿迟到返回不得覆盖 s-2 输入框", async () => {
+    cache.data.set("drafts:u-1:new", "新建旧草稿");
+    cache.data.set("drafts:u-1:s-2", "s-2 草稿");
+    let resolveNewDraft!: (v: unknown) => void;
+    let firstNewDraft = true;
+    cache.store.get.mockImplementation(async (key: string) => {
+      if (key === "drafts:u-1:new" && firstNewDraft) {
+        firstNewDraft = false;
+        return new Promise((r) => { resolveNewDraft = r; });
+      }
+      return cache.data.get(key);
+    });
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve(sessionsResponse(["s-2"]));
+      if (u === "/business-query/sessions/s-2") return Promise.resolve(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 答案" })]));
+      return never();
+    });
+
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-2 答案");
+
+    await userEvent.click(screen.getByTestId("sidebar-new"));
+    expect(await screen.findByTestId("agent-welcome")).toBeVisible();
+
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-2"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-2 答案");
+
+    await act(async () => {
+      resolveNewDraft("新建旧草稿");
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.getByLabelText("业务问题")).toHaveValue("s-2 草稿");
+  });
+
+  it("错误页点击侧栏同一会话会重新加载，正常显示时点击当前会话不重复请求", async () => {
+    let failS2 = true;
+    let s2Calls = 0;
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve(sessionsResponse(["s-1", "s-2"]));
+      if (u === "/business-query/sessions/s-1") return Promise.resolve(snapshotResponse("s-1", [run({ run_id: "r-1", answer: "s-1 答案" })]));
+      if (u === "/business-query/sessions/s-2") {
+        s2Calls += 1;
+        if (failS2) return Promise.reject(new errors.ApiClientError("INTERNAL_ERROR", "服务异常"));
+        return Promise.resolve(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 重试成功" })]));
+      }
+      return never();
+    });
+
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 答案");
+
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-2"));
+    expect(await screen.findByTestId("error-state")).toHaveTextContent("服务异常");
+    expect(s2Calls).toBe(1);
+
+    failS2 = false;
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-2"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-2 重试成功");
+    expect(s2Calls).toBe(2);
+
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-2"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(s2Calls).toBe(2);
+    expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 重试成功");
+  });
+
+  it("顶栏删除 s-1 在途期间切到 s-2，删除完成后不得踢出 s-2", async () => {
+    let resolveDelete!: (v: unknown) => void;
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve(sessionsResponse(["s-1", "s-2"]));
+      if (u === "/business-query/sessions/s-1") return Promise.resolve(snapshotResponse("s-1", [run({ run_id: "r-1", answer: "s-1 答案" })]));
+      if (u === "/business-query/sessions/s-2") return Promise.resolve(snapshotResponse("s-2", [run({ run_id: "r-2", answer: "s-2 答案" })]));
+      return never();
+    });
+    api.delete.mockImplementation(() => new Promise((r) => { resolveDelete = r; }));
+
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 答案");
+
+    await userEvent.click(screen.getByTestId("agent-topbar-more"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    await userEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/business-query/sessions/s-1"));
+
+    await userEvent.click(screen.getByTestId("sidebar-pick-s-2"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-2 答案");
+
+    await act(async () => {
+      resolveDelete({ data: { deleted: true } });
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "s-2");
+    expect(screen.getByTestId("business-query-answer")).toHaveTextContent("s-2 答案");
+  });
+
+  it("顶栏删除当前会话 s-1 完成后仍回到欢迎页", async () => {
+    api.get.mockImplementation((u: string) => {
+      if (u === "/business-query/sessions") return Promise.resolve(sessionsResponse(["s-1"]));
+      if (u === "/business-query/sessions/s-1") return Promise.resolve(snapshotResponse("s-1", [run({ run_id: "r-1", answer: "s-1 答案" })]));
+      return never();
+    });
+    api.delete.mockResolvedValue({ data: { deleted: true } });
+
+    renderWithProbe(profileFor("u-1"));
+    expect(await screen.findByTestId("business-query-answer")).toHaveTextContent("s-1 答案");
+
+    await userEvent.click(screen.getByTestId("agent-topbar-more"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    await userEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/business-query/sessions/s-1"));
+
+    expect(await screen.findByTestId("agent-welcome")).toBeVisible();
+    expect(screen.getByTestId("sidebar-probe")).toHaveAttribute("data-current", "");
+  });
 });
